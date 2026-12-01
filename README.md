@@ -16,9 +16,10 @@ external access broker so the agent sandbox never holds GitHub write credentials
 Both images are built here and released under one tag. Runs on
 [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox).
 
-Status: the read path works end to end in the Compose harness (standing and ad hoc read, approval-gated
-policy, emergency stop, audit chain, operator SSH, workspace image with git helper). The write tier
-(`grant write`) is not built yet; it waits on a GitHub token-scoping spike. Not yet deployed anywhere.
+Status: read and write paths both work end to end in the Compose harness (standing and ad hoc read,
+phone-approved `grant write` via the writer App's device flow, approval-gated policy, emergency stop,
+audit chain, operator SSH, workspace image with git helper). Not yet deployed anywhere; the cluster
+manifests live in the operator's Flux repo.
 
 No secrets, hostnames, App ids or personal identifiers belong in this repository.
 License: MIT.
