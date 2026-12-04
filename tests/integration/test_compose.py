@@ -379,7 +379,7 @@ def test_23_product_containers_run_hardened(h, env):
 
 def test_24_I1_no_key_material_or_broker_secret_in_the_workspace(h):
     env_dump = h.exec("sandbox", "env").stdout
-    assert "TG_READER" not in env_dump and "TG_WRITER" not in env_dump and "PRIVATE KEY" not in env_dump and "ghs_" not in env_dump
+    assert "TG_GITHUB_APP" not in env_dump and "PRIVATE KEY" not in env_dump and "ghs_" not in env_dump
     r = h.sh("grep -rIl --exclude-dir=.ssh-host -e 'BEGIN [A-Z ]*PRIVATE KEY' -e ghs_ -e ghu_ -e ghp_ /workspace /home/agent /tmp /etc/terracotta-workspace "
              "/run /opt/tools/package.json 2>/dev/null; ls /etc/terracotta /run/terracotta 2>&1 | head -2; true")
     assert "PRIVATE KEY" not in r.stdout and not [ln for ln in r.stdout.splitlines() if ln.startswith("/")], r.stdout

@@ -69,5 +69,5 @@ def test_settings_require_policy_and_identity():
     with pytest.raises(SystemExit):
         Settings.from_env({})
     s = Settings.from_env({"TG_POLICY": "/p", "TG_SANDBOX_IDENTITY": SANDBOX, "TG_LISTEN_PORT": "9",
-                           "TG_READER_CLIENT_ID": "Iv", "TG_READER_KEY": "/k"})
+                           "TG_GITHUB_APP_READER_CLIENT_ID": "Iv", "TG_GITHUB_APP_READER_KEY": "/k"})
     assert s.listen_port == 9 and s.audience == "terracotta-general"
