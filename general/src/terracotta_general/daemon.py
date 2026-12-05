@@ -18,7 +18,7 @@ from terracotta_general.audit import GENESIS, AuditError, AuditLog, repair_tail,
 from terracotta_general.auth import TokenReview
 from terracotta_general.broker import Broker
 from terracotta_general.config import Settings
-from terracotta_general.github import App, Writer
+from terracotta_general.github import App, Writer, check_key, normalize_pem
 from terracotta_general.grants import Grants
 from terracotta_general.keys import KeyRefresher
 from terracotta_general.ledger import Ledger
@@ -47,7 +47,12 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
     if repaired:
         audit.write("start", reason="audit file ended in a half-written record; it was cut off")
     store = RequestStore()
-    app = App(settings.reader_client_id, pathlib.Path(settings.reader_key_path).read_text(),
+    key = normalize_pem(pathlib.Path(settings.reader_key_path).read_text())
+    try:
+        check_key(key)
+    except ValueError as e:
+        raise SystemExit(str(e)) from None
+    app = App(settings.reader_client_id, key,
               http or httpx.AsyncClient(timeout=10.0), base=settings.github_api, audit=audit)
     active = life.policy
     ledger = Ledger(str(pathlib.Path(settings.state_path).with_name("read-tokens.json")), app, audit)

@@ -59,7 +59,7 @@ services:
       TC_TOKEN_PATH: /run/identity/token
       TC_MM_URL: http://stub:8000
       TC_MM_TOKEN_PATH: /run/secrets/mm-token
-      TC_MM_CHANNEL: chan1
+      TC_MM_CHANNEL: approvals
     volumes:
       - ${TG_IT_DIR}/controller-token:/run/identity/token:ro
       - ${TG_IT_DIR}/mm-token:/run/secrets/mm-token:ro

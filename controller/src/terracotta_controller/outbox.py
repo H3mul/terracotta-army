@@ -27,7 +27,8 @@ class Config:
     token_path: str
     mm_url: str
     mm_token_path: str
-    channel: str  # Mattermost channel id: the approvals channel, or the operator's DM channel
+    channel: str  # the approvals channel's name (the bot must be a member), or `id:<channel id>`
+    team: str = ""  # team name, only to tell apart same-named channels in several of the bot's teams
 
     @classmethod
     def from_env(cls, env: os._Environ[str] | dict[str, str]) -> Config:
@@ -36,7 +37,7 @@ class Config:
         if missing:
             raise SystemExit(f"missing required environment: {', '.join(missing)}")
         return cls(env["TC_BROKER"].rstrip("/"), env["TC_TOKEN_PATH"], env["TC_MM_URL"].rstrip("/"),
-                   env["TC_MM_TOKEN_PATH"], env["TC_MM_CHANNEL"])
+                   env["TC_MM_TOKEN_PATH"], env["TC_MM_CHANNEL"], env.get("TC_MM_TEAM", ""))
 
 
 def render(card: dict) -> str:
@@ -56,6 +57,7 @@ class Outbox:
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep):
         self.cfg, self._http, self._sleep = cfg, http, sleep
         self._posts: dict[str, tuple[str, str]] = {}  # request id -> (post id, text posted)
+        self._channel_id = cfg.channel.removeprefix("id:") if cfg.channel.startswith("id:") else ""
 
     def _read(self, path: str) -> str:
         return pathlib.Path(path).read_text().strip()
@@ -72,12 +74,31 @@ class Outbox:
         r.raise_for_status()
         return r.json()
 
+    async def _channel(self) -> str:
+        """The channel id for the configured name, looked up once through the bot's own teams."""
+        if self._channel_id:
+            return self._channel_id
+        found = []
+        for team in await self._mm("GET", "/users/me/teams"):
+            if self.cfg.team and team["name"] != self.cfg.team:
+                continue
+            r = await self._http.get(
+                f"{self.cfg.mm_url}/api/v4/teams/{team['id']}/channels/name/{self.cfg.channel}",
+                headers={"Authorization": f"Bearer {self._read(self.cfg.mm_token_path)}"})
+            if r.status_code == 200:
+                found.append(r.json()["id"])
+        if len(found) != 1:
+            raise ValueError(f"channel {self.cfg.channel!r}: {len(found)} matches in the bot's teams "
+                             "(is the bot a member? set TC_MM_TEAM if several teams share the name)")
+        self._channel_id = found[0]
+        return self._channel_id
+
     async def once(self) -> None:
         feed = await self._pending()
         for card in feed["pending"]:
             if card["request"] not in self._posts:
                 text = render(card)
-                post = await self._mm("POST", "/posts", json={"channel_id": self.cfg.channel, "message": text})
+                post = await self._mm("POST", "/posts", json={"channel_id": await self._channel(), "message": text})
                 self._posts[card["request"]] = (post["id"], text)
         for item in feed["resolved"]:
             rid = item["request"]
@@ -91,7 +112,8 @@ class Outbox:
             try:
                 await self.once()
             except (httpx.HTTPError, OSError, KeyError, ValueError) as e:
-                print(f"controller: {e.__class__.__name__}", file=sys.stderr)  # no URLs or tokens in logs
+                print(f"controller: {e}" if isinstance(e, ValueError) and "channel" in str(e)
+                      else f"controller: {e.__class__.__name__}", file=sys.stderr)  # no URLs or tokens in logs
             await self._sleep(POLL)
 
 

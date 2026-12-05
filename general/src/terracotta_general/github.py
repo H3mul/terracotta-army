@@ -39,6 +39,27 @@ class Installation:
     suspended: bool = False
 
 
+_PEM = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY-----)(.*?)(-----END [A-Z ]*PRIVATE KEY-----)", re.DOTALL)
+
+
+def normalize_pem(text: str) -> str:
+    """A PEM key whose line breaks were lost on the way in (pasted into a variable: spaces, or a literal
+    backslash-n) is rewrapped; a well-formed key comes back unchanged apart from the trailing newline."""
+    m = _PEM.search(text.replace("\\n", "\n"))
+    if not m:
+        return text
+    body = "".join(m[2].split())
+    return "\n".join([m[1], *(body[i:i + 64] for i in range(0, len(body), 64)), m[3]]) + "\n"
+
+
+def check_key(pem: str) -> None:
+    """Fail at start, not at the first mint, when the reader key cannot sign (a ValueError, no key bytes)."""
+    try:
+        jwt.encode({}, pem, algorithm="RS256")
+    except Exception:  # noqa: BLE001 - whatever the crypto library says may quote the key; say only this
+        raise ValueError("the reader App key is not a usable RSA private key (PEM line breaks lost?)") from None
+
+
 class App:
     def __init__(
         self,
