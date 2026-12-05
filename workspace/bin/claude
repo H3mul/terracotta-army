@@ -1,0 +1,9 @@
+#!/bin/sh
+# The launcher (ta-threat-model 1.4, ta-workspace-pod 2.2): the Claude credential is a read-only file, and only
+# this process gets it as an environment variable. sshd, the supervisor and login shells never export it.
+f="${WS_LLM_FILE:-/run/secrets/llm/CLAUDE_OAUTH_TOKEN}"
+if [ -r "$f" ]; then
+    CLAUDE_CODE_OAUTH_TOKEN="$(cat "$f")"
+    export CLAUDE_CODE_OAUTH_TOKEN
+fi
+exec "${WS_CLAUDE_BIN:-/opt/tools/node_modules/.bin/claude}" "$@"
