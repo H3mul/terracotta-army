@@ -14,7 +14,7 @@ from terracotta_general.broker import Broker
 from terracotta_general.credential import serve_credential
 from terracotta_general.github import GitHubError
 from terracotta_general.keys import KeysError
-from terracotta_general.lifecycle import describe_changes, digest
+from terracotta_general.lifecycle import digest
 from terracotta_general.repo import parse_repo
 from terracotta_general.requests import APPROVAL_WINDOW, TransitionError
 from terracotta_general.standing import READ_PERMS
@@ -71,6 +71,28 @@ async def authenticate(b: Broker, request: Request) -> JSONResponse | str:
     return who
 
 
+async def apply_policy(b: Broker) -> bool:
+    """Re-read the policy file; on a change, apply it: grants it forbids die, standing set refreshes."""
+    life = _need(b.life, 'lifecycle')
+    was_invalid = life.invalid
+    old = life.reload()
+    if life.invalid and not was_invalid:
+        b.audit.write("policy", caller="policy-file", reason=f"invalid, keeping {digest(life.active)}: {life.invalid[1]}")
+    if old is None:
+        return False
+    pol = life.active
+    b.audit.write("policy", caller="policy-file", reason=f"applied {digest(old)} -> {digest(pol)}")
+    for r in b.store.active():
+        if not pol.decide(r.repo, r.level).allowed:
+            await _revoke(b, r.repo, r.level)
+    if b.standing:
+        try:
+            await b.standing.refresh()
+        except GitHubError as e:
+            b.audit.write("refused", level="standing", reason=str(e))
+    return True
+
+
 async def _revoke(b: Broker, repo: str, level: str | None) -> int:
     n = 0
     if b.grants and level in (None, "read"):
@@ -116,6 +138,7 @@ def admin_app(b: Broker) -> Starlette:
         return JSONResponse({
             "contract": CONTRACT_VERSION,
             "stopped": bool(b.life and b.life.stopped),
+            "policy_invalid": b.life.invalid[0] if b.life and b.life.invalid else None,
             "audit": dict(zip(("records", "last"), b.audit.head, strict=True)),
             "operators": b.keys.users if b.keys else [],
             "standing": b.standing.repos() if b.standing else [],
@@ -215,34 +238,9 @@ def admin_app(b: Broker) -> Starlette:
             return JSONResponse({"error": f"{e}; the previous keys stay in force"}, status_code=502)
 
     async def policy_show(_: Request) -> JSONResponse:
-        proposed, why = _need(b.life, 'lifecycle').proposal()
-        return JSONResponse({
-            "active": digest(_need(b.life, 'lifecycle').active),
-            "proposed": digest(proposed) if proposed else None,
-            "error": why,
-            "changes": describe_changes(_need(b.life, 'lifecycle').active, proposed) if proposed else [],
-        })
-
-    async def policy_approve(request: Request) -> JSONResponse:
-        d = await _body(request)
-        want = d.get("hash") if d else None
-        if not isinstance(want, str):
-            return _bad("body must be JSON with a string hash")
-        try:
-            pol = _need(b.life, 'lifecycle').approve(want)
-        except ValueError as e:
-            return JSONResponse({"error": str(e)}, status_code=409)
-        b.audit.write("policy", caller="operator", reason=f"approved {digest(pol)}")
-        revoked = 0
-        for r in b.store.active():  # grants the new policy forbids die now
-            if not pol.decide(r.repo, r.level).allowed:
-                revoked += await _revoke(b, r.repo, r.level)
-        if b.standing:
-            try:
-                await b.standing.refresh()
-            except GitHubError as e:
-                b.audit.write("refused", level="standing", reason=str(e))
-        return JSONResponse({"active": digest(pol), "revoked": revoked})
+        life = _need(b.life, 'lifecycle')
+        return JSONResponse({"active": digest(life.active), "applied_at": life.applied_at,
+                             "invalid": life.invalid and {"since": life.invalid[0], "why": life.invalid[1]}})
 
     async def stop(_: Request) -> JSONResponse:
         """Flag first so nothing more is served even if a later step fails; safe to repeat."""
@@ -286,7 +284,6 @@ def admin_app(b: Broker) -> Starlette:
         Route("/admin/stop", stop, methods=["POST"]),
         Route("/admin/resume", resume, methods=["POST"]),
         Route("/admin/policy", policy_show),
-        Route("/admin/policy/approve", policy_approve, methods=["POST"]),
         Route("/admin/check", check),
         Route("/admin/grant", grant, methods=["POST"]),
         Route("/admin/grant/{rid}", grant_status),

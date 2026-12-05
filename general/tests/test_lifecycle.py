@@ -6,12 +6,12 @@ import pytest
 from fake_github import FakeGitHub, new_keypair
 from starlette.testclient import TestClient
 
-from terracotta_general.api import admin_app
+from terracotta_general.api import admin_app, apply_policy
 from terracotta_general.audit import AuditLog
 from terracotta_general.broker import Broker
 from terracotta_general.github import App
 from terracotta_general.grants import Grants
-from terracotta_general.lifecycle import Lifecycle, describe_changes, digest
+from terracotta_general.lifecycle import Lifecycle, digest
 from terracotta_general.policy import Policy
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import StandingRead
@@ -26,33 +26,38 @@ def test_digest_ignores_formatting_not_content():
     assert digest(Policy.load(V1)) != digest(Policy.load(V2))
 
 
-def test_changes_in_plain_words():
-    assert describe_changes(Policy.load(V1), Policy.load(V2)) == [
-        '+ read.standing.allow: octo/other', "~ read.adhoc.max_ttl: 8h -> 1h"]
-    assert describe_changes(Policy.load(V2), Policy.load(V1))[0] == "- read.standing.allow: octo/other"
-
-
-def test_fresh_broker_denies_everything_until_approved(tmp_path):
+def test_fresh_broker_denies_everything_until_a_valid_file_is_read(tmp_path):
     prop = tmp_path / "p.yaml"
     prop.write_text(V1)
     life = Lifecycle(str(tmp_path / "s.json"), str(prop))
     assert not life.policy().decide("octo/mine", "standing").allowed
-    life.approve(digest(Policy.load(V1)))
+    assert life.reload() is not None
     assert life.policy().decide("octo/mine", "standing").allowed
 
 
-def test_approval_survives_restart_and_is_bound_to_the_reviewed_hash(tmp_path):
+def test_reformat_is_a_noop_and_a_change_applies_and_survives_restart(tmp_path):
     prop, state = tmp_path / "p.yaml", str(tmp_path / "s.json")
     prop.write_text(V1)
-    Lifecycle(state, str(prop)).approve(digest(Policy.load(V1)))
-    prop.write_text(V2)  # the proposal changes after the restart
     life = Lifecycle(state, str(prop))
-    assert not life.policy().decide("octo/other", "standing").allowed  # V1 still in force
-    with pytest.raises(ValueError, match="not abc"):
-        life.approve("abc")  # not what was reviewed
+    life.reload()
+    prop.write_text("# c\n" + V1.replace(": {", ":\n  {"))
+    assert life.reload() is None  # same parsed policy
+    prop.write_text(V2)
+    assert life.reload() is not None and life.policy().decide("octo/other", "standing").allowed
+    assert Lifecycle(state, str(prop)).policy().decide("octo/other", "standing").allowed
+
+
+def test_invalid_file_keeps_last_good_until_a_good_one_arrives(tmp_path):
+    prop, state = tmp_path / "p.yaml", str(tmp_path / "s.json")
+    prop.write_text(V1)
+    life = Lifecycle(state, str(prop))
+    life.reload()
     prop.write_text("read: {nonsense: 1}")
-    with pytest.raises(ValueError, match="invalid"):
-        life.approve(digest(Policy.load(V2)))
+    assert life.reload() is None and life.invalid and life.policy().decide("octo/mine", "standing").allowed
+    assert Lifecycle(state, str(tmp_path / "gone.yaml")).policy().decide("octo/mine", "standing").allowed  # restart, no file
+    prop.write_text(V2)
+    life.reload()
+    assert life.invalid is None
 
 
 def test_corrupt_state_is_not_silently_reset(tmp_path):
@@ -68,7 +73,7 @@ def rig(tmp_path):
     prop = tmp_path / "p.yaml"
     prop.write_text(V1)
     life = Lifecycle(str(tmp_path / "s.json"), str(prop))
-    life.approve(digest(Policy.load(V1)))
+    life.reload()
     store, audit = RequestStore(), AuditLog(io.StringIO())
     b = Broker(life.policy, store, audit, None, "sa", StandingRead(app, life.policy, audit),
                Grants(app, store, life.policy, audit), life)
@@ -76,30 +81,29 @@ def rig(tmp_path):
     return b, prop, fake, TestClient(admin_app(b))
 
 
-def test_show_then_approve_revokes_what_the_new_policy_forbids(rig):
+def test_a_changed_file_applies_revokes_what_it_forbids_and_refreshes_standing(rig):
     b, prop, _, c = rig
     asyncio.run(b.grants.grant_read("octo/other", "1h", "t"))
+    before = c.get("/admin/policy").json()["active"]
     prop.write_text(V2)  # octo/other becomes standing, so the ad hoc grant is redundant
-    shown = c.get("/admin/policy").json()
-    assert shown["proposed"] != shown["active"] and "+ read.standing.allow: octo/other" in shown["changes"]
-    out = c.post("/admin/policy/approve", json={"hash": shown["proposed"]}).json()
-    assert out["revoked"] == 1 and not b.store.active("octo/other", "read")
+    assert asyncio.run(apply_policy(b)) is True
+    assert c.get("/admin/policy").json()["active"] != before
+    assert not b.store.active("octo/other", "read")
     assert b.standing.token_for("octo/other")  # standing set refreshed under the new policy
-    assert c.get("/admin/policy").json()["changes"] == []
+    assert asyncio.run(apply_policy(b)) is False  # nothing changed, nothing to do
 
 
-def test_approve_wrong_hash_changes_nothing(rig):
+def test_there_is_no_approve_route(rig):
+    assert rig[3].post("/admin/policy/approve", json={"hash": "x"}).status_code in (404, 405)
+
+
+def test_invalid_file_is_reported_not_applied(rig):
     b, prop, _, c = rig
-    prop.write_text(V2)
-    r = c.post("/admin/policy/approve", json={"hash": "deadbeef"})
-    assert r.status_code == 409 and not b.policy().decide("octo/other", "standing").allowed
-
-
-def test_invalid_proposal_is_reported_not_applied(rig):
-    _, prop, _, c = rig
     prop.write_text("read: {nonsense: 1}")
+    asyncio.run(apply_policy(b))
     out = c.get("/admin/policy").json()
-    assert out["proposed"] is None and out["error"]
+    assert out["invalid"]["why"] and b.policy().decide("octo/mine", "standing").allowed
+    assert c.get("/admin/status").json()["policy_invalid"]
 
 
 def test_stop_kills_tokens_blocks_serving_and_survives_restart(rig, tmp_path):

@@ -17,7 +17,7 @@ Both images are built here and released under one tag. Runs on
 [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox).
 
 Status: read and write paths both work end to end in the Compose harness (standing and ad hoc read,
-phone-approved `grant write` via the writer App's device flow, approval-gated policy, emergency stop,
+phone-approved `grant write` via the writer App's device flow, policy applied on merge to `ta-policy`, emergency stop,
 audit chain, operator SSH, workspace image with git helper). Not yet deployed anywhere; the cluster
 manifests live in the operator's Flux repo.
 

@@ -11,7 +11,7 @@ import sys
 import httpx
 import uvicorn
 
-from terracotta_general.api import admin_app, sandbox_app
+from terracotta_general.api import admin_app, apply_policy, sandbox_app
 from terracotta_general.audit import GENESIS, AuditError, AuditLog, resume_point
 from terracotta_general.auth import TokenReview
 from terracotta_general.broker import Broker
@@ -23,6 +23,8 @@ from terracotta_general.lifecycle import Lifecycle
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import StandingRead
 from terracotta_general.writes import WriteGrants
+
+POLICY_POLL = 30.0  # seconds between looks at the mounted policy file
 
 
 def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | None = None) -> Broker:
@@ -72,6 +74,15 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
     )
 
 
+async def watch_policy(b: Broker) -> None:
+    while True:
+        try:
+            await apply_policy(b)
+        except Exception as e:  # noqa: BLE001 - a failed look must not end the watcher
+            b.audit.write("refused", level="policy", reason=str(e)[:200])
+        await asyncio.sleep(POLICY_POLL)
+
+
 async def run(settings: Settings) -> None:
     b = build(settings)
     b.audit.write("start", contract=1)
@@ -83,7 +94,8 @@ async def run(settings: Settings) -> None:
         sandbox_app(b), host=settings.listen_host, port=settings.listen_port, log_level="warning"))
     admin = uvicorn.Server(uvicorn.Config(admin_app(b), uds=str(sock), log_level="warning"))
     assert b.standing and b.grants  # build() always wires both
-    tasks = [asyncio.create_task(b.standing.run()), asyncio.create_task(b.grants.run())]
+    tasks = [asyncio.create_task(b.standing.run()), asyncio.create_task(b.grants.run()),
+             asyncio.create_task(watch_policy(b))]
     if b.writes:
         tasks.append(asyncio.create_task(b.writes.run()))
     if b.keys:

@@ -13,8 +13,7 @@ from terracotta_general.broker import Broker
 from terracotta_general.github import App, Writer
 from terracotta_general.grants import Grants
 from terracotta_general.keys import KeyRefresher
-from terracotta_general.lifecycle import Lifecycle, digest
-from terracotta_general.policy import Policy
+from terracotta_general.lifecycle import Lifecycle
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import StandingRead
 from terracotta_general.writes import WriteGrants
@@ -33,7 +32,7 @@ def rig(monkeypatch, tmp_path):
     prop = tmp_path / "p.yaml"
     prop.write_text(TEXT)
     life = Lifecycle(str(tmp_path / "s.json"), str(prop))
-    life.approve(digest(Policy.load(TEXT)))
+    life.reload()
     store, audit = RequestStore(), AuditLog(io.StringIO())
     app = App(fake.client_id, PRIV, fake.client(), audit=audit)
     grants = Grants(app, store, life.policy, audit)
@@ -115,9 +114,10 @@ def test_a_policy_without_the_write_rule_kills_the_grant(rig, tmp_path):
     assert b.store.active("octo/a", "write")
     p = tmp_path / "p.yaml"
     p.write_text('read: {standing: {allow: ["octo/mine"]}}')
-    out = runner.invoke(cli.app, ["policy", "show"]).output
-    h = out.split("policy approve ")[1].split()[0]
-    runner.invoke(cli.app, ["policy", "approve", h])
+    import asyncio
+
+    from terracotta_general.api import apply_policy
+    asyncio.run(apply_policy(b))
     assert not b.store.active("octo/a", "write")
     assert all(t["revoked"] for t in fake.tokens.values() if t["perms"].get("contents") == "write")
 

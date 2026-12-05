@@ -113,19 +113,16 @@ def h(env):
     return Harness(env[0], env[1])
 
 
-def test_01_nothing_is_served_before_the_policy_is_approved(h):
-    code, body = h.cred("octo/mine")
-    assert code == 403 and "not readable" in body["hint"]
+def test_01_the_mounted_policy_is_live_without_an_approve_step(h):
     rc, out = h.op("policy", "show")
-    assert rc == 0 and "+ read.standing.allow: octo/mine" in out
-    digest = out.split("policy approve ")[1].split()[0]
-    rc, out = h.op("policy", "approve", digest)
-    assert rc == 0 and "is active" in out
+    assert rc == 0 and "active:" in out and "invalid" not in out
+    rc, out = h.op("policy", "approve", "x")
+    assert rc != 0  # the command is gone
 
 
 def test_02_standing_read_is_served_with_a_narrow_token(h):
     import time
-    for _ in range(20):  # the refresh runs in the background right after approval
+    for _ in range(20):  # the policy is applied and standing refreshed in the background at start
         code, body = h.cred("octo/mine")
         if code == 200:
             break

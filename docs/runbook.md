@@ -27,7 +27,7 @@ A second App, so the key the broker holds stays read-only:
 
 ## 2. Write the policy
 
-The policy is a proposal until you approve it (step 5). Example:
+The policy is the broker's `broker.yaml` in `ta-policy`: a merge to its protected `main` is the approval, and the broker applies the file within about 30 seconds of the mounted copy changing (an invalid file is ignored, the last good policy keeps serving). Example:
 
 ```yaml
 read:
@@ -57,13 +57,13 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 
 | Setting | Meaning |
 |---|---|
-| `TG_POLICY` | path to the policy file (the proposal) |
+| `TG_POLICY_PATH` | path to the mounted policy file (`broker.yaml` from `ta-policy`); polled and applied on change |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
-| `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY` | the App's Client ID, and the path to its PEM |
-| `TG_GITHUB_APP_WRITER_CLIENT_ID`, `TG_GITHUB_APP_WRITER_SECRET` | the writer App's Client ID, and the path to a file holding its client secret (both, or the write tier is off) |
-| `TG_WRITE_TOKENS` | where live write tokens are kept until revoked (default `write-tokens.json` beside `TG_STATE`; 0600, broker volume only) |
+| `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the App's Client ID, and the path to its PEM |
+| `TG_GITHUB_APP_WRITER_CLIENT_ID`, `TG_GITHUB_APP_WRITER_SECRET_PATH` | the writer App's Client ID, and the path to a file holding its client secret (both, or the write tier is off) |
+| `TG_WRITE_TOKENS_PATH` | where live write tokens are kept until revoked (default `write-tokens.json` beside `TG_STATE_PATH`; 0600, broker volume only) |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`): the default owner of every critical repo, so those need no CODEOWNERS file |
-| `TG_STATE` | where the approved policy and stop flag persist; mount a small volume (default `/var/lib/terracotta/state.json`) |
+| `TG_STATE_PATH` | where the last applied policy and stop flag persist; mount a small volume (default `/var/lib/terracotta/state.json`) |
 | `TG_AUDIT_FILE` | optional audit file (the audit log always goes to stdout); set it on both containers, on the shared state volume, so `log` works over SSH |
 | `TG_ADMIN_SOCKET` | admin unix socket, shared with the sshd container (default `/run/terracotta/admin.sock`) |
 
@@ -95,16 +95,15 @@ Only the operator commands exist there; anything else is refused.
 
 ## 5. First start
 
-A broker with no approved policy denies everything.
+A broker with no valid policy file and no saved state denies everything.
 
 ```
-policy show                # what the proposal would change, in plain words
-policy approve <hash>      # activates exactly what you reviewed
+policy show                # the policy in force, when it was applied, and whether the file is currently invalid
 status                     # standing read set and active grants
 check owner/repo           # why a repo is allowed or denied, and whether its default branch is protected
 ```
 
-If the proposal changes after you looked, `approve` refuses and you review again.
+There is no approve step: review happens in the `ta-policy` PR. Revoke grants a change forbids and the stop flag work as before.
 
 ## 6. Day to day
 
@@ -140,7 +139,7 @@ The writer App has no key. To rotate its client secret: generate a new one in th
 
 ## 9. Lost phone or leaked operator key
 
-Your SSH key can start grants and activate the proposed policy; it cannot approve write (that needs your GitHub login on the phone). Act in this order:
+Your SSH key can start grants; it cannot approve write (that needs your GitHub login on the phone). Act in this order:
 
 1. Remove the key from the authorized keys the sshd container mounts, and restart that container.
 2. Sign out the phone's sessions on GitHub (Settings, Sessions) and revoke its authorized apps.
