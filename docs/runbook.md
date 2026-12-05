@@ -62,6 +62,7 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 | `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the App's Client ID, and the path to its PEM |
 | `TG_GITHUB_APP_WRITER_CLIENT_ID`, `TG_GITHUB_APP_WRITER_SECRET_PATH` | the writer App's Client ID, and the path to a file holding its client secret (both, or the write tier is off) |
 | `TG_WRITE_TOKENS_PATH` | where live write tokens are kept until revoked (default `write-tokens.json` beside `TG_STATE_PATH`; 0600, broker volume only). Read and standing tokens are kept the same way in `read-tokens.json` beside it, and everything in it is revoked at start |
+| `TG_CONTROLLER_IDENTITY` | the one ServiceAccount (`system:serviceaccount:<ns>:<name>`) allowed to read `/c/v1/pending`; unset, that route refuses everyone |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`): the default owner of every critical repo, so those need no CODEOWNERS file |
 | `TG_STATE_PATH` | where the last applied policy and stop flag persist; mount a small volume (default `/var/lib/terracotta/state.json`) |
 | `TG_AUDIT_FILE` | optional audit file (the audit log always goes to stdout); set it on both containers, in the **shared** directory (`/var/lib/terracotta-shared`, read-write for the broker, read-only for sshd), so `log` works over SSH and a full audit disk cannot break the state or token files |
@@ -118,7 +119,9 @@ log --verify                  # check the audit hash chain
 
 `grant write` waits up to 5 minutes for you to approve on GitHub's page (check it names the writer App), then exits 0 (granted), 3 (denied) or 4 (expired). The broker narrows the approved token to that one repo, revokes the parent at once, and revokes the narrowed token when the grant ends. GitHub gives that token 8 hours regardless of the TTL you chose, so the revoke is what enforces it; `log --verify` and the audit show every attempt.
 
-When a workspace git command fails, its message begins `terracotta:` and names the command to run here. Run that command; the agent retries.
+**Approving from the phone (no SSH).** The agent's `git push` starts the approval itself: the credential helper waits (up to about 5 minutes) while the broker runs the device flow. The `terracotta-controller` posts a card to Mattermost with the code and `github.com/login/device`; open it, enter the code, approve, and the push completes. The card is edited to "Approved" or "Not granted (reason)". The broker accepts only a login listed in `TG_OPERATOR_GITHUB_USERS`. The controller needs `TC_BROKER`, `TC_TOKEN_PATH` (its projected ServiceAccount token, audience `terracotta-general`), `TC_MM_URL`, `TC_MM_TOKEN_PATH` (a Mattermost bot token) and `TC_MM_CHANNEL` (channel id); it has no inbound port. Without it, `grant write` over SSH still works.
+
+When a workspace git command fails, its message begins `terracotta:` and says why. Show it to the agent's user; a new push asks again.
 
 ## 7. Emergency stop
 

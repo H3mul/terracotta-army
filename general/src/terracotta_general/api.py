@@ -71,8 +71,8 @@ def _valid_repo(v: object) -> str | None:
         return None
 
 
-async def authenticate(b: Broker, request: Request) -> JSONResponse | str:
-    """Returns the caller identity, or the refusal response."""
+async def authenticate(b: Broker, request: Request, role: str = "sandbox") -> JSONResponse | str:
+    """Returns the caller identity, or the refusal response. `role` picks the one identity allowed."""
     raw = request.headers.get("x-contract-version", "")
     if not re.fullmatch(r"[0-9]{1,6}", raw):
         return _refuse(b, 400, "missing or invalid X-Contract-Version", budgeted=True)
@@ -84,8 +84,8 @@ async def authenticate(b: Broker, request: Request) -> JSONResponse | str:
     who = await b.auth.identify(token)
     if who is None:
         return _refuse(b, 401, "token not valid", budgeted=True)
-    if who != b.sandbox_identity:
-        return _refuse(b, 403, "caller is not the sandbox identity", caller=who, budgeted=True)
+    if who != (b.controller_identity if role == "controller" else b.sandbox_identity):
+        return _refuse(b, 403, f"caller is not the {role} identity", caller=who, budgeted=True)
     return who
 
 
@@ -148,11 +148,13 @@ def sandbox_app(b: Broker) -> Starlette:
         try:
             body = json.loads(await request.body())
             host, path, username = body["host"], body["path"], body.get("username", "")
-            if not all(isinstance(x, str) for x in (host, path, username)):
+            rid = body.get("request", "")
+            if not all(isinstance(x, str) for x in (host, path, username, rid)) or (
+                    rid and not re.fullmatch("[0-9a-f]{8}", rid)):
                 raise TypeError
         except (ValueError, KeyError, TypeError):
             return _refuse(b, 400, "body must be JSON with string host and path", caller=who)
-        status_code, out = await serve_credential(b, host, path, username, who)
+        status_code, out = await serve_credential(b, host, path, username, who, rid)
         return JSONResponse(out, status_code=status_code)
 
     async def status(request: Request) -> JSONResponse:
@@ -161,10 +163,18 @@ def sandbox_app(b: Broker) -> Starlette:
             return who
         return JSONResponse({"contract": CONTRACT_VERSION})
 
+    async def pending(request: Request) -> JSONResponse:
+        """Controller only, read-only: approvals waiting for a human, as broker-built cards."""
+        who = await authenticate(b, request, "controller")
+        if isinstance(who, JSONResponse):
+            return who
+        return JSONResponse(b.writes.pending_cards() if b.writes else {"pending": [], "resolved": []})
+
     return Starlette(routes=[
         Route("/healthz", healthz),
         Route("/v1/credential", credential, methods=["POST"]),
         Route("/v1/status", status),
+        Route("/c/v1/pending", pending),
     ])
 
 

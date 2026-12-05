@@ -39,10 +39,13 @@ def write_perms(pol: Policy) -> dict[str, str]:
 class WriteGrants:
     def __init__(self, writer: Writer, store: RequestStore, policy: Callable[[], Policy], audit: AuditLog,
                  path: str, spend: Callable[[str], None], paused: Callable[[], bool] = lambda: False,
-                 clock: Callable[[], float] = time.time):
+                 clock: Callable[[], float] = time.time, approvers: tuple[str, ...] = ()):
         self._w, self._store, self._policy, self._audit = writer, store, policy, audit
         self._path, self._spend, self._paused, self._clock = pathlib.Path(path), spend, paused, clock
+        self._approvers = frozenset(a.lower() for a in approvers)  # empty: any GitHub login may approve
         self._flows: dict[str, asyncio.Task] = {}
+        self._codes: dict[str, DeviceCode] = {}  # open approvals: what the human is shown
+        self._done: dict[str, str] = {}  # recently closed approvals: request id -> "approved" or reason
         self._failed: dict[str, str] = {}  # request id -> fixed reason
         self._retry: dict[str, tuple[int, float]] = {}  # request id -> (attempts, next try)
         self._held: dict[str, Token] = self._load()  # request id -> live scoped token
@@ -88,17 +91,53 @@ class WriteGrants:
         dc = await self._w.device_start()
         req = self._store.create(repo, "write", ttl_s)
         self._audit.write("request", request=req.id, repo=repo, level="write", ttl=ttl_s, caller=caller)
+        self._codes[req.id] = dc
         self._flows[req.id] = asyncio.create_task(self._finish(req, dc, caller))
         return req, dc
+
+    def waiting(self, repo: str) -> Request | None:
+        """The write approval for `repo` that is still waiting for the human, if any."""
+        for r in self._store.all():
+            if r.repo == repo.lower() and r.level == "write" and r.state is State.PENDING and r.id in self._codes:
+                return r
+        return None
+
+    def outcome(self, rid: str) -> str | None:
+        """How a closed approval ended: "approved" or the fixed failure reason; None if unknown or open."""
+        return self._done.get(rid)
+
+    def pending_cards(self) -> dict:
+        """What the controller shows a human, built only from validated values (never sandbox text)."""
+        cards = []
+        for r in self._store.all():
+            dc = self._codes.get(r.id)
+            if dc is None or r.state is not State.PENDING:
+                continue
+            cards.append({
+                "request": r.id, "repo": r.repo, "level": "write", "ttl": r.ttl,
+                "verification_uri": dc.verification_uri, "user_code": dc.user_code,
+                "expires_at": int(r.created + APPROVAL_WINDOW),
+                "card": {"title": f"Write access to {r.repo}",
+                         "lines": [f"For {r.ttl // 60} min after you approve.",
+                                   f"Open {dc.verification_uri} and enter {dc.user_code}."]},
+            })
+        return {"pending": cards, "resolved": [{"request": k, "outcome": v} for k, v in self._done.items()]}
+
+    def _close(self, rid: str, outcome: str) -> None:
+        self._codes.pop(rid, None)
+        self._done[rid] = outcome
+        while len(self._done) > 50:
+            del self._done[next(iter(self._done))]
 
     async def _finish(self, req: Request, dc: DeviceCode, caller: str) -> None:
         owner, name = req.repo.split("/", 1)
         try:
             user = await self._w.device_poll(dc, timeout=APPROVAL_WINDOW)
-            if not self._policy().decide(req.repo, "write").allowed:  # the policy may have changed while waiting
-                await self._drop_parent(user)
-                raise GitHubError("policy-forbids")
             try:
+                if not self._policy().decide(req.repo, "write").allowed:  # the policy may have changed while waiting
+                    raise GitHubError("policy-forbids")
+                if self._approvers and (await self._w.login(user)).lower() not in self._approvers:
+                    raise GitHubError("approver-not-operator")  # someone else's login finished our code
                 tok = await self._w.scoped(user, owner, name, write_perms(self._policy()))
             finally:
                 await self._drop_parent(user)  # revoking it does not touch the scoped child
@@ -120,6 +159,7 @@ class WriteGrants:
                 await self._drop(req.id)
                 raise GitHubError(reason)
             self._audit.write("grant", request=req.id, repo=req.repo, level="write", ttl=req.ttl, caller=caller)
+            self._close(req.id, "approved")
         except GitHubError as e:
             self._fail(req, str(e))
         except Exception:  # noqa: BLE001 - a background task must never die unseen
@@ -138,6 +178,7 @@ class WriteGrants:
 
     def _fail(self, req: Request, reason: str) -> None:
         self._failed[req.id] = reason
+        self._close(req.id, reason)
         with contextlib.suppress(TransitionError):
             self._store.revoke(req.id)
         self._audit.write("refused", request=req.id, repo=req.repo, level="write", reason=reason)
@@ -202,6 +243,8 @@ class WriteGrants:
         with contextlib.suppress(TransitionError):
             self._store.revoke(r.id)
         await self._drop(r.id)
+        if r.id in self._codes:
+            self._close(r.id, "revoked")
         self._audit.write("revoke", request=r.id, repo=r.repo, level="write", caller=caller)
 
     async def sweep(self, force: bool = False) -> None:

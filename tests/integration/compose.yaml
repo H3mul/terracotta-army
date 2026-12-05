@@ -24,6 +24,7 @@ x-broker-env: &broker-env
   TG_KUBE_TOKEN_PATH: /etc/terracotta/broker-token
   TG_LISTEN_PORT: "8080"
   TG_AUDIT_FILE: /var/lib/terracotta-shared/audit.log
+  TG_CONTROLLER_IDENTITY: system:serviceaccount:tg:controller
 
 services:
   stub:
@@ -47,6 +48,22 @@ services:
       - state:/var/lib/terracotta
       - shared:/var/lib/terracotta-shared
     depends_on: [stub]
+
+  # The controller (slice 0): reads the broker's pending-approval feed, posts cards to the stub Mattermost.
+  controller:
+    <<: *hardened
+    image: tg-it-controller
+    build: {context: ../.., dockerfile: controller/Dockerfile}
+    environment:
+      TC_BROKER: http://broker:8080
+      TC_TOKEN_PATH: /run/identity/token
+      TC_MM_URL: http://stub:8000
+      TC_MM_TOKEN_PATH: /run/secrets/mm-token
+      TC_MM_CHANNEL: chan1
+    volumes:
+      - ${TG_IT_DIR}/controller-token:/run/identity/token:ro
+      - ${TG_IT_DIR}/mm-token:/run/secrets/mm-token:ro
+    depends_on: [broker, stub]
 
   sshd:
     <<: *hardened
@@ -77,6 +94,7 @@ services:
     build: {context: ../.., dockerfile: workspace/Dockerfile}
     environment:
       TG_BROKER: http://broker:8080
+      TG_WAIT_SECONDS: "25"  # a push waits this long for the (test) phone, not the production 5 minutes
       TG_TOKEN_FILE: /run/identity/token
       GIT_SSL_CAINFO: /keys/tls.crt  # trust the stub's certificate for github.com
       WS_GITHUB_USERS: octo

@@ -101,7 +101,7 @@ Out of scope: a compromised cluster admin or node, a compromised GitHub.
 | # | Invariant | How it is enforced |
 |---|---|---|
 | I1 | No App key, client secret or standing write token exists in the sandbox. | Secrets mounted only in the broker pod; integration tests scan the sandbox disk and environment. |
-| I2 | The sandbox cannot start, approve or extend a grant. | Admin routes exist only on the unix socket; the sandbox API has no such route; the broker's SSH port is not reachable from the sandbox. |
+| I2 | The sandbox cannot approve or extend a grant. It may ask for a write approval on a repo policy already allows; only an operator GitHub login completes it. | Admin routes exist only on the unix socket; the sandbox API has no approve route; the finished login is checked against `TG_OPERATOR_GITHUB_USERS`; the broker's SSH port is not reachable from the sandbox. |
 | I3 | Write needs a fresh human approval per grant; grants are single-repo, time-boxed and revoked at TTL. | Request records: approved once, 5-minute approval window, scoped token, revoke at end. |
 | I4 | Sandbox read is exactly the policy allowlist plus active ad hoc grants. | Narrowed installation tokens; policy decision before every mint. |
 | I5 | Every token GitHub returns is checked against the request and revoked if broader. | Response verification after each mint. |
@@ -168,9 +168,14 @@ before expiry and revokes the old one.
 
 ### 6.4 Write
 
-1. Operator runs `grant write owner/repo [ttl]` over SSH; the CLI prints the repo and TTL, then GitHub's
-   verification URL and code.
+1. Either the sandbox's `git push` starts the approval (the broker answers `202 pending`, the credential helper
+   waits and polls with the request id; policy-allowed, non-critical repos only, one open approval per repo,
+   daily limits apply), or the operator runs `grant write owner/repo [ttl]` over SSH. The broker's `/c/v1/pending`
+   feed (controller identity only, read-only) exposes the verification URL and code as a broker-built card for the
+   controller to post to Mattermost; the sandbox is never shown the code.
 2. The operator opens the URL on their phone, signs in (2FA or passkey) and enters the code. Window: 5 minutes.
+   The broker then asks GitHub which login approved and refuses (`approver-not-operator`) unless it is one of
+   `TG_OPERATOR_GITHUB_USERS`, so a card leaked into a chat cannot be finished by anyone else.
 3. The broker gets a parent user token, uses it once to mint a **scoped** token (one repo, minimal permissions),
    verifies the response, then revokes the parent. The refresh token is never stored or logged.
 4. The sandbox's `git push` is rewritten to the `writer` identity; the helper serves the scoped token only to
@@ -229,11 +234,11 @@ The sandbox image (`workspace/`) is built to be useless to an attacker who owns 
 - **Runs unprivileged**: non-root `agent`, no sudo, no setuid, sshd on a high port, pubkey only, local forwarding only.
 - **`git-credential-terracotta`**: for `github.com` it sends the pod's projected ServiceAccount token (audience
   bound to the broker, checked with TokenReview) and the contract version. A denial is relayed as a line starting
-  `terracotta:` that names the exact operator command (for example `terracotta-general grant write owner/repo`).
+  `terracotta:` that says why; a write with no grant makes the helper wait (up to about 5 minutes) while the operator approves.
 - **System git config**: reads use the helper; `pushInsteadOf` sends pushes to the `writer` identity so write is
   served or refused by the broker, never by a stored token. Commits get an `Agent-authored:` trailer from a hook.
 - **`ws`**: `ws clone`, `ws status`, and `ws egress request HOST --reason ...`, which opens a pull request on the
-  policy repo (it needs a write grant, so it prints the command the operator must run). The agent cannot merge it.
+  policy repo (it needs write approval like any push, which the push waits for). The agent cannot merge it.
 - **Egress**: outbound is limited by an allowlist kept in the policy repo; other hosts time out.
 - **Rules file** (`AGENTS.md`): tell the agent never to look for credentials, to relay `terracotta:` lines word for
   word and stop, and never to bypass the hooks. These are guidance, not a boundary: the boundary is that the

@@ -1,0 +1,26 @@
+[project]
+name = "terracotta-controller"
+version = "0.0.0"
+description = "Trusted glue between the terracotta-general broker and human approval channels (slice 0: Mattermost outbox)"
+requires-python = ">=3.12"
+dependencies = ["httpx>=0.28.1"]
+
+[project.scripts]
+terracotta-controller = "terracotta_controller.outbox:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/terracotta_controller"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.mypy]
+python_version = "3.12"
+ignore_missing_imports = true

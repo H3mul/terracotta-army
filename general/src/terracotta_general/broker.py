@@ -30,4 +30,5 @@ class Broker:
     app: App | None = None  # the reader App, for suspending installations
     writes: WriteGrants | None = None  # None until the writer App is configured
     keys: KeyRefresher | None = None  # None unless operator GitHub users are configured
+    controller_identity: str | None = None  # None: /c/v1 refuses everyone
     refusals: list[int] = field(default_factory=lambda: [0, 0, 0])  # [minute, audited this minute, suppressed]

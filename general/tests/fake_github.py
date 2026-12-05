@@ -46,6 +46,7 @@ class FakeGitHub:
         self.device_interval = 5  # seconds the device endpoint tells clients to wait
         self.slow_downs = 0  # next N polls answer slow_down
         self.ssh_keys: dict[str, list[str]] = {}  # login -> public key lines served at /<login>.keys
+        self.approver = "octo"  # the GitHub login that finishes a device code
         self.broaden_scoped = False  # scoped answers claim more permissions than asked
 
     def client(self) -> httpx.AsyncClient:
@@ -99,10 +100,15 @@ class FakeGitHub:
                        "expired": "expired_token"}[d["state"]]
                 return httpx.Response(200, json={"error": err})
             tok = "ghu_" + secrets.token_hex(20)
-            self.users[tok] = {"revoked": False}
+            self.users[tok] = {"revoked": False, "login": self.approver}
             return httpx.Response(200, json={
                 "access_token": tok, "expires_in": 28800, "token_type": "bearer", "scope": "",
                 "refresh_token": "ghr_" + secrets.token_hex(30), "refresh_token_expires_in": 15638400})
+        if path == "/user" and req.method == "GET":
+            u = self.users.get(req.headers.get("authorization", "").removeprefix("Bearer "))
+            if not u or u["revoked"]:
+                return httpx.Response(401)
+            return httpx.Response(200, json={"login": u["login"]})
         if path == f"/applications/{self.client_id}/token/scoped" and req.method == "POST":
             if not self._basic_ok(req):
                 return httpx.Response(404)

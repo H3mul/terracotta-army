@@ -6,6 +6,7 @@ import asyncio
 import calendar
 import contextlib
 import itertools
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -199,6 +200,10 @@ _DEVICE_ERRORS = {  # GitHub's device flow error codes -> our fixed reasons
 }
 
 
+_USER_CODE = re.compile(r"[A-Z0-9-]{4,16}")
+_VERIFY_URI = re.compile(r"https?://[A-Za-z0-9.:/_-]{1,100}")
+
+
 class Writer:
     """The writer App: no private key, only a client id and secret.
 
@@ -226,9 +231,10 @@ class Writer:
         if self._audit:
             self._audit.write(event, op=op, state=state, **fields)
 
-    async def _send(self, method: str, url: str, **kw) -> httpx.Response:
+    async def _send(self, method: str, url: str, headers: dict[str, str] | None = None, **kw) -> httpx.Response:
         try:
-            return await self._http.request(method, url, headers={**HEADERS, "Accept": "application/json"}, **kw)
+            return await self._http.request(
+                method, url, headers={**HEADERS, "Accept": "application/json", **(headers or {})}, **kw)
         except httpx.HTTPError:
             raise GitHubError("github-unreachable") from None
 
@@ -238,8 +244,11 @@ class Writer:
             a = r.json()
             if r.status_code != 200 or "error" in a:
                 raise GitHubError(_DEVICE_ERRORS.get(a.get("error"), "github-refused"))
-            return DeviceCode(a["device_code"], a["user_code"], a["verification_uri"],
-                              int(a["expires_in"]), int(a["interval"]))
+            dc = DeviceCode(a["device_code"], a["user_code"], a["verification_uri"],
+                            int(a["expires_in"]), int(a["interval"]))
+            if not (_USER_CODE.fullmatch(dc.user_code) and _VERIFY_URI.fullmatch(dc.verification_uri)):
+                raise ValueError  # shown to a human in a chat card: only plain shapes get through
+            return dc
         except (ValueError, KeyError, TypeError, AttributeError):
             raise GitHubError("github-bad-answer") from None
 
@@ -267,6 +276,16 @@ class Writer:
             except (ValueError, TypeError, AttributeError):
                 raise GitHubError("github-bad-answer") from None
             raise GitHubError(_DEVICE_ERRORS.get(err, "github-refused"))
+
+    async def login(self, user_token: str) -> str:
+        """The GitHub login the user token belongs to (who actually approved the device code)."""
+        r = await self._send("GET", f"{self._base}/user", headers={"Authorization": f"Bearer {user_token}"})
+        try:
+            if r.status_code != 200:
+                raise GitHubError("github-refused")
+            return str(r.json()["login"])
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise GitHubError("github-bad-answer") from None
 
     async def scoped(self, user_token: str, target: str, repo: str, permissions: dict[str, str]) -> Token:
         """A new user token limited to exactly one repo of `target` and to `permissions`.

@@ -267,8 +267,8 @@ def test_credential_helper_gets_the_write_token_only_for_the_granted_repo(tmp_pa
 
         b = Broker(lambda: POLICY, r.store, r.audit, Auth(), "sb", grants=r.grants, writes=r.w)
         code, body = await serve_credential(b, "github.com", "octo/a.git", "writer", "sb")
-        assert code == 403 and "grant write octo/a" in body["hint"]
-        await r.grant()
+        assert code == 202 and body["state"] == "pending"  # the sandbox's own push starts the approval
+        await r.settle()
         code, body = await serve_credential(b, "github.com", "octo/a.git", "writer", "sb")
         assert code == 200 and body["password"] in r.live() and body["expires_at"] == r.clk.t + 1800
         code, body = await serve_credential(b, "github.com", "octo/c.git", "writer", "sb")

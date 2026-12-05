@@ -59,7 +59,8 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
                         http or httpx.AsyncClient(timeout=10.0), base=settings.github_api,
                         web=settings.github_web, audit=audit)
         tokens = settings.write_tokens_path or str(pathlib.Path(settings.state_path).with_name("write-tokens.json"))
-        writes = WriteGrants(writer, store, active, audit, tokens, grants.spend, paused=lambda: life.stopped)
+        writes = WriteGrants(writer, store, active, audit, tokens, grants.spend, paused=lambda: life.stopped,
+                            approvers=settings.operator_github_users)
     keys = None
     if settings.operator_github_users:
         keys = KeyRefresher(http or httpx.AsyncClient(timeout=10.0), list(settings.operator_github_users),
@@ -72,6 +73,7 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
             settings.audience, settings.kube_api, None,
             pathlib.Path(settings.kube_token_path), pathlib.Path(settings.kube_ca_path)),
         sandbox_identity=settings.sandbox_identity,
+        controller_identity=settings.controller_identity,
         standing=StandingRead(app, active, audit, paused=lambda: life.stopped, ledger=ledger),
         grants=grants,
         life=life,
