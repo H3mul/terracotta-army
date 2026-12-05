@@ -31,3 +31,12 @@ def test_repo_arguments_are_validated_before_the_daemon_is_asked():
     assert runner.invoke(app, ["setup", "not-a-repo"]).exit_code == 2
     r = runner.invoke(app, ["check", "a/b/c"])
     assert r.exit_code != 0 and "not an owner/repo" in r.output
+
+
+def test_policy_check_validates_offline(tmp_path):
+    f = tmp_path / "b.yaml"
+    for text, code in (('read: {standing: {allow: ["${TA_ADMIN,,}/x"]}}', 0), ("read: {nonsense: 1}", 1),
+                       ("read: [unclosed", 1)):
+        f.write_text(text)
+        assert runner.invoke(app, ["policy", "check", str(f)]).exit_code == code, text
+    assert runner.invoke(app, ["policy", "check", str(tmp_path / "missing")]).exit_code == 1

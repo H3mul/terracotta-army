@@ -4,13 +4,16 @@ import json
 import os
 import sys
 import time
+from pathlib import Path
 from typing import Annotated
 
 import httpx
 import typer
+import yaml
 
 from terracotta_general.audit import AuditError, unfinished, verify
-from terracotta_general.policy import parse_ttl
+from terracotta_general.lifecycle import digest
+from terracotta_general.policy import Policy, parse_ttl
 from terracotta_general.repo import parse_repo
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="terracotta-general access broker")
@@ -215,6 +218,17 @@ def policy_show() -> None:
         since = time.strftime("%H:%M:%S", time.localtime(out["invalid"]["since"]))
         typer.echo(f"policy file invalid since {since}, last good policy still in force: {out['invalid']['why']}", err=True)
         raise typer.Exit(1)
+
+
+@policy.command("check")
+def policy_check(file: Path) -> None:
+    """Validate a policy file offline (no daemon): the same loader the broker applies. For CI."""
+    try:
+        pol = Policy.load(file.read_text())
+    except (OSError, ValueError, yaml.YAMLError) as e:  # pydantic's ValidationError is a ValueError
+        typer.echo(f"invalid policy: {str(e).splitlines()[0]}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"ok: {digest(pol)}")
 
 
 @keys.command("refresh")
