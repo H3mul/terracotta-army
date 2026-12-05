@@ -10,7 +10,7 @@ external access broker so the agent sandbox never holds GitHub write credentials
 | `contract/` | The versioned sandbox-to-broker API. |
 | `tests/integration/` | Docker Compose scenarios that run both images against a stub GitHub API and TokenReview (no Kubernetes needed). |
 | `tests/hygiene/` | Checks that nothing secret or environment-specific is tracked, and the contract version agrees. |
-| `docs/` | Operator runbook and release process. |
+| `docs/` | [What the broker is and how it works](docs/general.md), the operator [runbook](docs/runbook.md) and the release process. |
 | `examples/flux/` | Reference manifests. Not a chart; copy and adapt. |
 
 Both images are built here and released under one tag. Runs on
