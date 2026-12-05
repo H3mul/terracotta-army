@@ -11,17 +11,17 @@ x-hardened: &hardened
   tmpfs: ["/tmp"]
 
 x-broker-env: &broker-env
-  TG_POLICY: /etc/terracotta/policy.yaml
+  TG_POLICY_PATH: /etc/terracotta/policy.yaml
   TG_SANDBOX_IDENTITY: system:serviceaccount:ws:sandbox
   TG_GITHUB_APP_READER_CLIENT_ID: Iv-it
-  TG_GITHUB_APP_READER_KEY: /etc/terracotta/reader.pem
+  TG_GITHUB_APP_READER_KEY_PATH: /etc/terracotta/reader.pem
   TG_GITHUB_API: http://stub:8000
   TG_GITHUB_WEB: http://stub:8000
   TG_OPERATOR_GITHUB_USERS: octo  # operator keys also come from this account's GitHub keys
   TG_GITHUB_APP_WRITER_CLIENT_ID: Iv-it  # the stub serves both Apps under one client id
-  TG_GITHUB_APP_WRITER_SECRET: /etc/terracotta/writer-secret
+  TG_GITHUB_APP_WRITER_SECRET_PATH: /etc/terracotta/writer-secret
   TG_KUBE_API: http://stub:8000
-  TG_KUBE_TOKEN: /etc/terracotta/broker-token
+  TG_KUBE_TOKEN_PATH: /etc/terracotta/broker-token
   TG_LISTEN_PORT: "8080"
   TG_AUDIT_FILE: /var/lib/terracotta/audit.log
 
