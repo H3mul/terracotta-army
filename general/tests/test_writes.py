@@ -267,8 +267,8 @@ def test_credential_helper_gets_the_write_token_only_for_the_granted_repo(tmp_pa
 
         b = Broker(lambda: POLICY, r.store, r.audit, Auth(), "sb", grants=r.grants, writes=r.w)
         code, body = await serve_credential(b, "github.com", "octo/a.git", "writer", "sb")
-        assert code == 403 and "grant write octo/a" in body["hint"]
-        await r.grant()
+        assert code == 202 and body["state"] == "pending"  # the sandbox's own push starts the approval
+        await r.settle()
         code, body = await serve_credential(b, "github.com", "octo/a.git", "writer", "sb")
         assert code == 200 and body["password"] in r.live() and body["expires_at"] == r.clk.t + 1800
         code, body = await serve_credential(b, "github.com", "octo/c.git", "writer", "sb")
@@ -288,3 +288,19 @@ def test_github_refusing_the_scope_fails_the_request_and_still_revokes_the_paren
         assert not r.users_live() and not r.live()
 
     run(go())
+
+
+def test_a_device_code_approved_after_the_policy_forbids_mints_nothing(tmp_path):
+    rig = Rig(tmp_path)
+    current = [POLICY]
+    rig.w._policy = lambda: current[0]
+
+    async def go():
+        req, _ = await rig.w.begin("octo/a", None, "operator")
+        current[0] = Policy.load('write: {allow: ["octo/other"]}')  # the policy changed while waiting
+        await rig.settle()
+        return req
+
+    req = run(go())
+    assert rig.w.status(req.id)["reason"] == "policy-forbids" and not rig.live() and not rig.users_live()
+    assert not rig.store.active("octo/a", "write")

@@ -168,8 +168,8 @@ def egress_request(host: str, reason: str) -> int:
             print(f"ws: could not commit: {done.stderr.strip()}", file=sys.stderr)
             return 1
         if subprocess.run(["git", "-C", p, "push", "-q", "origin", branch], check=False).returncode:
-            print(f"ws: could not push {branch}. Pushing needs a write grant that only the operator can give: "
-                  f"terracotta-general grant write {repo} 15m", file=sys.stderr)
+            print(f"ws: could not push {branch}. Pushing needs the operator's approval (the push asks for it "
+                  "and waits); run the command again once the operator is ready", file=sys.stderr)
             return 1
         token = write_token(repo)
         body = json.dumps({"title": f"egress: allow {host}", "head": branch, "base": base, "body": (

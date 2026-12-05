@@ -18,8 +18,9 @@ class Settings:
     writer_client_id: str | None = None  # the write tier is off unless both writer settings are set
     writer_secret_path: str | None = None
     write_tokens_path: str | None = None  # default: next to the state file
+    controller_identity: str | None = None  # the one ServiceAccount allowed to call /c/v1 (read-only)
     operator_github_users: tuple[str, ...] = ()  # their GitHub keys become operator SSH keys
-    operator_keys_path: str = "/var/lib/terracotta/authorized_keys.github"
+    operator_keys_path: str = "/var/lib/terracotta-shared/authorized_keys.github"  # shared read-only with sshd
     state_path: str = "/var/lib/terracotta/state.json"
     # Endpoints and paths below default to production; the compose harness points them at a stub.
     github_api: str = "https://api.github.com"
@@ -30,28 +31,29 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
-        missing = [k for k in ("TG_POLICY", "TG_SANDBOX_IDENTITY", "TG_READER_CLIENT_ID", "TG_READER_KEY") if not env.get(k)]
+        missing = [k for k in ("TG_POLICY_PATH", "TG_SANDBOX_IDENTITY", "TG_GITHUB_APP_READER_CLIENT_ID", "TG_GITHUB_APP_READER_KEY_PATH") if not env.get(k)]
         if missing:
             raise SystemExit(f"missing required environment: {', '.join(missing)}")
         return cls(
-            policy_path=env["TG_POLICY"],
+            policy_path=env["TG_POLICY_PATH"],
             sandbox_identity=env["TG_SANDBOX_IDENTITY"],
-            reader_client_id=env["TG_READER_CLIENT_ID"],
-            reader_key_path=env["TG_READER_KEY"],
+            reader_client_id=env["TG_GITHUB_APP_READER_CLIENT_ID"],
+            reader_key_path=env["TG_GITHUB_APP_READER_KEY_PATH"],
             audience=env.get("TG_AUDIENCE", cls.audience),
             admin_socket=env.get("TG_ADMIN_SOCKET", cls.admin_socket),
             listen_host=env.get("TG_LISTEN_HOST", cls.listen_host),
             listen_port=int(env.get("TG_LISTEN_PORT", cls.listen_port)),
             audit_file=env.get("TG_AUDIT_FILE") or None,
-            writer_client_id=env.get("TG_WRITER_CLIENT_ID") or None,
-            writer_secret_path=env.get("TG_WRITER_SECRET") or None,
-            write_tokens_path=env.get("TG_WRITE_TOKENS") or None,
+            writer_client_id=env.get("TG_GITHUB_APP_WRITER_CLIENT_ID") or None,
+            writer_secret_path=env.get("TG_GITHUB_APP_WRITER_SECRET_PATH") or None,
+            write_tokens_path=env.get("TG_WRITE_TOKENS_PATH") or None,
+            controller_identity=env.get("TG_CONTROLLER_IDENTITY") or None,
             operator_github_users=tuple(u for u in env.get("TG_OPERATOR_GITHUB_USERS", "").replace(",", " ").split() if u),
-            operator_keys_path=env.get("TG_OPERATOR_KEYS", cls.operator_keys_path),
-            state_path=env.get("TG_STATE", cls.state_path),
+            operator_keys_path=env.get("TG_OPERATOR_KEYS_PATH", cls.operator_keys_path),
+            state_path=env.get("TG_STATE_PATH", cls.state_path),
             github_api=env.get("TG_GITHUB_API", cls.github_api),
             github_web=env.get("TG_GITHUB_WEB", cls.github_web),
             kube_api=env.get("TG_KUBE_API", cls.kube_api),
-            kube_token_path=env.get("TG_KUBE_TOKEN", cls.kube_token_path),
-            kube_ca_path=env.get("TG_KUBE_CA", cls.kube_ca_path),
+            kube_token_path=env.get("TG_KUBE_TOKEN_PATH", cls.kube_token_path),
+            kube_ca_path=env.get("TG_KUBE_CA_PATH", cls.kube_ca_path),
         )

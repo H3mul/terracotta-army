@@ -21,8 +21,7 @@ from terracotta_general.audit import AuditError, AuditLog
 from terracotta_general.broker import Broker
 from terracotta_general.github import App, GitHubError, Token
 from terracotta_general.grants import Grants
-from terracotta_general.lifecycle import Lifecycle, digest
-from terracotta_general.policy import Policy
+from terracotta_general.lifecycle import Lifecycle
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import StandingRead
 
@@ -45,7 +44,7 @@ def rig(tmp_path):
     prop = tmp_path / "p.yaml"
     prop.write_text(POLICY_TEXT)
     life = Lifecycle(str(tmp_path / "s.json"), str(prop))
-    life.approve(digest(Policy.load(POLICY_TEXT)))
+    life.reload()
     store, buf = RequestStore(), io.StringIO()
     audit = AuditLog(buf)
     b = Broker(life.policy, store, audit, Auth(), SANDBOX, StandingRead(app, life.policy, audit),
@@ -57,9 +56,9 @@ def rig(tmp_path):
 def test_I2_sandbox_api_has_no_way_to_start_approve_or_extend_a_grant(rig):
     b, *_ = rig
     paths = {r.path for r in sandbox_app(b).routes}
-    assert paths == {"/healthz", "/v1/credential", "/v1/status"}
+    assert paths == {"/healthz", "/v1/credential", "/v1/status", "/c/v1/pending"}  # the sandbox may ask, never approve
     c = TestClient(sandbox_app(b))
-    for p in ("/admin/grant", "/admin/policy/approve", "/admin/stop", "/v1/grant", "/v1/approve"):
+    for p in ("/admin/grant", "/admin/stop", "/v1/grant", "/v1/approve"):
         assert c.post(p, headers=H, json={"repo": "octo/other", "hash": "x"}).status_code == 404
 
 
@@ -94,14 +93,15 @@ def test_I5_a_token_broader_than_requested_is_revoked_and_refused(rig):
     assert not b.store.active("octo/other")
 
 
-def test_I8_policy_changes_apply_only_after_approval_and_forbidden_grants_die(rig):
+def test_I8_policy_applies_on_a_valid_file_and_forbidden_grants_die(rig):
+    from terracotta_general.api import apply_policy
     b, _, _, tmp = rig
     asyncio.run(b.grants.grant_read("octo/other", "1h", "op"))
+    (tmp / "p.yaml").write_text('read: {nonsense: 1}')
+    asyncio.run(apply_policy(b))
+    assert b.policy().decide("octo/other", "read").allowed  # an invalid file changes nothing
     (tmp / "p.yaml").write_text('read: {standing: {allow: ["octo/mine"]}, adhoc: {allow: ["octo/third"]}}')
-    assert b.policy().decide("octo/other", "read").allowed  # proposal alone changes nothing
-    c = TestClient(admin_app(b))
-    new = c.get("/admin/policy").json()["proposed"]
-    assert c.post("/admin/policy/approve", json={"hash": new}).json()["revoked"] == 1
+    asyncio.run(apply_policy(b))
     assert not b.store.active("octo/other") and not b.policy().decide("octo/other", "read").allowed
 
 
@@ -128,7 +128,7 @@ def test_I10_nothing_that_grants_access_is_written_to_disk(rig):
     asyncio.run(b.grants.grant_read("octo/other", "10m", "op"))
     b.life.set_stopped(True)
     on_disk = json.loads((tmp / "s.json").read_text())
-    assert set(on_disk) == {"policy", "stopped"}  # approved policy text and the stop flag, nothing else
+    assert set(on_disk) == {"policy", "stopped", "suspended"}  # applied policy text and the stop flag, nothing else
     fresh = Broker(lambda: b.life.policy(), RequestStore(), b.audit, Auth(), SANDBOX)
     assert fresh.store.active() == []  # a restarted broker starts with no grants
     assert b.standing.token_for("octo/mine") and "ghs_" not in (tmp / "s.json").read_text()

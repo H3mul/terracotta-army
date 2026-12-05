@@ -10,15 +10,16 @@ external access broker so the agent sandbox never holds GitHub write credentials
 | `contract/` | The versioned sandbox-to-broker API. |
 | `tests/integration/` | Docker Compose scenarios that run both images against a stub GitHub API and TokenReview (no Kubernetes needed). |
 | `tests/hygiene/` | Checks that nothing secret or environment-specific is tracked, and the contract version agrees. |
-| `docs/` | Operator runbook and release process. |
+| `docs/` | [What the broker is and how it works](docs/general.md), the operator [runbook](docs/runbook.md) and the release process. |
 | `examples/flux/` | Reference manifests. Not a chart; copy and adapt. |
 
 Both images are built here and released under one tag. Runs on
 [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox).
 
-Status: the read path works end to end in the Compose harness (standing and ad hoc read, approval-gated
-policy, emergency stop, audit chain, operator SSH, workspace image with git helper). The write tier
-(`grant write`) is not built yet; it waits on a GitHub token-scoping spike. Not yet deployed anywhere.
+Status: read and write paths both work end to end in the Compose harness (standing and ad hoc read,
+phone-approved write via the writer App's device flow (started by the agent's own push, announced by the controller to Mattermost), policy applied on merge to `ta-policy`, emergency stop,
+audit chain, operator SSH, workspace image with git helper). Not yet deployed anywhere; the cluster
+manifests live in the operator's Flux repo.
 
 No secrets, hostnames, App ids or personal identifiers belong in this repository.
 License: MIT.

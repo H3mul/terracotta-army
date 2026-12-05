@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
 import ssl
+import time
+from collections.abc import Callable
 from typing import Protocol
 
 import httpx
 
 SA_DIR = pathlib.Path("/var/run/secrets/kubernetes.io/serviceaccount")
+NEGATIVE_TTL = 10.0  # seconds an invalid token stays rejected without asking the API server again
 
 
 class Authenticator(Protocol):
@@ -24,11 +28,25 @@ class TokenReview:
         client: httpx.AsyncClient | None = None,
         broker_token_path: pathlib.Path = SA_DIR / "token",
         ca_path: pathlib.Path = SA_DIR / "ca.crt",
+        clock: Callable[[], float] = time.time,
     ):
         self.audience, self.api_url, self._token_path = audience, api_url, broker_token_path
-        self._ca_path, self._client = ca_path, client
+        self._ca_path, self._client, self._clock = ca_path, client, clock
+        self._rejected: dict[str, float] = {}  # sha256(token) -> until: repeated garbage costs one API call
 
     async def identify(self, token: str) -> str | None:
+        key = hashlib.sha256(token.encode()).hexdigest()
+        if self._rejected.get(key, 0.0) > self._clock():
+            return None
+        who = await self._review(token)
+        if who is None and self._definite_no:  # the API said no; our own failures are not cached
+            if len(self._rejected) > 1000:
+                self._rejected.clear()
+            self._rejected[key] = self._clock() + NEGATIVE_TTL
+        return who
+
+    async def _review(self, token: str) -> str | None:
+        self._definite_no = False
         body = {
             "apiVersion": "authentication.k8s.io/v1",
             "kind": "TokenReview",
@@ -53,5 +71,6 @@ class TokenReview:
             return None
         st = r.json().get("status", {})
         if not st.get("authenticated") or self.audience not in st.get("audiences", []):
+            self._definite_no = True
             return None
         return st.get("user", {}).get("username")

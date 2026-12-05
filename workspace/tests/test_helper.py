@@ -89,3 +89,21 @@ def test_ws_clone_refuses_odd_repo_names(arg, tmp_path):
     r = subprocess.run([sys.executable, str(BIN / "ws"), "clone", arg], capture_output=True, text=True, check=False,
                        env={"WS_ROOT": str(tmp_path), "PATH": "/usr/bin:/bin"})
     assert r.returncode == 2 and not list(tmp_path.iterdir())
+
+
+def test_write_approval_is_waited_for_and_then_served(broker):
+    _, env = broker
+    pending = (202, {"state": "pending", "request": "ab12cd34", "retry_after": 3})
+    ANSWERS["next"] = pending
+    done = (200, {"username": "x-access-token", "password": "ghs_w", "expires_at": 9})
+    threading.Timer(0.3, lambda: ANSWERS.__setitem__("next", done)).start()  # the operator logs in
+    r = helper({**env, "TG_POLL_SECONDS": "0.05"}, GET)
+    assert "password=ghs_w" in r.stdout and "waiting for the operator" in r.stderr
+    assert "request" not in SEEN[0][2] and SEEN[-1][2]["request"] == "ab12cd34"
+
+
+def test_write_approval_that_never_arrives_gives_a_hint(broker):
+    _, env = broker
+    ANSWERS["next"] = (202, {"state": "pending", "request": "ab12cd34", "retry_after": 3})
+    r = helper({**env, "TG_POLL_SECONDS": "0.05", "TG_WAIT_SECONDS": "0.3"}, GET)
+    assert r.stdout == "" and "no approval arrived in time" in r.stderr

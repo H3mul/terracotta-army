@@ -10,9 +10,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv run --project general ruff check general workspace tests
+      - run: uv run --project general ruff check general workspace controller tests
       - run: uv run --directory general mypy src
-      - run: uv run --project general pytest general/tests workspace/tests tests/hygiene
+      - run: uv run --project general pytest general/tests workspace/tests controller/tests tests/hygiene
   secrets:
     runs-on: ubuntu-latest
     steps:
@@ -32,6 +32,8 @@ jobs:
       - uses: docker/build-push-action@v6
         with: {context: ., file: tests/integration/stub/Dockerfile, load: true, tags: tg-it-stub, cache-from: "type=gha,scope=it-stub", cache-to: "type=gha,scope=it-stub,mode=max"}
       - uses: docker/build-push-action@v6
+        with: {context: ., file: controller/Dockerfile, load: true, tags: tg-it-controller, cache-from: "type=gha,scope=it-controller", cache-to: "type=gha,scope=it-controller,mode=max"}
+      - uses: docker/build-push-action@v6
         with: {context: ., file: workspace/Dockerfile, load: true, tags: tg-it-workspace, cache-from: "type=gha,scope=it-workspace", cache-to: "type=gha,scope=it-workspace,mode=max"}
       - run: uv run --project general pytest tests/integration -v
         env: { TG_IT_PREBUILT: "1" }
@@ -48,6 +50,7 @@ jobs:
         run: |
           echo "GENERAL=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-general" >> "$GITHUB_ENV"
           echo "WORKSPACE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-workspace" >> "$GITHUB_ENV"
+          echo "CONTROLLER=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-controller" >> "$GITHUB_ENV"
       - uses: docker/login-action@v3
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
       - id: general
@@ -56,11 +59,15 @@ jobs:
       - id: workspace
         uses: docker/build-push-action@v6
         with: { context: ., file: workspace/Dockerfile, push: true, tags: "${{ env.WORKSPACE }}:${{ github.ref_name }}" }
+      - id: controller
+        uses: docker/build-push-action@v6
+        with: { context: ., file: controller/Dockerfile, push: true, tags: "${{ env.CONTROLLER }}:${{ github.ref_name }}" }
       - uses: sigstore/cosign-installer@v3
       - name: Sign both images by digest (keyless)
         run: |
           cosign sign --yes "${GENERAL}@${{ steps.general.outputs.digest }}"
           cosign sign --yes "${WORKSPACE}@${{ steps.workspace.outputs.digest }}"
+          cosign sign --yes "${CONTROLLER}@${{ steps.controller.outputs.digest }}"
       - name: Release notes with the digests table
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: |
@@ -69,6 +76,7 @@ jobs:
             echo "|---|---|---|"
             echo "| terracotta-general | ${{ github.ref_name }} | ${{ steps.general.outputs.digest }} |"
             echo "| terracotta-workspace | ${{ github.ref_name }} | ${{ steps.workspace.outputs.digest }} |"
+            echo "| terracotta-controller | ${{ github.ref_name }} | ${{ steps.controller.outputs.digest }} |"
             echo
             echo "Contract version: $(cat contract/VERSION)"
           } > notes.md

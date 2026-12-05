@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Callable
 
 from terracotta_general.audit import AuditLog
 from terracotta_general.github import App, GitHubError, Token
+from terracotta_general.ledger import Ledger, key_for
 from terracotta_general.policy import Policy
 
 READ_PERMS = {"contents": "read", "metadata": "read"}
@@ -19,13 +21,26 @@ REFRESH_BEFORE = 600  # seconds before expiry
 class StandingRead:
     def __init__(self, app: App, policy: Callable[[], Policy], audit: AuditLog,
                  clock: Callable[[], float] = time.time,
-                 paused: Callable[[], bool] = lambda: False):
+                 paused: Callable[[], bool] = lambda: False, ledger: Ledger | None = None):
         self._app, self._policy, self._audit, self._clock, self._paused = app, policy, audit, clock, paused
+        self._ledger = ledger or Ledger(None, app, audit, clock)
         self._by_repo: dict[str, Token] = {}
 
     def token_for(self, repo: str) -> Token | None:
         t = self._by_repo.get(repo.lower())
-        return t if t and t.expires_at > self._clock() else None
+        if not (t and t.expires_at > self._clock()):
+            return None
+        # policy is checked when serving too: a denied repo is never served, whatever the refresh state
+        return t if self._policy().decide(repo, "standing").allowed else None
+
+    async def _keep(self, token: Token) -> Token:
+        try:
+            self._ledger.add(token)
+        except OSError:
+            with contextlib.suppress(GitHubError):
+                await self._app.revoke(token)
+            raise GitHubError("read-token-not-kept") from None
+        return token
 
     def repos(self) -> list[str]:
         return sorted(self._by_repo)
@@ -41,31 +56,36 @@ class StandingRead:
         """Resolve the allowlist against each installation and mint narrowed read tokens."""
         policy = self._policy()
         new: dict[str, Token] = {}
-        for inst in await self._app.installations():
-            # A metadata-only token lets us list the installation's repos; it is revoked at once.
-            lister = await self._app.installation_token(inst.id, None, LISTING_PERMS)
-            try:
-                names = await self._app.list_repos(lister)
-            finally:
-                await self._app.revoke(lister)
-            allowed = sorted(
-                n for n in names if policy.decide(f"{inst.login}/{n}", "standing").allowed)
-            for i in range(0, len(allowed), MAX_REPOS_PER_TOKEN):
-                chunk = allowed[i:i + MAX_REPOS_PER_TOKEN]
-                tok = await self._app.installation_token(inst.id, chunk, READ_PERMS)
-                for n in chunk:
-                    new[f"{inst.login}/{n}".lower()] = tok
+        try:
+            for inst in await self._app.installations():
+                # A metadata-only token lets us list the installation's repos; it is revoked at once.
+                lister = await self._keep(await self._app.installation_token(inst.id, None, LISTING_PERMS))
+                try:
+                    names = await self._app.list_repos(lister)
+                finally:
+                    await self._ledger.release(key_for(lister))  # a failure stays queued in the ledger
+                allowed = sorted(
+                    n for n in names if policy.decide(f"{inst.login}/{n}", "standing").allowed)
+                for i in range(0, len(allowed), MAX_REPOS_PER_TOKEN):
+                    chunk = allowed[i:i + MAX_REPOS_PER_TOKEN]
+                    tok = await self._keep(await self._app.installation_token(inst.id, chunk, READ_PERMS))
+                    for n in chunk:
+                        new[f"{inst.login}/{n}".lower()] = tok
+        except BaseException:
+            for t in {id(t): t for t in new.values()}.values():  # minted but never adopted
+                await self._ledger.release(key_for(t))
+            raise
         old = {id(t): t for t in self._by_repo.values()}
         self._by_repo = new
         for t in old.values():  # superseded tokens die now rather than at expiry
             if all(t is not n for n in new.values()):
-                await self._app.revoke(t)
+                await self._ledger.release(key_for(t))
 
     async def drop_all(self) -> None:
         """Revoke and forget every standing token (emergency stop)."""
         old, self._by_repo = {id(t): t for t in self._by_repo.values()}, {}
         for t in old.values():
-            await self._app.revoke(t)
+            await self._ledger.release(key_for(t))
 
     async def run(self, retry: float = 60.0) -> None:
         while True:

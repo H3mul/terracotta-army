@@ -28,7 +28,10 @@ fake.writer_secret = os.environ["WRITER_SECRET"]
 fake.device_interval = 1  # real GitHub says 5; the harness has no reason to wait that long
 BROKER_TOKEN = "broker-token"
 IDENTITIES = {"sandbox-token": "system:serviceaccount:ws:sandbox",
-              "intruder-token": "system:serviceaccount:ws:intruder"}
+              "intruder-token": "system:serviceaccount:ws:intruder",
+              "controller-token": "system:serviceaccount:tg:controller"}
+MM_TOKEN = "mm-bot-token"
+posts: dict[str, dict] = {}  # Mattermost stand-in: post id -> {channel, message, edits}
 
 
 async def tokenreview(request: Request) -> Response:
@@ -52,6 +55,41 @@ async def state(_: Request) -> Response:
         "pulls": fake.pulls,
         "users_live": sum(1 for t in fake.users.values() if not t["revoked"]),
     })
+
+
+async def mm_post(request: Request) -> Response:
+    if request.headers.get("authorization") != f"Bearer {MM_TOKEN}":
+        return Response(status_code=401)
+    body = await request.json()
+    pid = f"post{len(posts) + 1}"
+    posts[pid] = {"channel": body["channel_id"], "message": body["message"], "edits": 0}
+    return JSONResponse({"id": pid}, status_code=201)
+
+
+async def mm_patch(request: Request) -> Response:
+    if request.headers.get("authorization") != f"Bearer {MM_TOKEN}":
+        return Response(status_code=401)
+    p = posts[request.path_params["pid"]]
+    p["message"], p["edits"] = (await request.json())["message"], p["edits"] + 1
+    return JSONResponse({})
+
+
+async def mm_teams(request: Request) -> Response:
+    if request.headers.get("authorization") != f"Bearer {MM_TOKEN}":
+        return Response(status_code=401)
+    return JSONResponse([{"id": "team1", "name": "ops"}])
+
+
+async def mm_channel(request: Request) -> Response:
+    if request.headers.get("authorization") != f"Bearer {MM_TOKEN}":
+        return Response(status_code=401)
+    if request.path_params["name"] != "approvals":
+        return Response(status_code=404)
+    return JSONResponse({"id": "chan1"})
+
+
+async def mm_state(_: Request) -> Response:
+    return JSONResponse(posts)
 
 
 async def set_keys(request: Request) -> Response:
@@ -166,6 +204,11 @@ app = Starlette(routes=[
     Route("/_protect", protect, methods=["POST"]),
     Route("/_approve", approve, methods=["POST"]),
     Route("/_keys", set_keys, methods=["POST"]),
+    Route("/_mm", mm_state),
+    Route("/api/v4/users/me/teams", mm_teams),
+    Route("/api/v4/teams/team1/channels/name/{name}", mm_channel),
+    Route("/api/v4/posts", mm_post, methods=["POST"]),
+    Route("/api/v4/posts/{pid}/patch", mm_patch, methods=["PUT"]),
     Route("/{path:path}", github, methods=["GET", "POST", "PUT", "DELETE"]),
 ])
 

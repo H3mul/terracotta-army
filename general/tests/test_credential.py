@@ -59,7 +59,7 @@ def test_denial_hints_name_the_operator_command(env):
     assert "terracotta-general grant read octo/other" in cred(c, "/octo/other").json()["hint"]
     assert "not readable" in cred(c, "octo/secret").json()["hint"]
     assert "not readable" in cred(c, "stranger/x").json()["hint"]
-    assert "grant write octo/mine" in cred(c, "octo/mine", username="writer").json()["hint"]
+    assert "write refused" in cred(c, "octo/mine", username="writer").json()["hint"]  # no write tier here
     assert "write refused" in cred(c, "octo/other", username="writer").json()["hint"]
 
 

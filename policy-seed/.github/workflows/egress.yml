@@ -24,6 +24,15 @@ jobs:
         run: |
           python3 base/tools/egress.py --root head validate
           python3 base/tools/egress.py --root head check
+      - name: Lint the broker policy
+        # The broker's own loader, pinned to a terracotta-army commit (bump it with the broker image).
+        # It reads head/deploy/broker.yaml as data; the PR cannot change the checker.
+        env:
+          BROKER_REF: fd58aad95ae23b39c7b58825c850b868901ca016
+        run: |
+          python3 -m venv v
+          v/bin/pip install -q "terracotta-general @ git+https://github.com/H3mul/terracotta-army@${BROKER_REF}#subdirectory=general"
+          v/bin/terracotta-general policy check head/deploy/broker.yaml
       - name: Permission diff comment
         env:
           GH_TOKEN: ${{ github.token }}

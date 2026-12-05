@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import re
+import time
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -14,15 +16,31 @@ from terracotta_general.broker import Broker
 from terracotta_general.credential import serve_credential
 from terracotta_general.github import GitHubError
 from terracotta_general.keys import KeysError
-from terracotta_general.lifecycle import describe_changes, digest
+from terracotta_general.lifecycle import digest
 from terracotta_general.repo import parse_repo
-from terracotta_general.requests import APPROVAL_WINDOW, TransitionError
+from terracotta_general.requests import APPROVAL_WINDOW, State, TransitionError
 from terracotta_general.standing import READ_PERMS
 
 MIN_CONTRACT = CONTRACT_VERSION  # callers older than this get 426
 
 
-def _refuse(b: Broker, code: int, reason: str, caller: str = "-") -> JSONResponse:
+REFUSALS_PER_MINUTE = 60  # audit budget for refusals that need no credential to cause
+
+
+def _refuse(b: Broker, code: int, reason: str, caller: str = "-", budgeted: bool = False) -> JSONResponse:
+    """`budgeted` refusals (before the caller is known) are audited up to a per-minute budget, then
+    counted and summarised, so the sandbox cannot fill the audit volume by sending garbage."""
+    if budgeted:
+        minute = int(time.time() // 60)
+        win = b.refusals
+        if win[0] != minute:
+            if win[2]:
+                b.audit.write("refused", caller="-", status=429, reason=f"suppressed {win[2]} refusals")
+            win[:] = [minute, 0, 0]
+        win[1] += 1
+        if win[1] > REFUSALS_PER_MINUTE:
+            win[2] += 1
+            return JSONResponse({"error": reason}, status_code=code)
     b.audit.write("refused", caller=caller, status=code, reason=reason)
     return JSONResponse({"error": reason}, status_code=code)
 
@@ -53,22 +71,61 @@ def _valid_repo(v: object) -> str | None:
         return None
 
 
-async def authenticate(b: Broker, request: Request) -> JSONResponse | str:
-    """Returns the caller identity, or the refusal response."""
+async def authenticate(b: Broker, request: Request, role: str = "sandbox") -> JSONResponse | str:
+    """Returns the caller identity, or the refusal response. `role` picks the one identity allowed."""
     raw = request.headers.get("x-contract-version", "")
-    if not raw.isdigit():
-        return _refuse(b, 400, "missing or invalid X-Contract-Version")
+    if not re.fullmatch(r"[0-9]{1,6}", raw):
+        return _refuse(b, 400, "missing or invalid X-Contract-Version", budgeted=True)
     if int(raw) < MIN_CONTRACT:
-        return _refuse(b, 426, f"contract version {raw} is below minimum {MIN_CONTRACT}")
+        return _refuse(b, 426, f"contract version {raw} is below minimum {MIN_CONTRACT}", budgeted=True)
     scheme, _, token = request.headers.get("authorization", "").partition(" ")
     if scheme.lower() != "bearer" or not token:
-        return _refuse(b, 401, "missing bearer token")
+        return _refuse(b, 401, "missing bearer token", budgeted=True)
     who = await b.auth.identify(token)
     if who is None:
-        return _refuse(b, 401, "token not valid")
-    if who != b.sandbox_identity:
-        return _refuse(b, 403, "caller is not the sandbox identity", caller=who)
+        return _refuse(b, 401, "token not valid", budgeted=True)
+    if who != (b.controller_identity if role == "controller" else b.sandbox_identity):
+        return _refuse(b, 403, f"caller is not the {role} identity", caller=who, budgeted=True)
     return who
+
+
+INVALID_REANNOUNCE = 3600.0  # seconds between audit lines while the policy file stays invalid
+
+
+async def apply_policy(b: Broker) -> bool:
+    """Re-read the policy file and finish applying it. Level-triggered: a change stays `pending`
+    until every forbidden grant is revoked and the standing refresh worked, whatever one poll hits."""
+    life = _need(b.life, 'lifecycle')
+    old = life.reload()
+    now = life._clock()
+    if life.invalid and now - life.announced >= INVALID_REANNOUNCE:
+        life.announced = now
+        b.audit.write("policy", caller="policy-file",
+                      reason=f"invalid, keeping {digest(life.active)}: {life.invalid[1]}"[:200])
+    if old is not None:
+        b.audit.write("policy", caller="policy-file", reason=f"applied {digest(old)} -> {digest(life.active)}")
+    if not life.pending:
+        return False
+    pol, ok = life.active, True
+    for r in b.store.active():
+        if not pol.decide(r.repo, r.level).allowed:
+            try:
+                await _revoke(b, r.repo, r.level)
+            except Exception as e:  # noqa: BLE001 - one grant must not stop the others
+                ok = False
+                b.audit.write("refused", repo=r.repo, level=r.level, reason=str(e)[:200])
+    if b.writes:
+        for r in b.store.all():  # a device flow still waiting must not finish against a policy that forbids it
+            if r.level == "write" and r.state == State.PENDING and not pol.decide(r.repo, "write").allowed:
+                await b.writes.revoke(r.repo)
+    if b.standing:
+        try:
+            await b.standing.refresh()
+        except GitHubError as e:
+            ok = False
+            b.audit.write("refused", level="standing", reason=str(e))
+    life.pending = not ok
+    return True
 
 
 async def _revoke(b: Broker, repo: str, level: str | None) -> int:
@@ -91,11 +148,13 @@ def sandbox_app(b: Broker) -> Starlette:
         try:
             body = json.loads(await request.body())
             host, path, username = body["host"], body["path"], body.get("username", "")
-            if not all(isinstance(x, str) for x in (host, path, username)):
+            rid = body.get("request", "")
+            if not all(isinstance(x, str) for x in (host, path, username, rid)) or (
+                    rid and not re.fullmatch("[0-9a-f]{8}", rid)):
                 raise TypeError
         except (ValueError, KeyError, TypeError):
             return _refuse(b, 400, "body must be JSON with string host and path", caller=who)
-        status_code, out = await serve_credential(b, host, path, username, who)
+        status_code, out = await serve_credential(b, host, path, username, who, rid)
         return JSONResponse(out, status_code=status_code)
 
     async def status(request: Request) -> JSONResponse:
@@ -104,10 +163,18 @@ def sandbox_app(b: Broker) -> Starlette:
             return who
         return JSONResponse({"contract": CONTRACT_VERSION})
 
+    async def pending(request: Request) -> JSONResponse:
+        """Controller only, read-only: approvals waiting for a human, as broker-built cards."""
+        who = await authenticate(b, request, "controller")
+        if isinstance(who, JSONResponse):
+            return who
+        return JSONResponse(b.writes.pending_cards() if b.writes else {"pending": [], "resolved": []})
+
     return Starlette(routes=[
         Route("/healthz", healthz),
         Route("/v1/credential", credential, methods=["POST"]),
         Route("/v1/status", status),
+        Route("/c/v1/pending", pending),
     ])
 
 
@@ -116,6 +183,7 @@ def admin_app(b: Broker) -> Starlette:
         return JSONResponse({
             "contract": CONTRACT_VERSION,
             "stopped": bool(b.life and b.life.stopped),
+            "policy_invalid": b.life.invalid[0] if b.life and b.life.invalid else None,
             "audit": dict(zip(("records", "last"), b.audit.head, strict=True)),
             "operators": b.keys.users if b.keys else [],
             "standing": b.standing.repos() if b.standing else [],
@@ -215,64 +283,64 @@ def admin_app(b: Broker) -> Starlette:
             return JSONResponse({"error": f"{e}; the previous keys stay in force"}, status_code=502)
 
     async def policy_show(_: Request) -> JSONResponse:
-        proposed, why = _need(b.life, 'lifecycle').proposal()
-        return JSONResponse({
-            "active": digest(_need(b.life, 'lifecycle').active),
-            "proposed": digest(proposed) if proposed else None,
-            "error": why,
-            "changes": describe_changes(_need(b.life, 'lifecycle').active, proposed) if proposed else [],
-        })
-
-    async def policy_approve(request: Request) -> JSONResponse:
-        d = await _body(request)
-        want = d.get("hash") if d else None
-        if not isinstance(want, str):
-            return _bad("body must be JSON with a string hash")
-        try:
-            pol = _need(b.life, 'lifecycle').approve(want)
-        except ValueError as e:
-            return JSONResponse({"error": str(e)}, status_code=409)
-        b.audit.write("policy", caller="operator", reason=f"approved {digest(pol)}")
-        revoked = 0
-        for r in b.store.active():  # grants the new policy forbids die now
-            if not pol.decide(r.repo, r.level).allowed:
-                revoked += await _revoke(b, r.repo, r.level)
-        if b.standing:
-            try:
-                await b.standing.refresh()
-            except GitHubError as e:
-                b.audit.write("refused", level="standing", reason=str(e))
-        return JSONResponse({"active": digest(pol), "revoked": revoked})
+        life = _need(b.life, 'lifecycle')
+        return JSONResponse({"active": digest(life.active), "applied_at": life.applied_at,
+                             "invalid": life.invalid and {"since": life.invalid[0], "why": life.invalid[1]}})
 
     async def stop(_: Request) -> JSONResponse:
-        """Flag first so nothing more is served even if a later step fails; safe to repeat."""
-        _need(b.life, 'lifecycle').set_stopped(True)
+        """Flag first so nothing more is served even if a later step fails; every step runs even if
+        an earlier one fails, and the whole thing is safe to repeat."""
+        life = _need(b.life, 'lifecycle')
+        saved = life.set_stopped(True)
         b.audit.write("stop", caller="operator")
-        errors, revoked, suspended = [], 0, 0
+        errors, revoked, suspended = [] if saved else ["state-not-saved"], 0, 0
         try:
             revoked = await b.grants.revoke_all() if b.grants else 0
+            if b.grants and b.grants.pending():
+                errors.append("read-token-revoke-pending")
+        except GitHubError as e:
+            errors.append(str(e))
+        try:
             if b.writes:
                 revoked += await b.writes.revoke_all()
                 if b.writes.outstanding():  # a revoke failed; serving is blocked, retrying is safe
                     errors.append("write-token-revoke-pending")
+        except GitHubError as e:
+            errors.append(str(e))
+        try:
             if b.standing:
                 await b.standing.drop_all()
+        except GitHubError as e:
+            errors.append(str(e))
+        try:
             app = _need(b.app, 'a GitHub app')
+            done = set(life.suspended)
             for inst in await app.installations():
-                await app.set_suspended(inst.id, True)
+                if inst.suspended and inst.id not in done:
+                    continue  # already suspended by the operator: not ours to resume later
+                try:
+                    await app.set_suspended(inst.id, True)
+                except GitHubError as e:
+                    errors.append(str(e))
+                    continue
+                done.add(inst.id)
                 suspended += 1
+            if not life.set_suspended(sorted(done)) and "state-not-saved" not in errors:
+                errors.append("state-not-saved")
         except GitHubError as e:
             errors.append(str(e))
         return JSONResponse({"revoked": revoked, "suspended": suspended, "errors": errors})
 
     async def resume(_: Request) -> JSONResponse:
+        life = _need(b.life, 'lifecycle')
         try:
             app = _need(b.app, 'a GitHub app')
-            for inst in await app.installations():
-                await app.set_suspended(inst.id, False)
+            for inst_id in list(life.suspended):  # only what `stop` suspended
+                await app.set_suspended(inst_id, False)
+                life.set_suspended([i for i in life.suspended if i != inst_id])
         except GitHubError as e:  # stay stopped: serving on half-suspended installations is worse
             return JSONResponse({"error": f"{e}; still stopped, try again"}, status_code=502)
-        _need(b.life, 'lifecycle').set_stopped(False)
+        life.set_stopped(False)
         b.audit.write("resume", caller="operator")
         if b.standing:
             try:
@@ -286,7 +354,6 @@ def admin_app(b: Broker) -> Starlette:
         Route("/admin/stop", stop, methods=["POST"]),
         Route("/admin/resume", resume, methods=["POST"]),
         Route("/admin/policy", policy_show),
-        Route("/admin/policy/approve", policy_approve, methods=["POST"]),
         Route("/admin/check", check),
         Route("/admin/grant", grant, methods=["POST"]),
         Route("/admin/grant/{rid}", grant_status),

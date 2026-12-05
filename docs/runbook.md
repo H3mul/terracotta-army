@@ -27,7 +27,7 @@ A second App, so the key the broker holds stays read-only:
 
 ## 2. Write the policy
 
-The policy is a proposal until you approve it (step 5). Example:
+The policy is the broker's `broker.yaml` in `ta-policy`: a merge to its protected `main` is the approval, and the broker applies the file within about 30 seconds of the mounted copy changing (an invalid file is ignored, the last good policy keeps serving). Example:
 
 ```yaml
 read:
@@ -57,14 +57,15 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 
 | Setting | Meaning |
 |---|---|
-| `TG_POLICY` | path to the policy file (the proposal) |
+| `TG_POLICY_PATH` | path to the mounted policy file (`broker.yaml` from `ta-policy`); polled and applied on change |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
-| `TG_READER_CLIENT_ID`, `TG_READER_KEY` | the App's Client ID, and the path to its PEM |
-| `TG_WRITER_CLIENT_ID`, `TG_WRITER_SECRET` | the writer App's Client ID, and the path to a file holding its client secret (both, or the write tier is off) |
-| `TG_WRITE_TOKENS` | where live write tokens are kept until revoked (default `write-tokens.json` beside `TG_STATE`; 0600, broker volume only) |
+| `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the App's Client ID, and the path to its PEM |
+| `TG_GITHUB_APP_WRITER_CLIENT_ID`, `TG_GITHUB_APP_WRITER_SECRET_PATH` | the writer App's Client ID, and the path to a file holding its client secret (both, or the write tier is off) |
+| `TG_WRITE_TOKENS_PATH` | where live write tokens are kept until revoked (default `write-tokens.json` beside `TG_STATE_PATH`; 0600, broker volume only). Read and standing tokens are kept the same way in `read-tokens.json` beside it, and everything in it is revoked at start |
+| `TG_CONTROLLER_IDENTITY` | the one ServiceAccount (`system:serviceaccount:<ns>:<name>`) allowed to read `/c/v1/pending`; unset, that route refuses everyone |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`): the default owner of every critical repo, so those need no CODEOWNERS file |
-| `TG_STATE` | where the approved policy and stop flag persist; mount a small volume (default `/var/lib/terracotta/state.json`) |
-| `TG_AUDIT_FILE` | optional audit file (the audit log always goes to stdout); set it on both containers, on the shared state volume, so `log` works over SSH |
+| `TG_STATE_PATH` | where the last applied policy and stop flag persist; mount a small volume (default `/var/lib/terracotta/state.json`) |
+| `TG_AUDIT_FILE` | optional audit file (the audit log always goes to stdout); set it on both containers, in the **shared** directory (`/var/lib/terracotta-shared`, read-write for the broker, read-only for sshd), so `log` works over SSH and a full audit disk cannot break the state or token files |
 | `TG_ADMIN_SOCKET` | admin unix socket, shared with the sshd container (default `/run/terracotta/admin.sock`) |
 
 On the homelab cluster (Flux repo `cluster/terracotta-army/`) the broker's GitHub secret is sealed straight from the files, so the plain secret never lands on disk:
@@ -95,16 +96,15 @@ Only the operator commands exist there; anything else is refused.
 
 ## 5. First start
 
-A broker with no approved policy denies everything.
+A broker with no valid policy file and no saved state denies everything.
 
 ```
-policy show                # what the proposal would change, in plain words
-policy approve <hash>      # activates exactly what you reviewed
+policy show                # the policy in force, when it was applied, and whether the file is currently invalid
 status                     # standing read set and active grants
 check owner/repo           # why a repo is allowed or denied, and whether its default branch is protected
 ```
 
-If the proposal changes after you looked, `approve` refuses and you review again.
+There is no approve step: review happens in the `ta-policy` PR. Revoke grants a change forbids and the stop flag work as before.
 
 ## 6. Day to day
 
@@ -119,7 +119,9 @@ log --verify                  # check the audit hash chain
 
 `grant write` waits up to 5 minutes for you to approve on GitHub's page (check it names the writer App), then exits 0 (granted), 3 (denied) or 4 (expired). The broker narrows the approved token to that one repo, revokes the parent at once, and revokes the narrowed token when the grant ends. GitHub gives that token 8 hours regardless of the TTL you chose, so the revoke is what enforces it; `log --verify` and the audit show every attempt.
 
-When a workspace git command fails, its message begins `terracotta:` and names the command to run here. Run that command; the agent retries.
+**Approving from the phone (no SSH).** The agent's `git push` starts the approval itself: the credential helper waits (up to about 5 minutes) while the broker runs the device flow. The `terracotta-controller` posts a card to Mattermost with the code and `github.com/login/device`; open it, enter the code, approve, and the push completes. The card is edited to "Approved" or "Not granted (reason)". The broker accepts only a login listed in `TG_OPERATOR_GITHUB_USERS`. The controller needs `TC_BROKER`, `TC_TOKEN_PATH` (its projected ServiceAccount token, audience `terracotta-general`), `TC_MM_URL`, `TC_MM_TOKEN_PATH` (a Mattermost bot token) and `TC_MM_CHANNEL` (the channel's name, or `id:<channel id>`; the bot must be a member, and `TC_MM_TEAM` names the team only if several of its teams have a channel of that name); it has no inbound port. In the cluster: create a Mattermost bot (System Console, Integrations, Bot Accounts, role Member; invite it to the private approvals channel), then seal its token and the channel name (the name is not secret; it sits in the same secret for convenience): `kubectl -n terracotta-army create secret generic terracotta-controller-mattermost --from-literal=token=BOT_TOKEN --from-literal=channel=CHANNEL_NAME --dry-run=client -o yaml | kubeseal -o yaml > cluster/terracotta-army/sealed-secret-terracotta-controller-mattermost.yaml`. Then set the image digest in `deployment-terracotta-controller.yaml`. Without it, `grant write` over SSH still works.
+
+When a workspace git command fails, its message begins `terracotta:` and says why. Show it to the agent's user; a new push asks again.
 
 ## 7. Emergency stop
 
@@ -140,7 +142,7 @@ The writer App has no key. To rotate its client secret: generate a new one in th
 
 ## 9. Lost phone or leaked operator key
 
-Your SSH key can start grants and activate the proposed policy; it cannot approve write (that needs your GitHub login on the phone). Act in this order:
+Your SSH key can start grants; it cannot approve write (that needs your GitHub login on the phone). Act in this order:
 
 1. Remove the key from the authorized keys the sshd container mounts, and restart that container.
 2. Sign out the phone's sessions on GitHub (Settings, Sessions) and revoke its authorized apps.
@@ -155,5 +157,5 @@ Your SSH key can start grants and activate the proposed policy; it cannot approv
 - Tokens cannot be limited to a branch. Protect the default branch of every repository the sandbox can write to. `check` reports it.
 - Standing read lets the agent read every allowlisted repository and send it to anything the egress policy allows, at least the LLM API. Keep the allowlist narrow.
 - A broker restart ends all grants (write tokens still held are revoked at startup). Standing read comes back within a minute.
-- Live write tokens are the one thing the broker writes to disk (`write-tokens.json`, 0600, on its own volume), so that a crash cannot leave one unrevocable. Keep that volume off the sandbox's reach.
+- Live scoped tokens, write and read (`write-tokens.json`, `read-tokens.json`, 0600, on the broker's own volume) are the one thing the broker writes to disk, so that a crash cannot leave one unrevocable. The sshd container runs as a different uid, in group `tgadmin` (which owns the 0660 admin socket), and mounts only the socket and the shared directory (audit file and operator keys, read-only); it must never mount the state volume.
 - Audit tail truncation is not detectable by the chain alone: ship the stdout stream to durable storage, and now and then note the record count and last hash that `status` prints (a shorter log or a different hash at that count means tampering).

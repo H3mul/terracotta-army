@@ -53,6 +53,8 @@ def env(tmp_path_factory):
     (d / "broker-token").write_text("broker-token")
     (d / "writer-secret").write_text("it-writer-secret")
     (d / "sandbox-token").write_text("sandbox-token")
+    (d / "controller-token").write_text("controller-token")
+    (d / "mm-token").write_text("mm-bot-token")
     run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=github.com",
          "-addext", "subjectAltName=DNS:github.com", "-keyout", str(d / "tls.key"), "-out", str(d / "tls.crt")],
         check=True)
@@ -113,19 +115,16 @@ def h(env):
     return Harness(env[0], env[1])
 
 
-def test_01_nothing_is_served_before_the_policy_is_approved(h):
-    code, body = h.cred("octo/mine")
-    assert code == 403 and "not readable" in body["hint"]
+def test_01_the_mounted_policy_is_live_without_an_approve_step(h):
     rc, out = h.op("policy", "show")
-    assert rc == 0 and "+ read.standing.allow: octo/mine" in out
-    digest = out.split("policy approve ")[1].split()[0]
-    rc, out = h.op("policy", "approve", digest)
-    assert rc == 0 and "is active" in out
+    assert rc == 0 and "active:" in out and "invalid" not in out
+    rc, out = h.op("policy", "approve", "x")
+    assert rc != 0  # the command is gone
 
 
 def test_02_standing_read_is_served_with_a_narrow_token(h):
     import time
-    for _ in range(20):  # the refresh runs in the background right after approval
+    for _ in range(20):  # the policy is applied and standing refreshed in the background at start
         code, body = h.cred("octo/mine")
         if code == 200:
             break
@@ -140,7 +139,7 @@ def test_03_unlisted_and_denied_repos_get_hints_not_tokens(h):
     code, body = h.cred("octo/other")
     assert code == 403 and "terracotta-general grant read octo/other" in body["hint"]
     code, body = h.cred("octo/secret")
-    assert code == 403 and "denied by pattern" in body["hint"] and "password" not in body
+    assert code == 403 and "not readable" in body["hint"] and "secret-" not in body["hint"] and "password" not in body
 
 
 def test_04_sandbox_identity_and_contract_are_enforced(h):
@@ -152,8 +151,9 @@ def test_04_sandbox_identity_and_contract_are_enforced(h):
 def test_05_writer_username_is_not_served_without_a_grant(h):
     code, body = h.cred("octo/mine", username="writer")  # not in the write policy at all
     assert code == 403 and "write refused" in body["hint"]
-    code, body = h.cred("octo/other", username="writer")  # allowed by policy, nothing granted
-    assert code == 403 and "terracotta-general grant write octo/other" in body["hint"]
+    code, body = h.cred("octo/other", username="writer")  # allowed by policy: the broker starts an approval
+    assert code == 202 and body["state"] == "pending" and len(body["request"]) == 8
+    assert "revoked 1" in h.op("revoke", "octo/other", "write")[1]  # the operator can cancel it
 
 
 def test_06_adhoc_grant_serves_then_revoke_kills_the_token(h):
@@ -194,7 +194,7 @@ def test_07b_clone_of_unlisted_repo_ends_in_the_operator_command_then_works_once
 
 def test_07c_denied_repo_cannot_be_cloned_and_push_is_refused_with_a_hint(h):
     r = h.sh("ws clone octo/secret")
-    assert r.returncode != 0 and "denied by pattern" in r.stderr
+    assert r.returncode != 0 and "not readable" in r.stderr and "secret-" not in r.stderr
     r = h.sh("cd /workspace/dev/mine && git -c user.name=a -c user.email=a@a commit -q --allow-empty -m x "
              "&& git push origin main")
     assert r.returncode != 0 and "write refused" in r.stderr, r.stderr
@@ -260,7 +260,7 @@ def test_12_stop_survives_a_broker_restart(h, env):
 def test_13_audit_chain_verifies_and_holds_no_credentials(h):
     r = h.exec("broker", "terracotta-general", "log", "--verify")
     assert r.returncode == 0 and "chain ok" in r.stdout, r.stdout + r.stderr
-    log = h.exec("broker", "cat", "/var/lib/terracotta/audit.log").stdout
+    log = h.exec("broker", "cat", "/var/lib/terracotta-shared/audit.log").stdout
     assert "ghs_" not in log and "sandbox-token" not in log
     events = {json.loads(line)["event"] for line in log.splitlines()}
     assert {"grant", "revoke", "served", "denied", "refused", "stop", "resume", "policy"} <= events
@@ -280,7 +280,7 @@ def test_14_ssh_session_has_git_helper_and_broker_settings(h):
     rc, out = h.ws_ssh("ws clone octo/mine via-ssh && cat /workspace/dev/via-ssh/README.md")
     assert rc == 0 and "octo/mine" in out, out  # TG_BROKER etc. reached the SSH session
     rc, out = h.ws_ssh("ws clone octo/secret nope")
-    assert rc != 0 and "denied by pattern" in out
+    assert rc != 0 and "not readable" in out
 
 
 def test_15_workspace_is_unprivileged(h):
@@ -379,7 +379,7 @@ def test_23_product_containers_run_hardened(h, env):
 
 def test_24_I1_no_key_material_or_broker_secret_in_the_workspace(h):
     env_dump = h.exec("sandbox", "env").stdout
-    assert "TG_READER" not in env_dump and "TG_WRITER" not in env_dump and "PRIVATE KEY" not in env_dump and "ghs_" not in env_dump
+    assert "TG_GITHUB_APP" not in env_dump and "PRIVATE KEY" not in env_dump and "ghs_" not in env_dump
     r = h.sh("grep -rIl --exclude-dir=.ssh-host -e 'BEGIN [A-Z ]*PRIVATE KEY' -e ghs_ -e ghu_ -e ghp_ /workspace /home/agent /tmp /etc/terracotta-workspace "
              "/run /opt/tools/package.json 2>/dev/null; ls /etc/terracotta /run/terracotta 2>&1 | head -2; true")
     assert "PRIVATE KEY" not in r.stdout and not [ln for ln in r.stdout.splitlines() if ln.startswith("/")], r.stdout
@@ -396,6 +396,16 @@ def start_op(h, *args):
         [*h.compose, "exec", "-T", "operator", "ssh", "-i", "/key", "-o", "StrictHostKeyChecking=no",
          "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-p", "2222", "tg@sshd", *args],
         env=h.e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def start_sh(h, script):
+    """A workspace command that waits on the phone (a push), so it runs in the background."""
+    return subprocess.Popen([*h.compose, "exec", "-T", "sandbox", "sh", "-c", script],
+                            env=h.e, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def mattermost(h):
+    return json.loads(h.exec("sandbox", "curl", "-s", "http://stub:8000/_mm").stdout)
 
 
 def write_tokens(h):
@@ -441,9 +451,24 @@ def test_25_write_push_end_to_end(h, env):
     # revoke ends it at GitHub, and the next push says how to get it back
     assert "revoked 1" in h.op("revoke", "octo/other", "write")[1]
     assert write_tokens(h) == []
-    r = h.sh("cd /workspace/dev/wp && " + COMMIT.format(b="agent/three").replace("git checkout -q -b", "git checkout -q -B")
-             + "git push origin agent/three")
-    assert r.returncode != 0 and "grant write octo/other" in r.stderr, r.stderr
+    # a push with no grant asks by itself, waits, and completes once the phone approves
+    seen = h.state()["devices"]
+    p = start_sh(h, "cd /workspace/dev/wp && " + COMMIT.format(b="agent/three").replace("git checkout -q -b", "git checkout -q -B")
+                 + "git push origin agent/three")
+    wait_for(lambda: h.state()["devices"] > seen, "the push to start an approval")
+    phone(h)
+    out, _ = p.communicate(timeout=60)
+    assert p.returncode == 0 and "waiting for the operator to approve" in out, out
+    assert len(write_tokens(h)) == 1
+    assert "revoked 1" in h.op("revoke", "octo/other", "write")[1]
+    # a denied approval ends the waiting push with the reason, and does not start another approval
+    seen = h.state()["devices"]
+    p = start_sh(h, "cd /workspace/dev/wp && " + COMMIT.format(b="agent/four").replace("git checkout -q -b", "git checkout -q -B")
+                 + "git push origin agent/four")
+    wait_for(lambda: h.state()["devices"] > seen, "the push to start an approval")
+    phone(h, "denied")
+    out, _ = p.communicate(timeout=60)
+    assert p.returncode != 0 and "device-denied" in out and write_tokens(h) == [] and h.state()["devices"] == seen + 1, out
 
     # a denied approval leaves nothing; a restart revokes what the last run left behind
     seen = h.state()["devices"]
@@ -459,7 +484,9 @@ def test_25_write_push_end_to_end(h, env):
     assert p.communicate(timeout=60)[0].count("granted write") == 1 and len(write_tokens(h)) == 1
     run([*compose, "restart", "broker"], env=e)
     wait_for(lambda: write_tokens(h) == [], "the restarted broker to revoke the leftover token")
-    assert h.cred("octo/other", username="writer")[0] == 403  # nothing is served after the restart
+    code, body = h.cred("octo/other", username="writer")  # nothing is served after the restart: it asks again
+    assert code == 202 and "password" not in body
+    h.op("revoke", "octo/other", "write")
 
 
 def test_26_ssh_keys_follow_the_github_account_for_operator_and_workspace(h, env):
@@ -531,5 +558,26 @@ def test_27_blocked_host_becomes_an_egress_pr_only_with_a_write_grant(h):
     assert "revoked" in h.op("revoke", "octo/ta-policy", "write")[1]
     r = h.sh("ws egress request pypi.org --reason 'x'")  # already allowed: no push needed
     assert r.returncode == 0 and "already allowed" in r.stdout
-    r = h.sh("ws egress request example.org --reason 'x'")
-    assert r.returncode != 0 and "grant write octo/ta-policy" in r.stderr  # the operator's command is named
+    r = h.sh("ws egress request example.org --reason 'x'")  # the push asks, nobody answers in time
+    assert r.returncode != 0 and "needs the operator's approval" in r.stderr and "no approval arrived in time" in r.stderr
+    h.op("revoke", "octo/ta-policy", "write")  # cancel the approval nobody answered
+
+
+def test_28_a_push_posts_one_card_to_mattermost_and_the_login_edits_it(h):
+    before = len(mattermost(h))
+    seen = h.state()["devices"]
+    p = start_sh(h, "cd /workspace/dev/wp && " + COMMIT.format(b="agent/five").replace("git checkout -q -b", "git checkout -q -B")
+                 + "git push origin agent/five")
+    wait_for(lambda: h.state()["devices"] > seen, "the push to start an approval")
+    wait_for(lambda: len(mattermost(h)) > before, "the controller to post the card")
+    posts = list(mattermost(h).values())[before:]
+    assert len(posts) == 1 and posts[0]["channel"] == "chan1"
+    assert "octo/other" in posts[0]["message"] and "ABCD-1234" in posts[0]["message"]
+    assert "dev-" not in posts[0]["message"] and "ghu_" not in posts[0]["message"]  # no device code, no token
+    phone(h)  # the operator logs in
+    out, _ = p.communicate(timeout=60)
+    assert p.returncode == 0, out
+    wait_for(lambda: list(mattermost(h).values())[-1]["edits"] == 1, "the card to be edited")
+    assert "Approved" in list(mattermost(h).values())[-1]["message"] and len(mattermost(h)) == before + 1
+    assert h.cred("octo/other", username="writer", token="intruder-token")[0] == 403  # not the sandbox identity
+    h.op("revoke", "octo/other", "write")

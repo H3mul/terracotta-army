@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+import contextlib
 import itertools
+import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -34,6 +36,28 @@ class Token:
 class Installation:
     id: int
     login: str
+    suspended: bool = False
+
+
+_PEM = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY-----)(.*?)(-----END [A-Z ]*PRIVATE KEY-----)", re.DOTALL)
+
+
+def normalize_pem(text: str) -> str:
+    """A PEM key whose line breaks were lost on the way in (pasted into a variable: spaces, or a literal
+    backslash-n) is rewrapped; a well-formed key comes back unchanged apart from the trailing newline."""
+    m = _PEM.search(text.replace("\\n", "\n"))
+    if not m:
+        return text
+    body = "".join(m[2].split())
+    return "\n".join([m[1], *(body[i:i + 64] for i in range(0, len(body), 64)), m[3]]) + "\n"
+
+
+def check_key(pem: str) -> None:
+    """Fail at start, not at the first mint, when the reader key cannot sign (a ValueError, no key bytes)."""
+    try:
+        jwt.encode({}, pem, algorithm="RS256")
+    except Exception:  # noqa: BLE001 - whatever the crypto library says may quote the key; say only this
+        raise ValueError("the reader App key is not a usable RSA private key (PEM line breaks lost?)") from None
 
 
 class App:
@@ -74,7 +98,7 @@ class App:
             if r.status_code != 200:
                 raise GitHubError("github-refused")
             items = r.json()
-            out += [Installation(i["id"], i["account"]["login"]) for i in items]
+            out += [Installation(i["id"], i["account"]["login"], bool(i.get("suspended_at"))) for i in items]
             if len(items) < 100:
                 return out
             page += 1
@@ -128,7 +152,8 @@ class App:
             narrow = (narrow and selection == "selected"
                       and token.repos == frozenset(r.lower() for r in repositories))
         if not narrow:
-            await self.revoke(token)  # the token exists at GitHub whether or not we keep it
+            with contextlib.suppress(GitHubError):  # it exists at GitHub whether or not we keep it
+                await self.revoke(token)
             raise GitHubError("github-token-too-broad")
         return token
 
@@ -172,7 +197,10 @@ class App:
         except GitHubError as e:
             self._log("revoke_token", op, "failed", reason=str(e))
             raise
-        self._log("revoke_token", op, "done" if r.status_code == 204 else "failed", status=r.status_code)
+        ok = r.status_code in (204, 404)  # 404: already gone
+        self._log("revoke_token", op, "done" if ok else "failed", status=r.status_code)
+        if not ok:
+            raise GitHubError("github-revoke-failed")
 
 
 @dataclass(frozen=True)
@@ -191,6 +219,10 @@ _DEVICE_ERRORS = {  # GitHub's device flow error codes -> our fixed reasons
     "incorrect_client_credentials": "github-client-invalid",
     "device_flow_disabled": "github-device-flow-disabled",
 }
+
+
+_USER_CODE = re.compile(r"[A-Z0-9-]{4,16}")
+_VERIFY_URI = re.compile(r"https?://[A-Za-z0-9.:/_-]{1,100}")
 
 
 class Writer:
@@ -220,9 +252,10 @@ class Writer:
         if self._audit:
             self._audit.write(event, op=op, state=state, **fields)
 
-    async def _send(self, method: str, url: str, **kw) -> httpx.Response:
+    async def _send(self, method: str, url: str, headers: dict[str, str] | None = None, **kw) -> httpx.Response:
         try:
-            return await self._http.request(method, url, headers={**HEADERS, "Accept": "application/json"}, **kw)
+            return await self._http.request(
+                method, url, headers={**HEADERS, "Accept": "application/json", **(headers or {})}, **kw)
         except httpx.HTTPError:
             raise GitHubError("github-unreachable") from None
 
@@ -232,8 +265,11 @@ class Writer:
             a = r.json()
             if r.status_code != 200 or "error" in a:
                 raise GitHubError(_DEVICE_ERRORS.get(a.get("error"), "github-refused"))
-            return DeviceCode(a["device_code"], a["user_code"], a["verification_uri"],
-                              int(a["expires_in"]), int(a["interval"]))
+            dc = DeviceCode(a["device_code"], a["user_code"], a["verification_uri"],
+                            int(a["expires_in"]), int(a["interval"]))
+            if not (_USER_CODE.fullmatch(dc.user_code) and _VERIFY_URI.fullmatch(dc.verification_uri)):
+                raise ValueError  # shown to a human in a chat card: only plain shapes get through
+            return dc
         except (ValueError, KeyError, TypeError, AttributeError):
             raise GitHubError("github-bad-answer") from None
 
@@ -261,6 +297,16 @@ class Writer:
             except (ValueError, TypeError, AttributeError):
                 raise GitHubError("github-bad-answer") from None
             raise GitHubError(_DEVICE_ERRORS.get(err, "github-refused"))
+
+    async def login(self, user_token: str) -> str:
+        """The GitHub login the user token belongs to (who actually approved the device code)."""
+        r = await self._send("GET", f"{self._base}/user", headers={"Authorization": f"Bearer {user_token}"})
+        try:
+            if r.status_code != 200:
+                raise GitHubError("github-refused")
+            return str(r.json()["login"])
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise GitHubError("github-bad-answer") from None
 
     async def scoped(self, user_token: str, target: str, repo: str, permissions: dict[str, str]) -> Token:
         """A new user token limited to exactly one repo of `target` and to `permissions`.

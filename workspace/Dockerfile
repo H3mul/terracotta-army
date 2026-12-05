@@ -33,8 +33,9 @@ RUN cd /opt/tools && npm ci --no-audit --no-fund \
 
 FROM base
 COPY --from=tools /opt/tools /opt/tools
-RUN for b in claude opencode happier claude-mem bun openspec; do ln -s /opt/tools/node_modules/.bin/$b /usr/local/bin/$b; done \
-    && claude --version && opencode --version && happier --version && bun --version && openspec --version && mise --version
+# `claude` is not linked here: workspace/bin/claude is the launcher that adds the credential
+RUN for b in opencode happier claude-mem bun openspec; do ln -s /opt/tools/node_modules/.bin/$b /usr/local/bin/$b; done \
+    && /opt/tools/node_modules/.bin/claude --version && opencode --version && happier --version && bun --version && openspec --version && mise --version
 
 COPY workspace/bin/ /usr/local/bin/
 COPY workspace/AGENTS.md /etc/terracotta-workspace/AGENTS.md
