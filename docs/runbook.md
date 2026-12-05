@@ -61,10 +61,10 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
 | `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the App's Client ID, and the path to its PEM |
 | `TG_GITHUB_APP_WRITER_CLIENT_ID`, `TG_GITHUB_APP_WRITER_SECRET_PATH` | the writer App's Client ID, and the path to a file holding its client secret (both, or the write tier is off) |
-| `TG_WRITE_TOKENS_PATH` | where live write tokens are kept until revoked (default `write-tokens.json` beside `TG_STATE_PATH`; 0600, broker volume only) |
+| `TG_WRITE_TOKENS_PATH` | where live write tokens are kept until revoked (default `write-tokens.json` beside `TG_STATE_PATH`; 0600, broker volume only). Read and standing tokens are kept the same way in `read-tokens.json` beside it, and everything in it is revoked at start |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`): the default owner of every critical repo, so those need no CODEOWNERS file |
 | `TG_STATE_PATH` | where the last applied policy and stop flag persist; mount a small volume (default `/var/lib/terracotta/state.json`) |
-| `TG_AUDIT_FILE` | optional audit file (the audit log always goes to stdout); set it on both containers, on the shared state volume, so `log` works over SSH |
+| `TG_AUDIT_FILE` | optional audit file (the audit log always goes to stdout); set it on both containers, in the **shared** directory (`/var/lib/terracotta-shared`, read-write for the broker, read-only for sshd), so `log` works over SSH and a full audit disk cannot break the state or token files |
 | `TG_ADMIN_SOCKET` | admin unix socket, shared with the sshd container (default `/run/terracotta/admin.sock`) |
 
 On the homelab cluster (Flux repo `cluster/terracotta-army/`) the broker's GitHub secret is sealed straight from the files, so the plain secret never lands on disk:
@@ -154,5 +154,5 @@ Your SSH key can start grants; it cannot approve write (that needs your GitHub l
 - Tokens cannot be limited to a branch. Protect the default branch of every repository the sandbox can write to. `check` reports it.
 - Standing read lets the agent read every allowlisted repository and send it to anything the egress policy allows, at least the LLM API. Keep the allowlist narrow.
 - A broker restart ends all grants (write tokens still held are revoked at startup). Standing read comes back within a minute.
-- Live write tokens are the one thing the broker writes to disk (`write-tokens.json`, 0600, on its own volume), so that a crash cannot leave one unrevocable. Keep that volume off the sandbox's reach.
+- Live scoped tokens, write and read (`write-tokens.json`, `read-tokens.json`, 0600, on the broker's own volume) are the one thing the broker writes to disk, so that a crash cannot leave one unrevocable. The sshd container runs as a different uid, in group `tgadmin` (which owns the 0660 admin socket), and mounts only the socket and the shared directory (audit file and operator keys, read-only); it must never mount the state volume.
 - Audit tail truncation is not detectable by the chain alone: ship the stdout stream to durable storage, and now and then note the record count and last hash that `status` prints (a shorter log or a different hash at that count means tampering).

@@ -23,7 +23,7 @@ x-broker-env: &broker-env
   TG_KUBE_API: http://stub:8000
   TG_KUBE_TOKEN_PATH: /etc/terracotta/broker-token
   TG_LISTEN_PORT: "8080"
-  TG_AUDIT_FILE: /var/lib/terracotta/audit.log
+  TG_AUDIT_FILE: /var/lib/terracotta-shared/audit.log
 
 services:
   stub:
@@ -45,6 +45,7 @@ services:
       - ${TG_IT_DIR}/writer-secret:/etc/terracotta/writer-secret:ro
       - admin:/run/terracotta
       - state:/var/lib/terracotta
+      - shared:/var/lib/terracotta-shared
     depends_on: [stub]
 
   sshd:
@@ -52,11 +53,12 @@ services:
     image: tg-it-broker
     build: {context: ../.., dockerfile: general/Dockerfile}
     entrypoint: ["tg-sshd"]
-    environment: {TG_AUDIT_FILE: /var/lib/terracotta/audit.log}
+    user: "1001:2000"  # not the broker's uid; sees only the socket and the shared directory (read-only)
+    environment: {TG_AUDIT_FILE: /var/lib/terracotta-shared/audit.log}
     volumes:
       - ${TG_IT_DIR}/authorized_keys:/etc/terracotta/authorized_keys:ro
       - admin:/run/terracotta
-      - state:/var/lib/terracotta
+      - shared:/var/lib/terracotta-shared:ro
       - sshkeys:/var/lib/terracotta-ssh
 
   # The operator's phone: an ssh client with the authorized key.
@@ -88,4 +90,4 @@ services:
       - home:/home/agent
       - workspace:/workspace
 
-volumes: {admin: {}, state: {}, sshkeys: {}, home: {}, workspace: {}}
+volumes: {admin: {}, state: {}, shared: {}, sshkeys: {}, home: {}, workspace: {}}

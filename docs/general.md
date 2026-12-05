@@ -106,9 +106,9 @@ Out of scope: a compromised cluster admin or node, a compromised GitHub.
 | I4 | Sandbox read is exactly the policy allowlist plus active ad hoc grants. | Narrowed installation tokens; policy decision before every mint. |
 | I5 | Every token GitHub returns is checked against the request and revoked if broader. | Response verification after each mint. |
 | I6 | Egress is default-deny with an allowlist; no private ranges, other namespaces or API server. | Network policy (deployment) and the egress policy repo. |
-| I8 | Policy from the policy repo applies automatically; an invalid file is rejected and the last good one kept; grants the new policy forbids are revoked. | `Lifecycle.reload` / `apply_policy`; unit tests. |
+| I8 | Policy from the policy repo applies automatically; an invalid file is rejected and the last good one kept; grants the new policy forbids are revoked, retried until done, and not served meanwhile. | `Lifecycle.reload` / `apply_policy`, serve-time checks; unit tests. |
 | I9 | Secrets never appear in logs. | Audit field allowlist, type checks, credential-shaped values refused. |
-| I10 | A restart leaves no extra access. | Grants and parent tokens are memory-only; the one live token kept on disk is a scoped write token in a 0600 file, revoked at startup before serving. |
+| I10 | A restart leaves no extra access. | Grants and parent tokens are memory-only; the only live tokens kept on disk are scoped read and write tokens in 0600 files, revoked at startup. |
 
 ### Accepted and residual risks
 
@@ -204,8 +204,9 @@ unsuspends; it stays stopped if an unsuspend fails. Needs only the SSH key; writ
 ### 6.7 Restart and crash
 
 Grants and parent tokens are memory-only: a restart drops all grants and the sandbox falls back to standing
-read after the first refresh. Live write tokens are listed in a 0600 file on the broker's volume and revoked
-before the broker serves anything. The audit log continues its hash chain from the previous run.
+read after the first refresh. Live scoped tokens, write and read, are listed in 0600 files on the broker's volume and
+revoked at start (read tokens before anything is served; write tokens in the first sweep). The audit log continues
+its hash chain from the previous run, after cutting any half-written final line.
 
 ### 6.8 Operator keys
 
@@ -244,20 +245,38 @@ What the agent can still do, by design: read every allowlisted repo, read raw to
 token is only as good as its scope and TTL), and send any of it over allowed egress. That is why the allowlist
 and the egress list are the controls that matter most.
 
-## 8. Not yet built, and known gaps
+## 8. Hardening state and known gaps
 
-Verified in an independent review on 2026-12-05 and tracked in the `ta-general-hardening` change:
+An independent review on 2026-12-05 produced the `ta-general-hardening` change. Built since:
 
-- Read and standing tokens are not reliably revoked when a revoke call fails, and not at all after a crash.
-- Serving does not re-check policy, and a policy apply that fails partway is not retried.
-- A pending write request is not re-checked against policy when the device code is approved.
-- A syntax error or duplicate key in the policy file is not reported as invalid; an invalid file keeps the
-  previous (possibly more permissive) policy.
-- The sandbox API audits every unauthenticated refusal with no budget, and the audit file shares a volume with
-  state.
-- The sandbox-to-broker hop is plain HTTP inside the cluster, protected only by a network policy and the
-  audience-bound token.
-- The admin socket is world-writable inside the pod and the sshd container shares the broker's uid and volumes.
+- A token is forgotten only after GitHub confirms its revoke; failures are retried with backoff. Read and
+  standing tokens sit in a 0600 ledger beside the write-token file, and anything a crashed or restarted
+  broker left behind is revoked before it serves anything.
+- The credential response never claims an expiry later than the grant's end.
+- Serving re-checks policy: a repo the policy now denies is not served even if the revoke or the standing
+  refresh failed. A policy change stays "pending" and is retried every poll until every forbidden grant is
+  revoked and the standing set is refreshed. A device-flow write request cannot finish against a policy that
+  forbids it.
+- Policy loading rejects YAML syntax errors, duplicate keys and `write.permissions` outside
+  `contents`/`pull_requests`/`metadata`; a read deny also blocks write; an invalid file is re-announced hourly.
+  An invalid file still keeps the previous policy, so the policy repo's CI (`policy check`) is what stops a typo
+  in a deny rule from merging.
+- Unauthenticated refusals are audited within a per-minute budget (the rest are counted in one summary line),
+  invalid tokens are remembered for 10 s, a failed audit write does not advance the chain, and a half-written
+  final audit line is cut off at start. `stop` runs every step even after a failure and reports each; `resume` lifts
+  only the suspensions `stop` made.
+- The sandbox gets a generic hint on a denial; the matching pattern stays in the audit log and in `check`.
+- The admin socket is 0660, group `tgadmin`; sshd runs as its own uid and mounts only the socket and the shared
+  directory.
 
-Also open: sourcing a read-only mirror of the audit stream into a database for querying (the file stays the
-source of truth), and real GitHub and cluster verification of the full flow (the Compose harness stubs both).
+Still open, by decision:
+
+- The sandbox-to-broker hop is plain HTTP inside the cluster, protected by a network policy (workspace pod only)
+  and the audience-bound token; TLS or a mesh is the upgrade path.
+- No `SO_PEERCRED` check on the admin socket; mode and group are the control.
+- `log --file PATH` over SSH reads any path the operator names; `ssh-rsa` keys of any size are accepted (trust is
+  the GitHub account); the workspace sshd key files live in `/tmp`; the policy repo's CI comment interpolates
+  file names into a code fence.
+- Audit mirroring into a database for querying (the file stays the source of truth), and real GitHub and cluster
+  verification of the whole flow (the Compose harness stubs both).
+- A controller-facing API and approval through chat are specified in `ta-general-controller-api`, not built.

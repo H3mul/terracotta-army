@@ -137,7 +137,7 @@ def test_03_unlisted_and_denied_repos_get_hints_not_tokens(h):
     code, body = h.cred("octo/other")
     assert code == 403 and "terracotta-general grant read octo/other" in body["hint"]
     code, body = h.cred("octo/secret")
-    assert code == 403 and "denied by pattern" in body["hint"] and "password" not in body
+    assert code == 403 and "not readable" in body["hint"] and "secret-" not in body["hint"] and "password" not in body
 
 
 def test_04_sandbox_identity_and_contract_are_enforced(h):
@@ -191,7 +191,7 @@ def test_07b_clone_of_unlisted_repo_ends_in_the_operator_command_then_works_once
 
 def test_07c_denied_repo_cannot_be_cloned_and_push_is_refused_with_a_hint(h):
     r = h.sh("ws clone octo/secret")
-    assert r.returncode != 0 and "denied by pattern" in r.stderr
+    assert r.returncode != 0 and "not readable" in r.stderr and "secret-" not in r.stderr
     r = h.sh("cd /workspace/dev/mine && git -c user.name=a -c user.email=a@a commit -q --allow-empty -m x "
              "&& git push origin main")
     assert r.returncode != 0 and "write refused" in r.stderr, r.stderr
@@ -257,7 +257,7 @@ def test_12_stop_survives_a_broker_restart(h, env):
 def test_13_audit_chain_verifies_and_holds_no_credentials(h):
     r = h.exec("broker", "terracotta-general", "log", "--verify")
     assert r.returncode == 0 and "chain ok" in r.stdout, r.stdout + r.stderr
-    log = h.exec("broker", "cat", "/var/lib/terracotta/audit.log").stdout
+    log = h.exec("broker", "cat", "/var/lib/terracotta-shared/audit.log").stdout
     assert "ghs_" not in log and "sandbox-token" not in log
     events = {json.loads(line)["event"] for line in log.splitlines()}
     assert {"grant", "revoke", "served", "denied", "refused", "stop", "resume", "policy"} <= events
@@ -277,7 +277,7 @@ def test_14_ssh_session_has_git_helper_and_broker_settings(h):
     rc, out = h.ws_ssh("ws clone octo/mine via-ssh && cat /workspace/dev/via-ssh/README.md")
     assert rc == 0 and "octo/mine" in out, out  # TG_BROKER etc. reached the SSH session
     rc, out = h.ws_ssh("ws clone octo/secret nope")
-    assert rc != 0 and "denied by pattern" in out
+    assert rc != 0 and "not readable" in out
 
 
 def test_15_workspace_is_unprivileged(h):
