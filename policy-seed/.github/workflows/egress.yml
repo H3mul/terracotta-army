@@ -28,7 +28,7 @@ jobs:
         # The broker's own loader, pinned to a terracotta-army commit (bump it with the broker image).
         # It reads head/deploy/broker.yaml as data; the PR cannot change the checker.
         env:
-          BROKER_REF: 5e5452241dc2cb4af6d373acf1bcdba8ae448cf7
+          BROKER_REF: fd58aad95ae23b39c7b58825c850b868901ca016
         run: |
           python3 -m venv v
           v/bin/pip install -q "terracotta-general @ git+https://github.com/H3mul/terracotta-army@${BROKER_REF}#subdirectory=general"
