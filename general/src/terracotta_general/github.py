@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+import contextlib
 import itertools
 import time
 from collections.abc import Awaitable, Callable
@@ -34,6 +35,7 @@ class Token:
 class Installation:
     id: int
     login: str
+    suspended: bool = False
 
 
 class App:
@@ -74,7 +76,7 @@ class App:
             if r.status_code != 200:
                 raise GitHubError("github-refused")
             items = r.json()
-            out += [Installation(i["id"], i["account"]["login"]) for i in items]
+            out += [Installation(i["id"], i["account"]["login"], bool(i.get("suspended_at"))) for i in items]
             if len(items) < 100:
                 return out
             page += 1
@@ -128,7 +130,8 @@ class App:
             narrow = (narrow and selection == "selected"
                       and token.repos == frozenset(r.lower() for r in repositories))
         if not narrow:
-            await self.revoke(token)  # the token exists at GitHub whether or not we keep it
+            with contextlib.suppress(GitHubError):  # it exists at GitHub whether or not we keep it
+                await self.revoke(token)
             raise GitHubError("github-token-too-broad")
         return token
 
@@ -172,7 +175,10 @@ class App:
         except GitHubError as e:
             self._log("revoke_token", op, "failed", reason=str(e))
             raise
-        self._log("revoke_token", op, "done" if r.status_code == 204 else "failed", status=r.status_code)
+        ok = r.status_code in (204, 404)  # 404: already gone
+        self._log("revoke_token", op, "done" if ok else "failed", status=r.status_code)
+        if not ok:
+            raise GitHubError("github-revoke-failed")
 
 
 @dataclass(frozen=True)

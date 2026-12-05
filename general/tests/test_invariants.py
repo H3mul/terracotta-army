@@ -128,7 +128,7 @@ def test_I10_nothing_that_grants_access_is_written_to_disk(rig):
     asyncio.run(b.grants.grant_read("octo/other", "10m", "op"))
     b.life.set_stopped(True)
     on_disk = json.loads((tmp / "s.json").read_text())
-    assert set(on_disk) == {"policy", "stopped"}  # applied policy text and the stop flag, nothing else
+    assert set(on_disk) == {"policy", "stopped", "suspended"}  # applied policy text and the stop flag, nothing else
     fresh = Broker(lambda: b.life.policy(), RequestStore(), b.audit, Auth(), SANDBOX)
     assert fresh.store.active() == []  # a restarted broker starts with no grants
     assert b.standing.token_for("octo/mine") and "ghs_" not in (tmp / "s.json").read_text()

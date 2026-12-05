@@ -95,6 +95,9 @@ class WriteGrants:
         owner, name = req.repo.split("/", 1)
         try:
             user = await self._w.device_poll(dc, timeout=APPROVAL_WINDOW)
+            if not self._policy().decide(req.repo, "write").allowed:  # the policy may have changed while waiting
+                await self._drop_parent(user)
+                raise GitHubError("policy-forbids")
             try:
                 tok = await self._w.scoped(user, owner, name, write_perms(self._policy()))
             finally:

@@ -4,21 +4,24 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import grp
 import os
 import pathlib
+import socket
 import sys
 
 import httpx
 import uvicorn
 
 from terracotta_general.api import admin_app, apply_policy, sandbox_app
-from terracotta_general.audit import GENESIS, AuditError, AuditLog, resume_point
+from terracotta_general.audit import GENESIS, AuditError, AuditLog, repair_tail, resume_point
 from terracotta_general.auth import TokenReview
 from terracotta_general.broker import Broker
 from terracotta_general.config import Settings
 from terracotta_general.github import App, Writer
 from terracotta_general.grants import Grants
 from terracotta_general.keys import KeyRefresher
+from terracotta_general.ledger import Ledger
 from terracotta_general.lifecycle import Lifecycle
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import StandingRead
@@ -29,22 +32,26 @@ POLICY_POLL = 30.0  # seconds between looks at the mounted policy file
 
 def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | None = None) -> Broker:
     life = Lifecycle(settings.state_path, settings.policy_path)
-    prev, seq = GENESIS, 0
+    prev, seq, repaired = GENESIS, 0, False
     if sinks is None:
         sinks = [sys.stdout]
         if settings.audit_file:
             path = pathlib.Path(settings.audit_file)
             try:  # continue the previous run's chain; refuse to start on a broken one
+                repaired = path.exists() and repair_tail(path)
                 prev, seq = resume_point(path.read_text().splitlines()) if path.exists() else (GENESIS, 0)
             except AuditError as e:
                 raise SystemExit(f"audit file {path} fails verification: {e}") from None
             sinks.append(open(path, "a"))  # noqa: SIM115 - lives for the process
     audit = AuditLog(*sinks, prev=prev, seq=seq)
+    if repaired:
+        audit.write("start", reason="audit file ended in a half-written record; it was cut off")
     store = RequestStore()
     app = App(settings.reader_client_id, pathlib.Path(settings.reader_key_path).read_text(),
               http or httpx.AsyncClient(timeout=10.0), base=settings.github_api, audit=audit)
     active = life.policy
-    grants = Grants(app, store, active, audit)
+    ledger = Ledger(str(pathlib.Path(settings.state_path).with_name("read-tokens.json")), app, audit)
+    grants = Grants(app, store, active, audit, ledger=ledger)
     writes = None
     if settings.writer_client_id and settings.writer_secret_path:
         writer = Writer(settings.writer_client_id,
@@ -65,13 +72,24 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
             settings.audience, settings.kube_api, None,
             pathlib.Path(settings.kube_token_path), pathlib.Path(settings.kube_ca_path)),
         sandbox_identity=settings.sandbox_identity,
-        standing=StandingRead(app, active, audit, paused=lambda: life.stopped),
+        standing=StandingRead(app, active, audit, paused=lambda: life.stopped, ledger=ledger),
         grants=grants,
         life=life,
         app=app,
         writes=writes,
         keys=keys,
     )
+
+
+def bind_admin(path: pathlib.Path) -> socket.socket:
+    """The admin socket is 0660 and group `tgadmin` (shared with the sshd container), not the 0666
+    uvicorn would give it: only the two containers of the pod can reach the operator API."""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.bind(str(path))
+    os.chmod(path, 0o660)
+    with contextlib.suppress(KeyError, OSError):  # no such group outside the image (tests)
+        os.chown(path, -1, grp.getgrnam("tgadmin").gr_gid)
+    return s
 
 
 async def watch_policy(b: Broker) -> None:
@@ -86,13 +104,16 @@ async def watch_policy(b: Broker) -> None:
 async def run(settings: Settings) -> None:
     b = build(settings)
     b.audit.write("start", contract=1)
+    assert b.grants
+    await b.grants.sweep()  # read tokens a previous run left at GitHub die before anything is served
     sock = pathlib.Path(settings.admin_socket)
     sock.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(FileNotFoundError):
         sock.unlink()
     tcp = uvicorn.Server(uvicorn.Config(
         sandbox_app(b), host=settings.listen_host, port=settings.listen_port, log_level="warning"))
-    admin = uvicorn.Server(uvicorn.Config(admin_app(b), uds=str(sock), log_level="warning"))
+    admin_sock = bind_admin(sock)  # held for the life of the process
+    admin = uvicorn.Server(uvicorn.Config(admin_app(b), fd=admin_sock.fileno(), log_level="warning"))
     assert b.standing and b.grants  # build() always wires both
     tasks = [asyncio.create_task(b.standing.run()), asyncio.create_task(b.grants.run()),
              asyncio.create_task(watch_policy(b))]

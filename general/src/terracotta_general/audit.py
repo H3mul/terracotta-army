@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import pathlib
 import re
 import time
 from collections.abc import Callable, Iterable
@@ -53,14 +54,14 @@ class AuditLog:
                 raise AuditError(f"field {k!r} must be str or int")
             if isinstance(v, str) and _SECRETISH.search(v):
                 raise AuditError(f"field {k!r} looks like a credential; refusing to log")
-        self._seq += 1
-        body = {"seq": self._seq, "ts": int(self._clock()), **fields}
+        seq = self._seq + 1
+        body = {"seq": seq, "ts": int(self._clock()), **fields}
         rec = {**body, "prev": self._prev, "hash": _digest(self._prev, body)}
-        self._prev = str(rec["hash"])
         line = json.dumps(rec, sort_keys=True, separators=(",", ":"))
         for s in self._sinks:
             s.write(line + "\n")
             s.flush()
+        self._seq, self._prev = seq, str(rec["hash"])  # advance only once every sink has the record
         return rec
 
 
@@ -78,6 +79,25 @@ def verify(lines: Iterable[str]) -> int:
             raise AuditError(f"record {i + 1}: chain broken")
         prev, n = h, n + 1
     return n
+
+
+def repair_tail(path: pathlib.Path) -> bool:
+    """Cut a half-written final line (a crash or a full disk mid-record). True if the file changed.
+
+    Only an unparseable last line with no newline is removed; damage anywhere else still fails
+    verification and stops startup.
+    """
+    text = path.read_text()
+    if not text or text.endswith("\n"):
+        return False
+    head, _, tail = text.rpartition("\n")
+    try:
+        json.loads(tail)
+        fixed = text + "\n"  # complete record, only the newline is missing
+    except ValueError:
+        fixed = head + "\n" if head else ""
+    path.write_text(fixed)
+    return True
 
 
 def resume_point(lines: list[str]) -> tuple[str, int]:

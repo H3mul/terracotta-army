@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from terracotta_general.audit import AuditLog
 from terracotta_general.auth import Authenticator
@@ -30,3 +30,4 @@ class Broker:
     app: App | None = None  # the reader App, for suspending installations
     writes: WriteGrants | None = None  # None until the writer App is configured
     keys: KeyRefresher | None = None  # None unless operator GitHub users are configured
+    refusals: list[int] = field(default_factory=lambda: [0, 0, 0])  # [minute, audited this minute, suppressed]

@@ -26,6 +26,24 @@ def parse_ttl(value: str) -> int:
     return int(m.group(1)) * _UNIT[m.group(2)]
 
 
+class _UniqueKeys(yaml.SafeLoader):
+    """SafeLoader that refuses a repeated mapping key: the last one would silently win."""
+
+
+def _no_duplicates(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> dict:
+    seen: set = set()
+    for k, _ in node.value:
+        key = loader.construct_object(k, deep=True)
+        if key in seen:
+            raise ValueError(f"duplicate key {key!r}")
+        seen.add(key)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep)
+
+
+_UniqueKeys.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_duplicates)
+WRITE_PERMISSIONS = frozenset({"contents", "pull_requests", "metadata"})  # a policy cannot ask for more
+
+
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -82,8 +100,13 @@ class Policy(_Strict):
 
     @classmethod
     def load(cls, text: str) -> Policy:
-        data = yaml.safe_load(text) or {}
+        try:
+            data = yaml.load(text, _UniqueKeys) or {}
+        except yaml.YAMLError as e:
+            raise ValueError(f"not valid YAML: {str(e).splitlines()[0]}") from None
         pol = cls.model_validate(data)
+        if not set(pol.write.permissions) <= WRITE_PERMISSIONS:
+            raise ValueError(f"write.permissions may only be {sorted(WRITE_PERMISSIONS)}")
         parse_ttl(pol.read.adhoc.max_ttl)
         parse_ttl(pol.write.max_ttl)
         if parse_ttl(pol.write.default_ttl) > parse_ttl(pol.write.max_ttl):
@@ -100,7 +123,7 @@ class Policy(_Strict):
                 return Decision(False, "already readable: it is on the standing allowlist")
             allow, deny = self.read.adhoc.allow, self.read.standing.deny
         else:
-            allow, deny = self.write.allow, self.write.deny
+            allow, deny = self.write.allow, self.write.deny + self.read.standing.deny  # deny wins everywhere
         d = _hits(deny, repo)
         if d:
             return Decision(False, f"denied by pattern {d[0]!r}")
@@ -114,6 +137,11 @@ class Policy(_Strict):
             cap = parse_ttl(self.read.adhoc.max_ttl)
             return Decision(True, f"allowed by {a[0]!r}", cap, cap)
         return Decision(True, f"allowed by {a[0]!r}")
+
+    def adhoc_permitted(self, repo: str) -> bool:
+        """Is an existing ad hoc read grant still allowed? (`decide` refuses repos now on the standing list.)"""
+        repo = repo.lower()
+        return bool(_hits(self.read.adhoc.allow, repo)) and not _hits(self.read.standing.deny, repo)
 
     def clamp_ttl(self, level: Literal["read", "write"], requested: str | None, repo: str) -> int:
         """TTL in seconds: the default if none requested, else capped by policy."""

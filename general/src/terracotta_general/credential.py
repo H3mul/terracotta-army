@@ -32,7 +32,7 @@ async def serve_credential(b: Broker, host: str, path: str, username: str, calle
             b.audit.write("served", repo=repo, level="write", caller=caller)
             return 200, {"username": "x-access-token", "password": wt.value, "expires_at": int(wt.expires_at)}
         d = b.policy().decide(repo, "write")
-        hint = f"{CLI} grant write {repo}" if d.allowed else f"write refused: {d.reason}"
+        hint = f"{CLI} grant write {repo}" if d.allowed else f"write refused: ask the operator ({CLI} check {repo})"
         b.audit.write("denied", repo=repo, level="write", caller=caller, reason="no active write grant")
         return 403, {"hint": hint}
 
@@ -45,6 +45,6 @@ async def serve_credential(b: Broker, host: str, path: str, username: str, calle
         return 200, {"username": "x-access-token", "password": token.value, "expires_at": int(token.expires_at)}
 
     d = b.policy().decide(repo, "read")
-    hint = f"{CLI} grant read {repo}" if d.allowed else f"not readable: {d.reason}"
+    hint = f"{CLI} grant read {repo}" if d.allowed else f"not readable: ask the operator ({CLI} check {repo})"
     b.audit.write("denied", repo=repo, level="read", caller=caller, reason=d.reason)
     return 403, {"hint": hint}

@@ -13,6 +13,7 @@ import json
 import os
 import pathlib
 import time
+from collections.abc import Callable
 
 from terracotta_general.policy import Policy
 
@@ -23,15 +24,19 @@ def digest(p: Policy) -> str:
 
 
 class Lifecycle:
-    def __init__(self, state_path: str, policy_path: str):
-        self._path, self._file = pathlib.Path(state_path), pathlib.Path(policy_path)
+    def __init__(self, state_path: str, policy_path: str, clock: Callable[[], float] = time.time):
+        self._path, self._file, self._clock = pathlib.Path(state_path), pathlib.Path(policy_path), clock
         self.applied_at: float | None = None
         self.invalid: tuple[float, str] | None = None  # (since, why) while the file is bad
+        self.announced = 0.0  # when the invalid state was last put in the audit log
+        self.pending = False  # a policy change whose revokes or refresh have not all succeeded yet
+        self.suspended: list[int] = []  # installations `stop` suspended, so `resume` undoes only those
         try:
             saved = json.loads(self._path.read_text())
             self.active = Policy.load(saved["policy"])
             self._active_text = saved["policy"]
             self.stopped = bool(saved["stopped"])
+            self.suspended = [int(i) for i in saved.get("suspended", [])]
         except FileNotFoundError:
             self.active, self._active_text, self.stopped = Policy(), "{}", False
         except (ValueError, KeyError, TypeError) as e:  # corrupt state is not silently reset
@@ -50,22 +55,35 @@ class Lifecycle:
             text = self._file.read_text()
             new = Policy.load(text)
         except (OSError, ValueError) as e:  # pydantic's ValidationError is a ValueError
-            self.invalid = self.invalid or (time.time(), str(e).splitlines()[0])
+            self.invalid = self.invalid or (self._clock(), str(e).splitlines()[0])
             return None
         self.invalid = None
         if digest(new) == digest(self.active):
             return None
         old, self.active, self._active_text = self.active, new, text
-        self.applied_at = time.time()
-        self._save()
+        self.applied_at = self._clock()
+        self.pending = True
+        self._try_save()  # in force either way; a failed save only costs the restart fallback
         return old
 
-    def set_stopped(self, stopped: bool) -> None:
+    def set_stopped(self, stopped: bool) -> bool:
+        """Set the flag in memory first; False if it could not be saved (a restart would lose it)."""
         self.stopped = stopped
-        self._save()
+        return self._try_save()
+
+    def set_suspended(self, ids: list[int]) -> bool:
+        self.suspended = sorted(ids)
+        return self._try_save()
+
+    def _try_save(self) -> bool:
+        try:
+            self._save()
+        except OSError:
+            return False
+        return True
 
     def _save(self) -> None:
         tmp = self._path.with_suffix(".tmp")
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps({"policy": self._active_text, "stopped": self.stopped}))
+        tmp.write_text(json.dumps({"policy": self._active_text, "stopped": self.stopped, "suspended": self.suspended}))
         os.replace(tmp, self._path)

@@ -32,6 +32,7 @@ class FakeGitHub:
         self.pub, self.inst, self.clock = public_key, installations, clock
         self.tokens: dict[str, dict] = {}  # token -> {inst, repos, perms, revoked}
         self.broaden = False
+        self.revoke_status: int | None = None  # make installation-token revokes answer this status
         self.suspended: set[int] = set()
         self.protected: set[str] = set()  # 'owner/repo' whose default branch is protected
         self.calls: list[str] = []
@@ -156,7 +157,8 @@ class FakeGitHub:
         if path == "/app/installations":
             if not self._app(req):
                 return httpx.Response(401)
-            return httpx.Response(200, json=[{"id": i, "account": {"login": v[0]}} for i, v in self.inst.items()])
+            return httpx.Response(200, json=[{"id": i, "account": {"login": v[0]}, "suspended_at": "t" if i in self.suspended else None}
+                                            for i, v in self.inst.items()])
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/installation", path)
         if m:
             if not self._app(req):
@@ -210,6 +212,8 @@ class FakeGitHub:
                 return httpx.Response(401)
             return httpx.Response(200, json={"repositories": [{"name": r} for r in self.inst[t["inst"]][1]]})
         if path == "/installation/token" and req.method == "DELETE":
+            if self.revoke_status:
+                return httpx.Response(self.revoke_status)
             t = self._bearer(req)
             if not t:
                 return httpx.Response(401)

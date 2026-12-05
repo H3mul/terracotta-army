@@ -19,7 +19,7 @@ class Settings:
     writer_secret_path: str | None = None
     write_tokens_path: str | None = None  # default: next to the state file
     operator_github_users: tuple[str, ...] = ()  # their GitHub keys become operator SSH keys
-    operator_keys_path: str = "/var/lib/terracotta/authorized_keys.github"
+    operator_keys_path: str = "/var/lib/terracotta-shared/authorized_keys.github"  # shared read-only with sshd
     state_path: str = "/var/lib/terracotta/state.json"
     # Endpoints and paths below default to production; the compose harness points them at a stub.
     github_api: str = "https://api.github.com"

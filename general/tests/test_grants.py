@@ -129,4 +129,4 @@ def test_daily_mint_limit_keeps_the_old_token_instead_of_failing():
     first = run(g.token_for("octo/a"))
     clk.t = first.expires_at - 1  # near expiry, remint wanted but over the cap
     fake.clock = clk
-    assert run(g.token_for("octo/a")) is first
+    assert run(g.token_for("octo/a")).value == first.value
