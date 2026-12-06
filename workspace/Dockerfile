@@ -17,6 +17,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && tar -xzf /tmp/mise.tar.gz -C /usr/local --strip-components=1 \
     && rm /tmp/node.tar.xz /tmp/mise.tar.gz \
     && useradd --create-home --uid 1000 --shell /bin/bash agent \
+    # sshd (not root) hands a login pty to group `tty` and aborts the session if it cannot chown it; under
+    # gVisor the pty is already agent:agent. With no `tty` group sshd keeps the user's own group instead.
+    && groupdel tty \
     && mkdir -p /workspace/dev /workspace/openspec /run/sshd /etc/terracotta-workspace \
     && chown -R agent /workspace
 
