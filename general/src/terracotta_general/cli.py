@@ -20,7 +20,9 @@ app = typer.Typer(no_args_is_help=True, add_completion=False, help="terracotta-g
 grant = typer.Typer(no_args_is_help=True, help="Request time-boxed repo access")
 policy = typer.Typer(no_args_is_help=True, help="Show and activate policy changes")
 keys = typer.Typer(no_args_is_help=True, help="Operator SSH keys from GitHub")
+harden = typer.Typer(no_args_is_help=True, help="Make a repo safe for unattended pushes to ta/**")
 app.add_typer(grant, name="grant")
+app.add_typer(harden, name="harden")
 app.add_typer(policy, name="policy")
 app.add_typer(keys, name="keys")
 
@@ -76,6 +78,20 @@ def status() -> None:
         typer.echo(f"administrator: {out['operators'][0]}" + (f" (also operators: {', '.join(extra)})" if extra else ""))
     if "audit" in out:  # note these somewhere else: a truncated tail still verifies
         typer.echo(f"audit: {out['audit']['records']} records, last hash {out['audit']['last'][:16]}")
+    imp = out.get("implied", {})
+    for login, sel in sorted(out.get("installations", {}).items()):
+        broad = sel == "all" and (imp.get("read") or imp.get("write"))
+        typer.echo(f"reader App on {login}: {sel or 'unknown'} repositories"
+                   + ("  <- WARNING: every repo of the account, now and later, counts as installed" if broad else ""))
+    if imp.get("read") or imp.get("write"):
+        typer.echo("implied by installation: " + ", ".join(k for k in ("read", "write") if imp.get(k)))
+    push = out.get("push", {})
+    if push.get("enabled"):
+        typer.echo(f"push tier: on ({len(push['tokens'])} live token(s)); harden {'available' if push.get('harden') else 'needs the Admin App'}")
+        for t in push["tokens"]:
+            typer.echo(f"  {t['repo']}  {max(0, int(t['expires'] - time.time())) // 60}m left")
+    else:
+        typer.echo("push tier: off")
     typer.echo(f"standing read: {len(out['standing'])} repos")
     for r in out["standing"]:
         typer.echo(f"  {r}")
@@ -132,6 +148,45 @@ def grant_write(repo: Repo, ttl: Ttl = "") -> None:
     write_flow(repo, ttl)
 
 
+@harden.command("list")
+def harden_list() -> None:
+    """Every repo the Pusher App is installed on, and whether it may receive push tokens."""
+    for r in call("GET", "/admin/harden/list")["repos"]:
+        typer.echo(f"{r['repo']:40} {r['state']}")
+
+
+@harden.command("check")
+def harden_check(repo: Repo) -> None:
+    """Dry run: what `harden apply` would change (no login)."""
+    out = call("POST", "/admin/harden", json={"repo": repo, "apply": False})
+    typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT push-eligible: ' + out['why']}")
+    typer.echo(f"rulesets now: {', '.join(out['have']) or 'none'}; apply writes: {', '.join(out['will_write'])}")
+    typer.echo("confined: " + ("yes" if out["confined"] is None else f"no, {out['confined']}"))
+    if out["branches"]:
+        typer.echo(f"branches that become admin-only: {', '.join(out['branches'][:20])}")
+    for f in out["ci"]:
+        typer.echo(f"CI exposure: {f}" + ("  (accepted by policy)" if out["ci_accepted"] else ""))
+    if out["ci"] and not out["ci_accepted"]:
+        typer.echo("  harden cannot fix this: add `branches-ignore: ['ta/**']` to those workflows, or accept it in ta-policy")
+
+
+@harden.command("apply")
+def harden_apply(repo: Repo) -> None:
+    """Apply the confinement rulesets through the Admin App (a device-flow login on your phone)."""
+    out = call("POST", "/admin/harden", json={"repo": repo, "apply": True})
+    typer.echo(f"On your phone open {out['verification_uri']} and enter {out['user_code']}")
+    typer.echo(f"(check that GitHub names the Admin App; waiting up to {out['expires_in'] // 60} min)")
+    end = time.time() + out["expires_in"] + 15
+    while time.time() < end:
+        st = call("GET", f"/admin/harden/{out['id']}")
+        if st["state"] != "pending":
+            typer.echo(st["reason"] if st["state"] == "done" else f"not hardened: {st['reason']}", err=st["state"] != "done")
+            raise typer.Exit(0 if st["state"] == "done" and st["reason"] == "hardened" else 1)
+        time.sleep(POLL)
+    typer.echo("not hardened: timed out waiting for the daemon", err=True)
+    raise typer.Exit(EXIT_EXPIRED)
+
+
 @app.command()
 def revoke(repo: Repo, level: str = typer.Argument("", help="read or write; empty = both")) -> None:
     """Revoke grants now."""
@@ -146,6 +201,7 @@ def check(repo: Repo) -> None:
     for k in ("standing", "read", "write"):
         typer.echo(f"{k:9} {out[k]}")
     typer.echo(f"protection {out['protection']}")
+    typer.echo(f"push      {out.get('push', 'off')}")
     for k, v in out.get("limits", {}).items():
         typer.echo(f"ad hoc {k}: {v}")
     typer.echo(f"standing token held: {out['standing_token']}")

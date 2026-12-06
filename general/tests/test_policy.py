@@ -64,3 +64,89 @@ def test_unknown_keys_and_bad_ttls_rejected():
     with pytest.raises(ValueError):
         Policy.load("write: {default_ttl: 3h, max_ttl: 2h}")
     assert Policy.load("").decide("a/b", "standing").allowed is False  # empty = deny all
+
+
+IMPLIED = """
+read: {standing: {allow: ["octo/ta-policy"], deny: ["octo/secret"]}, implied: true}
+write: {allow: ["octo/ta-policy"], deny: ["octo/frozen"], implied: true}
+critical: ["octo/ta-policy", "octo/openspec", "octo/core-*"]
+"""
+
+
+def _bound(text=IMPLIED, repos=("elsewhere/x", "octo/new", "octo/secret", "octo/frozen", "octo/openspec", "octo/ta-policy", "octo/core-x")):
+    return Policy.load(text).bind(lambda r: r.lower() in repos)
+
+
+def test_installed_repo_is_implied_at_standing_and_write():
+    p = _bound()
+    assert "implied" in p.decide("octo/new", "standing").reason
+    assert p.decide("OCTO/new", "write").allowed
+    assert not p.decide("octo/other", "standing").allowed  # not installed
+
+
+def test_implied_is_off_by_default_and_needs_the_install_info():
+    assert not _bound(YAML).decide("elsewhere/x", "standing").allowed and not _bound(YAML).decide("elsewhere/x", "write").allowed
+    assert not Policy.load(IMPLIED).decide("octo/new", "standing").allowed  # not bound: nothing is known
+
+
+def test_deny_beats_implied():
+    p = _bound()
+    assert not p.decide("octo/secret", "standing").allowed
+    assert not p.decide("octo/frozen", "write").allowed
+
+
+def test_critical_repo_needs_an_exact_entry():
+    p = _bound()
+    assert not p.decide("octo/openspec", "standing").allowed       # installed, critical, no entry
+    assert "critical" in p.decide("octo/openspec", "write").reason
+    assert p.decide("octo/ta-policy", "standing").allowed and p.decide("octo/ta-policy", "write").allowed  # exact entry
+    assert not p.decide("octo/core-x", "standing").allowed         # a glob in `critical` is honoured too
+
+
+def test_a_wildcard_entry_does_not_reach_a_critical_repo():
+    p = _bound("""
+read: {standing: {allow: ["octo/*"]}, adhoc: {allow: ["octo/*"]}}
+write: {allow: ["octo/*"]}
+critical: ["octo/openspec"]
+""")
+    assert p.decide("octo/app", "standing").allowed and p.decide("octo/app", "write").allowed
+    assert not p.decide("octo/openspec", "standing").allowed
+    assert not p.decide("octo/openspec", "write").allowed
+    assert not p.decide("octo/openspec", "read").allowed and not p.adhoc_permitted("octo/openspec")
+
+
+def test_push_eligibility_order():
+    p = Policy.load("""
+critical: ["octo/crit"]
+read: {standing: {deny: ["octo/secret"]}}
+write: {deny: ["octo/nowrite"], push: {allow: ["octo/*"], deny: ["octo/nopush"]}}
+""")
+    assert p.push_eligible("octo/x").allowed
+    for repo, word in (("octo/nopush", "denied"), ("octo/nowrite", "denied"), ("octo/secret", "denied"),
+                       ("octo/crit", "critical"), ("other/x", "no write.push.allow")):
+        d = p.push_eligible(repo)
+        assert not d.allowed and word in d.reason
+    assert not Policy().push_eligible("octo/x").allowed  # off unless policy lists repos
+
+
+def test_push_floor_is_not_policy_relaxable():
+    for ns in ("**", "*", "ta", "ta/*", "/ta/**", "ta/**/x", ""):
+        with pytest.raises(ValueError, match="floor"):
+            Policy.load(f"write: {{push: {{profile: {{namespace: '{ns}'}}}}}}")
+    assert Policy.load("write: {push: {profile: {namespace: 'agent/**'}}}").write.push.profile.namespace == "agent/**"
+    with pytest.raises(ValueError):
+        Policy.load("write: {push: {profile: {bypass_apps: true}}}")  # unknown knobs are refused
+
+
+def test_ci_acceptance_is_per_repo_or_profile_wide():
+    p = Policy.load("write: {push: {accept_ci: ['octo/a*']}}")
+    assert p.ci_accepted("octo/ab") and not p.ci_accepted("octo/b")
+    assert Policy.load("write: {push: {profile: {ci: accepted}}}").ci_accepted("octo/b")
+
+
+def test_notify_routes_pick_a_channel_by_project():
+    p = Policy.load("notify: {routes: [{repos: ['octo/web*'], channel: web}, {repos: ['octo/*'], channel: other_team}]}")
+    assert (p.notify_channel("octo/website"), p.notify_channel("Octo/api"), p.notify_channel("x/y")) == ("web", "other_team", "")
+    for bad in ("Has Space", "#web", "", "a" * 70):
+        with pytest.raises(ValueError):
+            Policy.load(f"notify: {{routes: [{{repos: ['a/b'], channel: '{bad}'}}]}}")

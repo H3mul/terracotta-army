@@ -118,6 +118,12 @@ async def apply_policy(b: Broker) -> bool:
         for r in b.store.all():  # a device flow still waiting must not finish against a policy that forbids it
             if r.level == "write" and r.state == State.PENDING and not pol.decide(r.repo, "write").allowed:
                 await b.writes.revoke(r.repo)
+    if b.pushes:
+        try:
+            await b.pushes.sweep()  # drops push tokens for repos the new policy no longer admits
+        except GitHubError as e:
+            ok = False
+            b.audit.write("refused", level="push", reason=str(e))
     if b.standing:
         try:
             await b.standing.refresh()
@@ -134,6 +140,8 @@ async def _revoke(b: Broker, repo: str, level: str | None) -> int:
         n += await b.grants.revoke(repo, "read")
     if b.writes and level in (None, "write"):
         n += await b.writes.revoke(repo)
+    if b.pushes and level in (None, "write", "push"):
+        n += await b.pushes.revoke(repo)
     return n
 
 
@@ -168,11 +176,32 @@ def sandbox_app(b: Broker) -> Starlette:
         who = await authenticate(b, request, "controller")
         if isinstance(who, JSONResponse):
             return who
-        return JSONResponse(b.writes.pending_cards() if b.writes else {"pending": [], "resolved": []})
+        out = b.writes.pending_cards() if b.writes else {"pending": [], "resolved": []}
+        return JSONResponse({**out, "notices": b.pushes.feed() if b.pushes else []})
+
+    async def notify(request: Request) -> JSONResponse:
+        """The agent says a pull request is ready; the broker checks it and has the controller post the link."""
+        who = await authenticate(b, request)
+        if isinstance(who, JSONResponse):
+            return who
+        d = await _body(request)
+        repo = _valid_repo(d.get("repo")) if d is not None else None
+        num = d.get("number") if d is not None else None
+        if d is None or d.get("kind") != "pr" or repo is None or not isinstance(num, int) or isinstance(num, bool) or not 0 < num < 10**8:
+            return _refuse(b, 400, "body must be JSON: kind pr, repo owner/name, integer number", caller=who)
+        if b.pushes is None or (b.life and b.life.stopped):
+            return JSONResponse({"hint": "notices are not available right now"}, status_code=403)
+        why = await b.pushes.pr_notice(repo, num)
+        if why:
+            b.audit.write("denied", repo=repo, level="push", caller=who, reason=f"notify: {why}")
+            return JSONResponse({"hint": "no notice posted: only open pull requests from ta/** on push-tier repos are announced"},
+                                status_code=403)
+        return JSONResponse({"posted": True})
 
     return Starlette(routes=[
         Route("/healthz", healthz),
         Route("/v1/credential", credential, methods=["POST"]),
+        Route("/v1/notify", notify, methods=["POST"]),
         Route("/v1/status", status),
         Route("/c/v1/pending", pending),
     ])
@@ -187,6 +216,10 @@ def admin_app(b: Broker) -> Starlette:
             "audit": dict(zip(("records", "last"), b.audit.head, strict=True)),
             "operators": b.keys.users if b.keys else [],
             "standing": b.standing.repos() if b.standing else [],
+            "installations": b.standing.installed.selection if b.standing else {},
+            "implied": {"read": b.policy().read.implied, "write": b.policy().write.implied},
+            "push": {"enabled": b.pushes is not None, "harden": b.hardens is not None,
+                     "tokens": b.pushes.status() if b.pushes else []},
             "grants": [
                 {"id": r.id, "repo": r.repo, "level": r.level, "ends": r.grant_ends}
                 for r in b.store.active()
@@ -224,6 +257,7 @@ def admin_app(b: Broker) -> Starlette:
             "write": pol.decide(repo, "write").reason,
             "allowed": {lv: pol.decide(repo, lv).allowed for lv in ("standing", "read", "write")},
             "protection": await protection(repo, pol),
+            "push": await b.pushes.explain(repo) if b.pushes else "off (no Pusher App configured)",
             "limits": b.grants.usage() if b.grants else {},
             "standing_token": bool(b.standing and b.standing.token_for(repo)),
             "active": [{"id": r.id, "level": r.level} for r in b.store.active(repo)],
@@ -273,6 +307,38 @@ def admin_app(b: Broker) -> Starlette:
             return _bad("body must be JSON with repo (owner/name) and level read, write or empty")
         return JSONResponse({"revoked": await _revoke(b, repo, level or None)})
 
+    async def harden_list(_: Request) -> JSONResponse:
+        p = _need(b.pushes, "a Pusher App")
+        try:
+            repos = (await p.installed_repos())[:100]
+            return JSONResponse({"repos": [{"repo": r, "state": await p.explain(r)} for r in repos]})
+        except GitHubError as e:
+            return JSONResponse({"error": str(e)}, status_code=502)
+
+    async def harden(request: Request) -> JSONResponse:
+        d = await _body(request)
+        repo = _valid_repo(d.get("repo")) if d is not None else None
+        if d is None or repo is None or not isinstance(d.get("apply", False), bool):
+            return _bad("body must be JSON with repo (owner/name) and an optional boolean apply")
+        if b.hardens is None:
+            return JSONResponse({"error": "harden needs both the Admin App and the Pusher App"}, status_code=501)
+        if b.life and b.life.stopped:
+            return JSONResponse({"error": "emergency stop is active; run resume first"}, status_code=409)
+        try:
+            if not d.get("apply"):
+                return JSONResponse(await b.hardens.dry_run(repo))
+            rid, dc = await b.hardens.begin(repo, "operator")
+        except PermissionError as e:
+            return JSONResponse({"error": str(e)}, status_code=409)
+        except GitHubError as e:
+            return JSONResponse({"error": str(e)}, status_code=502)
+        return JSONResponse({"id": rid, "repo": repo, "user_code": dc.user_code,
+                             "verification_uri": dc.verification_uri, "expires_in": min(dc.expires_in, APPROVAL_WINDOW)})
+
+    async def harden_status(request: Request) -> JSONResponse:
+        st = _need(b.hardens, "the Admin App").status(request.path_params["rid"])
+        return JSONResponse(st or {"error": "unknown request"}, status_code=200 if st else 404)
+
     async def keys_refresh(_: Request) -> JSONResponse:
         if b.keys is None:
             return JSONResponse({"error": "no operator GitHub users configured (TG_OPERATOR_GITHUB_USERS)"},
@@ -308,23 +374,35 @@ def admin_app(b: Broker) -> Starlette:
         except GitHubError as e:
             errors.append(str(e))
         try:
+            if b.pushes:
+                revoked += await b.pushes.revoke_all()
+                if b.pushes.outstanding():
+                    errors.append("push-token-revoke-pending")
+            if b.hardens:
+                await b.hardens.cancel_all()
+        except GitHubError as e:
+            errors.append(str(e))
+        try:
             if b.standing:
                 await b.standing.drop_all()
         except GitHubError as e:
             errors.append(str(e))
         try:
-            app = _need(b.app, 'a GitHub app')
-            done = set(life.suspended)
-            for inst in await app.installations():
-                if inst.suspended and inst.id not in done:
-                    continue  # already suspended by the operator: not ours to resume later
-                try:
-                    await app.set_suspended(inst.id, True)
-                except GitHubError as e:
-                    errors.append(str(e))
+            done, handled = set(life.suspended), set()
+            for app in (_need(b.app, 'a GitHub app'), b.pusher):  # the Pusher's installations too: its key mints write tokens
+                if app is None:
                     continue
-                done.add(inst.id)
-                suspended += 1
+                for inst in await app.installations():
+                    if inst.id in handled or (inst.suspended and inst.id not in done):
+                        continue  # seen through the other App, or suspended by the operator: not ours to resume later
+                    handled.add(inst.id)
+                    try:
+                        await app.set_suspended(inst.id, True)
+                    except GitHubError as e:
+                        errors.append(str(e))
+                        continue
+                    done.add(inst.id)
+                    suspended += 1
             if not life.set_suspended(sorted(done)) and "state-not-saved" not in errors:
                 errors.append("state-not-saved")
         except GitHubError as e:
@@ -336,7 +414,12 @@ def admin_app(b: Broker) -> Starlette:
         try:
             app = _need(b.app, 'a GitHub app')
             for inst_id in list(life.suspended):  # only what `stop` suspended
-                await app.set_suspended(inst_id, False)
+                try:
+                    await app.set_suspended(inst_id, False)
+                except GitHubError:
+                    if b.pusher is None:
+                        raise
+                    await b.pusher.set_suspended(inst_id, False)  # it was one of the Pusher App's
                 life.set_suspended([i for i in life.suspended if i != inst_id])
         except GitHubError as e:  # stay stopped: serving on half-suspended installations is worse
             return JSONResponse({"error": f"{e}; still stopped, try again"}, status_code=502)
@@ -358,5 +441,8 @@ def admin_app(b: Broker) -> Starlette:
         Route("/admin/grant", grant, methods=["POST"]),
         Route("/admin/grant/{rid}", grant_status),
         Route("/admin/revoke", revoke, methods=["POST"]),
+        Route("/admin/harden", harden, methods=["POST"]),
+        Route("/admin/harden/list", harden_list),
+        Route("/admin/harden/{rid}", harden_status),
         Route("/admin/keys/refresh", keys_refresh, methods=["POST"]),
     ])

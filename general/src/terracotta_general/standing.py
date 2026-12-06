@@ -10,19 +10,22 @@ from collections.abc import Callable
 from terracotta_general.audit import AuditLog
 from terracotta_general.github import App, GitHubError, Token
 from terracotta_general.ledger import Ledger, key_for
-from terracotta_general.policy import Policy
+from terracotta_general.policy import Installed, Policy
 
 READ_PERMS = {"contents": "read", "metadata": "read"}
 LISTING_PERMS = {"metadata": "read"}
 MAX_REPOS_PER_TOKEN = 500
 REFRESH_BEFORE = 600  # seconds before expiry
+RESCAN = 120.0  # seconds between looks at the installations while policy implies access from them
 
 
 class StandingRead:
     def __init__(self, app: App, policy: Callable[[], Policy], audit: AuditLog,
                  clock: Callable[[], float] = time.time,
-                 paused: Callable[[], bool] = lambda: False, ledger: Ledger | None = None):
+                 paused: Callable[[], bool] = lambda: False, ledger: Ledger | None = None,
+                 installed: Installed | None = None):
         self._app, self._policy, self._audit, self._clock, self._paused = app, policy, audit, clock, paused
+        self.installed = installed or Installed()  # what `implied` policy is checked against
         self._ledger = ledger or Ledger(None, app, audit, clock)
         self._by_repo: dict[str, Token] = {}
 
@@ -54,7 +57,8 @@ class StandingRead:
 
     async def refresh(self) -> None:
         """Resolve the allowlist against each installation and mint narrowed read tokens."""
-        policy = self._policy()
+        fresh = Installed()
+        policy = self._policy().bind(fresh)  # sees this scan's installations as they are listed
         new: dict[str, Token] = {}
         try:
             for inst in await self._app.installations():
@@ -64,17 +68,28 @@ class StandingRead:
                     names = await self._app.list_repos(lister)
                 finally:
                     await self._ledger.release(key_for(lister))  # a failure stays queued in the ledger
+                fresh.repos |= {f"{inst.login}/{n}".lower() for n in names}
+                fresh.selection[inst.login] = inst.selection
                 allowed = sorted(
                     n for n in names if policy.decide(f"{inst.login}/{n}", "standing").allowed)
                 for i in range(0, len(allowed), MAX_REPOS_PER_TOKEN):
                     chunk = allowed[i:i + MAX_REPOS_PER_TOKEN]
-                    tok = await self._keep(await self._app.installation_token(inst.id, chunk, READ_PERMS))
+                    held = {id(t): t for t in (self._by_repo.get(f"{inst.login}/{n}".lower()) for n in chunk)}
+                    tok = next(iter(held.values())) if len(held) == 1 else None
+                    if tok is not None and tok.repos == frozenset(n.lower() for n in chunk) \
+                            and tok.expires_at - self._clock() > REFRESH_BEFORE:
+                        pass  # the same repos on a token with time left: no new mint on a rescan
+                    else:
+                        tok = await self._keep(await self._app.installation_token(inst.id, chunk, READ_PERMS))
                     for n in chunk:
                         new[f"{inst.login}/{n}".lower()] = tok
         except BaseException:
             for t in {id(t): t for t in new.values()}.values():  # minted but never adopted
                 await self._ledger.release(key_for(t))
             raise
+        if fresh.selection != self.installed.selection:
+            self._audit.write("installations", reason=", ".join(f"{k}={v}" for k, v in sorted(fresh.selection.items()))[:200])
+        self.installed.repos, self.installed.selection = fresh.repos, fresh.selection
         old = {id(t): t for t in self._by_repo.values()}
         self._by_repo = new
         for t in old.values():  # superseded tokens die now rather than at expiry
@@ -95,6 +110,8 @@ class StandingRead:
             try:
                 await self.refresh()
                 delay = max(30.0, self.next_refresh_in())
+                if self._policy().read.implied or self._policy().write.implied:
+                    delay = min(delay, RESCAN)  # a newly installed repo should show up within minutes
             except GitHubError as e:
                 self._audit.write("refused", level="standing", reason=str(e))
                 delay = retry

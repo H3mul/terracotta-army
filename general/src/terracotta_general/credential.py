@@ -58,6 +58,11 @@ async def serve_credential(b: Broker, host: str, path: str, username: str, calle
         return 400, {"error": str(e)}
 
     if username == "writer":
+        if b.pushes:  # the unattended tier first: only a confined repo that policy admits to it
+            pt, _ = await b.pushes.token_for(repo, caller)
+            if pt is not None:
+                b.audit.write("served", repo=repo, level="push", caller=caller)
+                return 200, {"username": "x-access-token", "password": pt.value, "expires_at": int(pt.expires_at)}
         wt = await b.writes.token_for(repo) if b.writes else None
         if wt is not None:
             b.audit.write("served", repo=repo, level="write", caller=caller)

@@ -1,4 +1,5 @@
 import asyncio
+import json
 
 import httpx
 
@@ -24,7 +25,7 @@ def rig(tmp_path, feed):
             ok = req.url.path.endswith("/channels/name/approvals") and ("/t1/" in req.url.path or feed.get("both"))
             return httpx.Response(200 if ok else 404, json={"id": "chan-" + req.url.path.split("/")[4]})
         if req.url.path == "/api/v4/posts":
-            return httpx.Response(201, json={"id": "post1"})
+            return httpx.Response(201, json={"id": f"post{sum(1 for x in seen if x[1] == '/api/v4/posts')}"})
         return httpx.Response(200, json={})
 
     cfg = Config("http://broker:8080", str(tmp_path / "t"), "http://mm", str(tmp_path / "mm"), "approvals")
@@ -39,13 +40,15 @@ def test_posts_once_per_request_and_edits_on_resolve(tmp_path):
         await ob.once()
         await ob.once()  # same card again: no second post
         posts = [s for s in seen if s[1] == "/api/v4/posts"]
-        assert len(posts) == 1 and posts[0][2] == "Bearer bot-token"
-        assert b"ABCD-1234" in posts[0][3] and b"chan-t1" in posts[0][3]  # the id found from the name
+        assert len(posts) == 2 and posts[0][2] == "Bearer bot-token"  # the card, then the code alone
+        assert b"chan-t1" in posts[0][3]  # the id found from the name
+        assert json.loads(posts[1][3])["message"] == "ABCD-1234"  # nothing but the code: one tap copies it
         feed["now"] = {"pending": [], "resolved": [{"request": "ab12cd34", "outcome": "approved"}]}
         await ob.once()
         await ob.once()  # resolved twice: edited once
         edits = [s for s in seen if s[0] == "PUT"]
         assert len(edits) == 1 and edits[0][1] == "/api/v4/posts/post1/patch" and b"Approved" in edits[0][3]
+        assert [s[1] for s in seen if s[0] == "DELETE"] == ["/api/v4/posts/post2"]  # the used code is removed
         broker = [s for s in seen if s[1] == "/c/v1/pending"]
         assert broker[0][2] == "Bearer sa-token"
 
@@ -95,3 +98,34 @@ def test_same_name_in_two_teams_needs_the_team_setting(tmp_path):
         asyncio.run(ob.once())
     ob.cfg = Config(ob.cfg.broker, ob.cfg.token_path, ob.cfg.mm_url, ob.cfg.mm_token_path, "approvals", "other")
     asyncio.run(ob.once())
+
+
+def test_notices_are_posted_once_each(tmp_path):
+    feed = {"now": {"pending": [], "resolved": [], "notices": [{"id": "n1", "text": "Push to octo/a was refused"}]}}
+    ob, seen = rig(tmp_path, feed)
+
+    async def go():
+        await ob.once()
+        await ob.once()
+        posts = [s for s in seen if s[1] == "/api/v4/posts"]
+        assert len(posts) == 1 and b"Push to octo/a was refused" in posts[0][3]
+        feed["now"]["notices"].append({"id": "n2", "text": "second"})
+        await ob.once()
+        assert len([s for s in seen if s[1] == "/api/v4/posts"]) == 2
+
+    asyncio.run(go())
+
+
+def test_a_notice_goes_to_its_projects_channel_or_falls_back(tmp_path):
+    feed = {"now": {"pending": [], "resolved": [], "notices": [
+        {"id": "p1", "text": "PR one", "channel": "approvals"}, {"id": "p2", "text": "PR two", "channel": "nowhere"},
+        {"id": "p3", "text": "no route"}]}}
+    ob, seen = rig(tmp_path, feed)
+
+    async def go():
+        await ob.once()
+        posts = [json.loads(s[3]) for s in seen if s[1] == "/api/v4/posts"]
+        assert [p["message"].split(": ", 1)[1] for p in posts] == ["PR one", "PR two", "no route"]
+        assert all(p["channel_id"] == "chan-t1" for p in posts)  # the unknown channel fell back to the default
+
+    asyncio.run(go())

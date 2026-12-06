@@ -2,6 +2,7 @@
 
 import asyncio
 
+import pytest
 from fake_github import FakeGitHub  # noqa: F401 - the Rig builds it
 from starlette.testclient import TestClient
 from test_writes import POLICY, Rig
@@ -117,3 +118,44 @@ def test_pending_feed_is_controller_only_and_carries_no_secret(tmp_path):
     assert card["verification_uri"] == "https://github.com/login/device" and card["ttl"] == 1800
     flat = repr(out)
     assert "dev-" not in flat and "ghu_" not in flat  # no device code, no token
+
+
+def test_a_repo_the_writer_app_is_not_installed_on_gets_no_token(tmp_path):
+    async def go():
+        r = Rig(tmp_path)
+        r.fake.writer_inst = set()  # the reader App is on octo, the writer App is not
+        b = broker(r)
+        _, body = await ask(b)
+        await r.settle()
+        code, out = await ask(b, rid=body["request"])
+        assert code == 403 and "writer-not-installed" in out["hint"]
+        assert not r.live() and not r.users_live()  # nothing minted, the parent token revoked
+
+    run(go())
+
+
+def test_the_writer_check_says_nothing_when_github_does_not_answer(tmp_path):
+    async def go():
+        r = Rig(tmp_path)
+        assert await r.writer.installed_on("not-a-token", "octo", "a") is None  # 401: GitHub's exchange decides
+
+    run(go())
+
+
+def test_a_critical_repo_is_refused_unless_its_default_branch_is_protected(tmp_path):
+    async def go():
+        r = Rig(tmp_path)
+        verdict = {"v": False}
+
+        async def guard(repo):
+            return None if verdict["v"] else "critical repo: its default branch must be protected"
+
+        r.w._guard = guard
+        with pytest.raises(PermissionError, match="protected"):
+            await r.w.begin("octo/a", None, "operator")
+        assert not r.fake.devices
+        verdict["v"] = True
+        await r.w.begin("octo/a", None, "operator")
+        assert len(r.fake.devices) == 1
+
+    run(go())

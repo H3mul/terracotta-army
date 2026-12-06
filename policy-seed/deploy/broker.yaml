@@ -1,17 +1,33 @@
 # The broker's policy (terracotta-general). A merge to main is the approval: Flux mounts this file
 # and the broker applies it within about a minute. An invalid file is ignored; the last good one
 # keeps serving. Patterns are owner/repo globs. ${TA_ADMIN} is substituted by Flux from cluster-settings.
+# Installation implies access (ta-installation-scoped-access): with `implied: true` every repo the reader App is
+# installed on is readable, and every such repo may ask for write approval (the writer App must also be
+# installed on it, checked at login). Deny lists win. Repos under `critical` are never implied: they need
+# their own exact name in an allow list (no wildcard). Switch the reader App installation to "selected
+# repositories" in GitHub BEFORE turning `implied` on; `status` warns while an installation is "all".
+critical: ["${TA_ADMIN,,}/ta-policy", "${TA_ADMIN,,}/terracotta-army"]
 read:
+  implied: false
   standing:
     allow: ["${TA_ADMIN,,}/terracotta-army", "${TA_ADMIN,,}/ta-policy"] # ta-policy: so the agent can propose changes
   adhoc:
     allow: ["${TA_ADMIN,,}/*"]
     max_ttl: 4h
 write:
+  implied: false
   # ta-policy is writable only because its main is protected and merging needs the operator.
   allow: ["${TA_ADMIN,,}/terracotta-army", "${TA_ADMIN,,}/ta-policy"]
   max_ttl: 2h
   default_ttl: 30m
+  # Unattended pushes to ta/** (ta-branch-confined-write): off until a repo is listed AND hardened
+  # (`harden apply OWNER/REPO` over SSH). The bot may only write ta/** there; your merge is the review.
+  push:
+    allow: []
+    accept_ci: []
+# PR links are posted here by project: routes: [{repos: ["${TA_ADMIN,,}/web*"], channel: web-prs}]
+notify:
+  routes: []
 limits:
   grants_per_day: 20
   mints_per_day: 60

@@ -5,7 +5,7 @@ from fake_github import FakeGitHub, new_keypair
 
 from terracotta_general.audit import AuditLog
 from terracotta_general.github import App
-from terracotta_general.policy import Policy
+from terracotta_general.policy import Installed, Policy
 from terracotta_general.standing import StandingRead
 
 PRIV, PUB = new_keypair()
@@ -37,11 +37,47 @@ def test_refresh_mints_only_for_allowlisted_repos():
 
 def test_refresh_revokes_superseded_tokens():
     fake, s, _ = setup()
+    t = [1_000.0]
+    s._clock = lambda: t[0]
     run(s.refresh())
-    first = {t for t, v in fake.tokens.items() if not v["revoked"]}
+    first = {tok for tok, v in fake.tokens.items() if not v["revoked"]}
+    t[0] = s.token_for("octo/a").expires_at - 300  # near expiry: a refresh mints anew and the old tokens die
     run(s.refresh())
-    assert all(fake.tokens[t]["revoked"] for t in first)
+    assert all(fake.tokens[tok]["revoked"] for tok in first)
     assert s.token_for("octo/a")
+
+
+def test_a_rescan_with_nothing_new_keeps_the_tokens():
+    fake, s, _ = setup()
+    run(s.refresh())
+    first = {tok for tok, v in fake.tokens.items() if not v["revoked"]}
+    run(s.refresh())
+    assert first == {tok for tok, v in fake.tokens.items() if not v["revoked"]}  # no churn
+
+
+IMPLIED = Policy.load('read: {standing: {allow: [], deny: ["octo/secret"]}, implied: true}\ncritical: ["octo/crit"]')
+
+
+def test_implied_read_covers_every_installed_repo_minus_denies_and_critical():
+    fake = FakeGitHub(PUB, {1: ("octo", ["a", "secret", "crit"]), 2: ("org", ["one"])})
+    s = StandingRead(App(fake.client_id, PRIV, fake.client()), lambda: IMPLIED, AuditLog(io.StringIO()))
+    run(s.refresh())
+    assert s.repos() == ["octo/a", "org/one"]
+    assert s.installed.repos == {"octo/a", "octo/secret", "octo/crit", "org/one"}  # what is installed, for write
+
+
+def test_a_new_install_shows_up_and_a_removed_one_loses_its_token():
+    fake = FakeGitHub(PUB, {1: ("octo", ["a"])})
+    reg = Installed()
+    s = StandingRead(App(fake.client_id, PRIV, fake.client()), lambda: IMPLIED.bind(reg), AuditLog(io.StringIO()),
+                     installed=reg)
+    run(s.refresh())
+    fake.inst[1][1].append("fresh")
+    run(s.refresh())
+    assert s.token_for("octo/fresh") and s.token_for("octo/a")
+    fake.inst[1][1].remove("a")
+    run(s.refresh())
+    assert s.token_for("octo/a") is None
 
 
 def test_new_repo_matching_glob_appears_on_next_refresh():

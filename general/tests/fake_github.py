@@ -39,7 +39,7 @@ class FakeGitHub:
         self.client_id = "Iv-test"
         # writer App (device flow and user tokens); the same client id serves both Apps here
         self.writer_secret = "writer-secret"
-        self.writer_perms = {"contents": "write", "pull_requests": "write"}
+        self.writer_perms = {"contents": "write", "pull_requests": "write", "administration": "write"}  # the Admin App's ceiling
         self.devices: dict[str, dict] = {}  # device_code -> {user_code, state}
         self.users: dict[str, dict] = {}  # parent user tokens
         self.pulls: list[dict] = []  # pull requests opened through the API
@@ -47,7 +47,13 @@ class FakeGitHub:
         self.slow_downs = 0  # next N polls answer slow_down
         self.ssh_keys: dict[str, list[str]] = {}  # login -> public key lines served at /<login>.keys
         self.approver = "octo"  # the GitHub login that finishes a device code
+        self.writer_inst: set[int] | None = None  # installations of the writer App (None: the same as the reader's)
         self.broaden_scoped = False  # scoped answers claim more permissions than asked
+        self.rulesets: dict[str, list[dict]] = {}  # 'owner/repo' -> full ruleset bodies (id added on create)
+        self.workflows: dict[str, dict[str, str]] = {}  # 'owner/repo' -> {file name: text}
+        self.branches: dict[str, list[str]] = {}  # 'owner/repo' -> branch names (default: main)
+        self.ruleset_status: int | None = None  # make ruleset reads answer this status
+        self.hide_bypass = False  # ruleset detail omits bypass_actors, as for a token that may not see them
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
@@ -109,6 +115,20 @@ class FakeGitHub:
             if not u or u["revoked"]:
                 return httpx.Response(401)
             return httpx.Response(200, json={"login": u["login"]})
+        if path == "/user/installations" and req.method == "GET":
+            u = self.users.get(req.headers.get("authorization", "").removeprefix("Bearer "))
+            if not u or u["revoked"]:
+                return httpx.Response(401)
+            wi = [i for i in self.inst if self.writer_inst is None or i in self.writer_inst]
+            return httpx.Response(200, json={"total_count": len(wi), "installations": [
+                {"id": i, "account": {"login": self.inst[i][0]}, "repository_selection": "selected"} for i in wi]})
+        m = re.fullmatch(r"/user/installations/(\d+)/repositories", path)
+        if m and req.method == "GET":
+            wid = int(m.group(1))
+            if wid not in self.inst or (self.writer_inst is not None and wid not in self.writer_inst):
+                return httpx.Response(404)
+            login, names = self.inst[wid][0], self.inst[wid][1]
+            return httpx.Response(200, json={"repositories": [{"full_name": f"{login}/{n}"} for n in names]})
         if path == f"/applications/{self.client_id}/token/scoped" and req.method == "POST":
             if not self._basic_ok(req):
                 return httpx.Response(404)
@@ -126,7 +146,7 @@ class FakeGitHub:
                 return httpx.Response(403)
             tok = "ghu_" + secrets.token_hex(20)
             self.tokens[tok] = {"inst": iid, "repos": granted, "perms": perms, "revoked": False}
-            shown = {**perms, "administration": "write"} if self.broaden_scoped else perms
+            shown = {**perms, "administration": "write", "contents": "write"} if self.broaden_scoped else perms
             return httpx.Response(200, json={"token": tok, "expires_at": iso(now + 8 * 3600),
                                              "installation": {"permissions": shown}})
         if path == f"/applications/{self.client_id}/token" and req.method == "DELETE":
@@ -140,6 +160,43 @@ class FakeGitHub:
             return httpx.Response(204)
         return None
 
+    def _repo_extras(self, req: httpx.Request, repo: str, what: str, rid: str | None) -> httpx.Response:
+        t = self._bearer(req)
+        if not t or repo.split("/")[1] not in t["repos"]:
+            return httpx.Response(404)
+        if what == "branches":
+            return httpx.Response(200, json=[{"name": n} for n in self.branches.get(repo, ["main"])])
+        if what.startswith("contents"):
+            files = self.workflows.get(repo)
+            if files is None:
+                return httpx.Response(404)
+            name = what.rsplit("/", 1)[1] if what.count("/") > 2 else None
+            if name is None:
+                return httpx.Response(200, json=[{"name": n, "type": "file"} for n in files])
+            return httpx.Response(200, text=files[name]) if name in files else httpx.Response(404)
+        if self.ruleset_status and req.method == "GET":
+            return httpx.Response(self.ruleset_status)
+        have = self.rulesets.setdefault(repo, [])
+        if req.method == "GET" and rid is None:
+            return httpx.Response(200, json=[{"id": r["id"], "name": r["name"]} for r in have])
+        if req.method == "GET":
+            r = next((x for x in have if str(x["id"]) == rid), None)
+            if r is None:
+                return httpx.Response(404)
+            return httpx.Response(200, json={k: v for k, v in r.items() if not (self.hide_bypass and k == "bypass_actors")})
+        if t["perms"].get("administration") != "write":
+            return httpx.Response(403)
+        body = json.loads(req.content)
+        if req.method == "POST":
+            body["id"] = max([r["id"] for r in have], default=100) + 1
+            have.append(body)
+            return httpx.Response(201, json=body)
+        i = next((n for n, x in enumerate(have) if str(x["id"]) == rid), None)
+        if i is None:
+            return httpx.Response(404)
+        have[i] = {**body, "id": have[i]["id"]}
+        return httpx.Response(200, json=have[i])
+
     def handle(self, req: httpx.Request) -> httpx.Response:
         path = req.url.path
         self.calls.append(f"{req.method} {path}")
@@ -151,7 +208,19 @@ class FakeGitHub:
             body = json.loads(req.content)
             self.pulls.append({"repo": f"{m[1]}/{m[2]}", "head": body["head"], "base": body["base"],
                                "title": body["title"]})
-            return httpx.Response(201, json={"html_url": f"https://github.com/{m[1]}/{m[2]}/pull/{len(self.pulls)}"})
+            return httpx.Response(201, json={"number": len(self.pulls), "html_url": f"https://github.com/{m[1]}/{m[2]}/pull/{len(self.pulls)}"})
+        m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/pulls/(\d+)", path)
+        if m and req.method == "GET":
+            t = self._bearer(req)
+            n = int(m[3])
+            if not t or m[2] not in t["repos"] or "pull_requests" not in t["perms"] or not 0 < n <= len(self.pulls):
+                return httpx.Response(404)
+            p = self.pulls[n - 1]
+            return httpx.Response(200, json={"number": n, "state": p.get("state", "open"), "title": p["title"],
+                                             "head": {"ref": p["head"], "repo": {"full_name": p["repo"]}}})
+        m = re.fullmatch(r"/repos/([^/]+/[^/]+)/(rulesets|contents/\.github/workflows(?:/[^/]+)?|branches)(?:/(\d+))?", path)
+        if m:
+            return self._repo_extras(req, m[1].lower(), m[2], m[3])
         m = re.fullmatch(r"/([^/]+)\.keys", path)
         if m:
             if m[1] not in self.ssh_keys:

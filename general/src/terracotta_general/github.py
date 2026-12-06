@@ -37,6 +37,7 @@ class Installation:
     id: int
     login: str
     suspended: bool = False
+    selection: str = ""  # "all" (every repo of the account, now and later) or "selected"
 
 
 _PEM = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY-----)(.*?)(-----END [A-Z ]*PRIVATE KEY-----)", re.DOTALL)
@@ -57,7 +58,7 @@ def check_key(pem: str) -> None:
     try:
         jwt.encode({}, pem, algorithm="RS256")
     except Exception:  # noqa: BLE001 - whatever the crypto library says may quote the key; say only this
-        raise ValueError("the reader App key is not a usable RSA private key (PEM line breaks lost?)") from None
+        raise ValueError("a GitHub App key is not a usable RSA private key (PEM line breaks lost?)") from None
 
 
 class App:
@@ -84,12 +85,20 @@ class App:
         payload = {"iat": now - 60, "exp": now + 300, "iss": self.client_id}
         return jwt.encode(payload, self._key, algorithm="RS256")
 
-    async def _call(self, method: str, path: str, bearer: str, **kw) -> httpx.Response:
+    async def _call(self, method: str, path: str, bearer: str, headers: dict[str, str] | None = None,
+                    **kw) -> httpx.Response:
         try:
             return await self._http.request(
-                method, self._base + path, headers={**HEADERS, "Authorization": f"Bearer {bearer}"}, **kw)
+                method, self._base + path,
+                headers={**HEADERS, **(headers or {}), "Authorization": f"Bearer {bearer}"}, **kw)
         except httpx.HTTPError:
             raise GitHubError("github-unreachable") from None
+
+    def requester(self, token: Token):
+        """A request function with `token` bound, for the ruleset module (no token ever leaves this class)."""
+        async def request(method: str, path: str, **kw) -> httpx.Response:
+            return await self._call(method, path, token.value, **kw)
+        return request
 
     async def installations(self) -> list[Installation]:
         out, page = [], 1
@@ -98,7 +107,8 @@ class App:
             if r.status_code != 200:
                 raise GitHubError("github-refused")
             items = r.json()
-            out += [Installation(i["id"], i["account"]["login"], bool(i.get("suspended_at"))) for i in items]
+            out += [Installation(i["id"], i["account"]["login"], bool(i.get("suspended_at")),
+                                  str(i.get("repository_selection", ""))) for i in items]
             if len(items) < 100:
                 return out
             page += 1
@@ -156,6 +166,21 @@ class App:
                 await self.revoke(token)
             raise GitHubError("github-token-too-broad")
         return token
+
+    async def default_branch_protected(self, repo: str) -> bool | None:
+        """Does protection or a ruleset apply to the repo's default branch? None: could not tell."""
+        try:
+            inst = await self.installation_for_repo(repo)
+            tok = await self.installation_token(inst, [repo.split("/", 1)[1]], {"contents": "read", "metadata": "read"})
+        except GitHubError:
+            return None
+        try:
+            return (await self.default_branch_protection(tok, repo))[1]
+        except GitHubError:
+            return None
+        finally:
+            with contextlib.suppress(GitHubError):
+                await self.revoke(tok)
 
     async def list_repos(self, token: Token) -> list[str]:
         names, page = [], 1
@@ -226,7 +251,7 @@ _VERIFY_URI = re.compile(r"https?://[A-Za-z0-9.:/_-]{1,100}")
 
 
 class Writer:
-    """The writer App: no private key, only a client id and secret.
+    """The Admin App (once the "writer"): no private key, only a client id and secret.
 
     Write access starts as a device-flow user token the operator approves on a phone. The secret
     narrows that token to one repo (`scoped`) and revokes tokens (`revoke_user`); it cannot create
@@ -298,6 +323,13 @@ class Writer:
                 raise GitHubError("github-bad-answer") from None
             raise GitHubError(_DEVICE_ERRORS.get(err, "github-refused"))
 
+    def requester(self, token: Token):
+        """A request function with `token` bound (a user token narrowed to one repo), for the ruleset module."""
+        async def request(method: str, path: str, **kw) -> httpx.Response:
+            return await self._send(method, self._base + path, headers={"Authorization": f"Bearer {token.value}",
+                                                                          **kw.pop("headers", {})}, **kw)
+        return request
+
     async def login(self, user_token: str) -> str:
         """The GitHub login the user token belongs to (who actually approved the device code)."""
         r = await self._send("GET", f"{self._base}/user", headers={"Authorization": f"Bearer {user_token}"})
@@ -349,6 +381,45 @@ class Writer:
             await self.revoke_user(token)  # it exists at GitHub whether or not we keep it
             raise GitHubError("github-token-too-broad")
         return token
+
+    async def installed_on(self, user_token: str, owner: str, repo: str) -> bool | None:
+        """Is this App installed on owner/repo, as the user's token sees it? None: GitHub did not say.
+
+        Only a definite "no" refuses a grant; the scoped exchange that follows is what GitHub enforces.
+        """
+        auth = {"Authorization": f"Bearer {user_token}"}
+        want = f"{owner}/{repo}".lower()
+        try:
+            page = 1
+            while True:
+                r = await self._send("GET", f"{self._base}/user/installations?per_page=100&page={page}", headers=auth)
+                if r.status_code != 200:
+                    return None
+                items = r.json()["installations"]
+                for inst in items:
+                    if str(inst["account"]["login"]).lower() != owner.lower():
+                        continue
+                    sel = inst.get("repository_selection")
+                    if sel == "all":
+                        return True
+                    n = 1
+                    while True:
+                        q = await self._send(
+                            "GET", f"{self._base}/user/installations/{inst['id']}/repositories?per_page=100&page={n}",
+                            headers=auth)
+                        if q.status_code != 200:
+                            return None
+                        repos = q.json()["repositories"]
+                        if any(str(x["full_name"]).lower() == want for x in repos):
+                            return True
+                        if len(repos) < 100:
+                            return False
+                        n += 1
+                if len(items) < 100:
+                    return False  # no installation of this App on that account
+                page += 1
+        except (KeyError, ValueError, TypeError, AttributeError, GitHubError):
+            return None
 
     async def revoke_user(self, token: Token | str) -> None:
         """Revoke a user token (immediate; a revoked or unknown token counts as revoked)."""
