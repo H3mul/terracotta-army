@@ -33,7 +33,7 @@ class Clock:
 
 
 class Rig:
-    def __init__(self, tmp_path, outcome="approved", approvers=("octo",), policy=POLICY, policy_repo=""):
+    def __init__(self, tmp_path, outcome="approved", approvers=("octo",), policy=POLICY, policy_repo="", auto_install=True):
         self.policy = policy
         self.clk, self.buf = Clock(), io.StringIO()
         self.fake = FakeGitHub(PUB, {1: ("octo", ["a", "b", "ta-policy"])}, clock=self.clk)
@@ -52,7 +52,7 @@ class Rig:
                                  paused=lambda: self.stopped, clock=self.clk)
         self.h = Hardens(self.writer, self.pushes, lambda: self.policy, self.audit, paused=lambda: self.stopped,
                          approvers=approvers, clock=self.clk, lookup=self._lookup,
-                         policy_repo=policy_repo, policy_file="deploy/broker.yaml")
+                         policy_repo=policy_repo, policy_file="deploy/broker.yaml", auto_install=auto_install)
 
     async def _lookup(self, repo):  # the Reader sees the repo (stands in for an App that already covers it)
         return self.fake.repo_id(repo)
@@ -161,7 +161,7 @@ async def test_installed_repos_lists_the_pusher_installation(tmp_path):
     assert await r.pushes.installed_repos() == ["octo/a", "octo/b", "octo/ta-policy"] and r.live() == []
 
 
-OFF = Policy.load("write: {push: {allow: ['octo/*'], auto_install: false}}")
+OFF = Policy.load("write: {push: {allow: ['octo/*']}}")
 
 
 @sync
@@ -186,7 +186,7 @@ async def test_installs_already_present_are_not_repeated(tmp_path):
 
 @sync
 async def test_gate_off_refuses_an_admin_that_is_not_installed(tmp_path):
-    r = Rig(tmp_path, policy=OFF)
+    r = Rig(tmp_path, policy=OFF, auto_install=False)
     r.fake.hidden["admin"].add("octo/a")
     st, _ = await r.apply()
     assert st["reason"] == "admin-not-installed" and r.fake.puts == [] and r.fake.rulesets.get("octo/a", []) == []
@@ -194,7 +194,7 @@ async def test_gate_off_refuses_an_admin_that_is_not_installed(tmp_path):
 
 @sync
 async def test_gate_off_reports_a_missing_pusher_with_the_manual_step(tmp_path):
-    r = Rig(tmp_path, policy=OFF)
+    r = Rig(tmp_path, policy=OFF, auto_install=False)
     r.fake.hidden["pusher"].add("octo/a")
     st, _ = await r.apply()
     assert st["state"] == "done" and "install the Pusher App on octo/a" in st["reason"] and r.fake.puts == []

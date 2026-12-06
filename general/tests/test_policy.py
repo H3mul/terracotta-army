@@ -152,6 +152,6 @@ def test_notify_routes_pick_a_channel_by_project():
             Policy.load(f"notify: {{routes: [{{repos: ['a/b'], channel: '{bad}'}}]}}")
 
 
-def test_auto_install_gate_defaults_on_and_can_be_turned_off():
-    assert Policy.load("write: {push: {allow: ['a/*']}}").write.push.auto_install is True
-    assert Policy.load("write: {push: {auto_install: false}}").write.push.auto_install is False
+def test_auto_install_is_no_longer_a_policy_key():
+    with pytest.raises(ValueError):
+        Policy.load("write: {push: {auto_install: false}}")

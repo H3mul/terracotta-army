@@ -22,7 +22,7 @@ A second App with **no private key**, used only through your own login on your p
 1. Same steps, but repository permissions **Administration: Read and write**, **Contents: Read and write** and **Pull requests: Read and write**, and tick **Enable Device Flow**.
 2. Leave **Expire user authorization tokens** enabled.
 3. Generate a **client secret**; do **not** generate a private key. The secret alone gives no access (it only narrows and revokes tokens a login already made).
-4. Install it on `ta-policy` and, if `auto_install` is off, on every repository you will onboard (with it on, `onboard` adds the repos itself). Its tokens are one repository at a time, phone-approved, and the broker narrows each to what the job needs (`contents` and `pull_requests` for a write, `administration` alone for the rulesets; `contents` and `pull_requests` on `ta-policy` for the policy PR).
+4. Install it on `ta-policy` and on every repository you will onboard (GitHub does not let `onboard` add repos to an installation for you; see "Installing the Apps"). The Admin App can be installed on *all repositories* (it has no key); keep the Pusher on selected repositories. Its tokens are one repository at a time, phone-approved, and the broker narrows each to what the job needs (`contents` and `pull_requests` for a write, `administration` alone for the rulesets; `contents` and `pull_requests` on `ta-policy` for the policy PR).
 5. Give the broker its Client ID and the client secret (`TG_GITHUB_APP_ADMIN_*`). Without both, `grant write` and `onboard` are off.
 
 ### The Pusher App (unattended pushes to `ta/**`)
@@ -96,7 +96,6 @@ write:
   push:
     allow: ["myname/*"]      # eligible repos; `critical` repos are never in it
     ci_read: false           # true: push tokens also read checks, Actions runs and statuses (log text can contain what CI printed)
-    auto_install: true       # onboard adds the Admin and Pusher Apps to a repo it onboards (false: you install them by hand)
     accept_ci: []            # repos whose workflows may run with secrets on ta/** (your decision, recorded here)
     per_repo_per_day: 24
     per_day: 100
@@ -124,7 +123,7 @@ repository admin role, which is you: you can still push to `main` and override. 
 the default branch nor merge a pull request. `onboard` cannot fix a workflow that would run with secrets on a `ta/**`
 **App setup feedback.** The broker compares the Reader's and the Pusher's real permissions (`GET /app`) and what each installation has accepted with what it will ask for, at start, hourly, and at once (once a minute at most) after a refused token mint. A mismatch shows as `APP SETUP:` lines in `status`, an `app-warning` audit record, and a chat notice, each saying what to change by hand and where: a missing permission (for example Checks, Actions or Commit statuses when `ci_read` is on), a permission the Pusher must never hold (Administration, Workflows, Secrets) or the Reader holding write, an installation owner who has not accepted new permissions, or a key GitHub rejects. The Admin App has no key to inspect, so a refused narrowing raises a warning listing what to check, cleared by the next success. The sandbox only ever sees the generic refusal.
 
-**Installing the Apps.** With `auto_install: true` (the default), `onboard apply` also adds the repo to the Admin installation (before narrowing) and, only after the rulesets re-read as confined, to the Pusher installation, using your phone login; installations on *all repositories* need nothing. A repo that no App can see yet (a private repo none of Reader, Pusher, Admin covers) has no discoverable id, so onboard says `admin-install-refused`: add it to one installation by hand once. If GitHub refuses the install, the result names the App still missing and the audit records `install-refused`. Set `auto_install: false` to keep installs manual. (Unverified against real GitHub: probe 1.8 in `ta-branch-confined-write`.)
+**Installing the Apps.** By hand, in GitHub (Settings > Applications > the App > Configure): the Admin App on all repositories once, the Pusher App on each repo you onboard (and on `ta-policy`). The broker tried to do this itself with your phone login, but GitHub answers 403 to that call for an App user token (probe 1.8, `ta-branch-confined-write` D19), so the code is switched off and `auto_install` is not a policy key any more. An install the broker cannot see is reported as `admin-install-refused (HTTP 403)` or `Pusher not installed`, with the settings link.
 
 push: add `branches-ignore: ['ta/**']` to it, or list the repo under `accept_ci`. `status` and `check` show push tokens and why a repo is
 refused; `stop` revokes them and suspends the Pusher installations too.

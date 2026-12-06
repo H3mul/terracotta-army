@@ -35,7 +35,11 @@ class Hardens:
                  paused: Callable[[], bool] = lambda: False, approvers: tuple[str, ...] = (),
                  clock: Callable[[], float] = time.time,
                  lookup: Callable[[str], Awaitable[int | None]] | None = None,
-                 policy_repo: str = "", policy_file: str = "deploy/broker.yaml"):
+                 policy_repo: str = "", policy_file: str = "deploy/broker.yaml",
+                 auto_install: bool = False):
+        # auto_install: adding repos to the Admin/Pusher installations with the user token. GitHub answers 403
+        # (probe 1.8), so it is off and not configurable; the code stays until a token type that works is found.
+        self._auto_install = auto_install
         self._w, self._pushes, self._policy, self._audit, self._paused = writer, pushes, policy, audit, paused
         self._approvers = frozenset(a.lower() for a in approvers)
         self._clock = clock
@@ -60,7 +64,7 @@ class Hardens:
         return {"repo": repo, "eligible": d.allowed, "why": d.reason, "confined": s["confined"], "ci": s["ci"],
                 "ci_accepted": pol.ci_accepted(repo), "have": s["rulesets"], "branches": s["branches"],
                 "will_write": [b["name"] for b in ruleset.build(pol.write.push.profile)],
-                "auto_install": pol.write.push.auto_install, "pusher_installed": await self._pushes.covers(repo)}
+                "auto_install": self._auto_install, "pusher_installed": await self._pushes.covers(repo)}
 
     async def _sandbox_gate(self, repos: list[str]) -> None:
         """Limits for a request that did not start at the operator's SSH session (D12b)."""
@@ -197,7 +201,7 @@ class Hardens:
         tok, notes = None, []
         try:
             profile = self._policy().write.push.profile
-            auto = self._policy().write.push.auto_install and not sandbox
+            auto = self._auto_install and not sandbox
             if sandbox and not self._policy().push_eligible(repo).allowed:  # the policy may have changed while waiting
                 raise GitHubError("policy-forbids")
             if await self._w.installed_on(user, owner, name) is False:
@@ -246,7 +250,7 @@ class Hardens:
         tok = None
         try:
             if await self._w.installed_on(user, owner, name) is False:
-                if not pol.write.push.auto_install:
+                if not self._auto_install:
                     return f"policy PR not opened: the Admin App is not installed on {self._policy_repo}"
                 await self._admin_install(rid, self._policy_repo, user)
             tok = await self._w.scoped(user, owner, name, {"contents": "write", "pull_requests": "write"})
@@ -311,7 +315,9 @@ class Hardens:
         inst = await self._pushes.installation(owner)
         rep = await self._w.repo_id(tok.value, repo)
         if inst is None or rep is None or (inst.selection != "all" and not await self._w.add_repo(user, inst.id, rep)):
-            self._audit.write("harden", request=rid, repo=repo, state="install-refused", reason="pusher")
+            why = ("Pusher not installed on the account" if inst is None else "repo id not found" if rep is None
+                   else getattr(self._w, "last_add", ""))
+            self._audit.write("harden", request=rid, repo=repo, state="install-refused", reason=f"pusher: {why}")
             return f"Pusher not installed: {hint}"
         self._audit.write("harden", request=rid, repo=repo, state="installed", reason="pusher")
         return "added to the Pusher App"
