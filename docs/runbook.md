@@ -15,15 +15,25 @@ On the GitHub account or organisation that owns the repositories:
 7. Install the App on the account and choose the repositories it may ever see (the policy narrows further, but the App's installation is the outer limit).
    "All repositories" also covers repositories and forks you create later (checked: narrowed tokens still come back as `selected`), but then a leaked key reads every private repository you own, and only the policy narrows it. "Only select repositories" keeps GitHub's own limit.
 
-### The writer App (needed for `grant write`)
+### The Admin App (needed for `grant write` and `harden`)
 
-A second App, so the key the broker holds stays read-only:
+A second App with **no private key**, used only through your own login on your phone:
 
-1. Same steps, but repository permissions **Contents: Read and write** and **Pull requests: Read and write**, and tick **Enable Device Flow**.
+1. Same steps, but repository permissions **Administration: Read and write**, **Contents: Read and write** and **Pull requests: Read and write**, and tick **Enable Device Flow**.
 2. Leave **Expire user authorization tokens** enabled.
-3. Generate a **client secret**. It is the only secret the broker holds for write. Do **not** generate a private key for this App.
-4. Install it on the repositories you will ever want to write to. Write grants are still one repository at a time and phone-approved.
-5. Give the broker its Client ID and the client secret (see step 3). Without both, the write tier is off and `grant write` says so.
+3. Generate a **client secret**; do **not** generate a private key. The secret alone gives no access (it only narrows and revokes tokens a login already made).
+4. Install it on the repositories you will ever want to write to or harden. Its tokens are one repository at a time, phone-approved, and the broker narrows each to what the job needs (`contents` and `pull_requests` for a write, `administration` alone for `harden`).
+5. Give the broker its Client ID and the client secret (`TG_GITHUB_APP_ADMIN_*`). Without both, `grant write` and `harden` are off.
+
+### The Pusher App (unattended pushes to `ta/**`)
+
+A third App, whose **private key the broker holds** and whose permissions stop short of administration:
+
+1. Repository permissions **Contents: Read and write** and **Pull requests: Read and write** only. Never Administration, Workflows or Secrets; without Workflows GitHub also refuses any push that touches `.github/workflows/**`. Device flow off.
+2. Generate a **private key** (PEM). It is a standing credential: the broker mints a 1-hour, one-repo token from it with no prompt, but only for a repo whose rulesets confine the bot to `ta/**` (see "Unattended pushes"). No client secret is needed.
+3. Install it only on the repositories the agent may push to unattended. Give the broker its Client ID and key path (`TG_GITHUB_APP_PUSHER_*`); without them the push tier is off.
+
+(An older single "writer" App is the Pusher or the Admin App now: keep its key and drop device flow to make it the Pusher, or create the Admin App new. `TG_GITHUB_APP_WRITER_*` is still read as the Admin settings for one release.)
 
 ## 2. Write the policy
 
@@ -61,7 +71,7 @@ write: {implied: true, allow: ["me/ta-policy", "me/terracotta-army"], deny: ["me
 
 - `read.implied`: every repo the **reader** App is installed on is standing-readable (minus `deny`). A repo you
   install it on shows up within about 2 minutes; remove it and the token is revoked at the next scan.
-- `write.implied`: a repo the reader App is installed on may ask for write approval; the **writer** App must also
+- `write.implied`: a repo the reader App is installed on may ask for write approval; the **Admin** App must also
   be installed on it, which the broker checks after your login (`writer-not-installed` otherwise, and GitHub's own
   token exchange enforces it too). The approval on your phone is still needed every time.
 - **Do first:** in GitHub, switch the reader App installation from "All repositories" to "Only select
@@ -73,6 +83,42 @@ write: {implied: true, allow: ["me/ta-policy", "me/terracotta-army"], deny: ["me
 Over a limit, grants are refused and audited; `check` shows usage. Counts reset on restart.
 `log --verify` also lists mints or revokes that were started but never finished (a crash mid-call).
 
+### Unattended pushes (the push tier)
+
+For a repo you list under `write.push.allow`, the agent gets a 1-hour write token **with no approval**, to push
+`ta/<topic>` branches and open pull requests. Your merge is the review. The broker hands the token out only while
+GitHub itself keeps the bot inside `ta/**`: it reads the repo's rulesets before every mint, at each renewal and
+every 15 minutes, and refuses (fails closed) if it cannot confirm. A repo it refuses falls back to the approved
+tier if `write.allow` admits it, and a chat notice names the fix.
+
+```yaml
+write:
+  push:
+    allow: ["myname/*"]      # eligible repos; `critical` repos are never in it
+    accept_ci: []            # repos whose workflows may run with secrets on ta/** (your decision, recorded here)
+    per_repo_per_day: 24
+    per_day: 100
+    max_concurrent: 4
+    profile: {namespace: "ta/**", bypass_admin: true, ci: require-inert}
+notify:
+  routes: [{repos: ["myname/web*"], channel: web-prs}]   # PR links go to this channel; no route: the controller's default
+```
+
+Set a repo up with `harden` over SSH (the Admin App and the Pusher App must both be installed on it):
+
+- `harden list`: every Pusher repo and whether it is confined, or why not.
+- `harden check OWNER/REPO`: a dry run (no login): the rulesets it would write, branches outside `ta/**` that become admin-only, and workflows that would run with secrets on `ta/**`.
+- `harden apply OWNER/REPO`: a login on your phone, then the rulesets `ta-confinement` (branches) and `ta-confinement-tags` are created or updated, the login's token is revoked at once, and the result is checked again.
+
+The rulesets lock every branch and tag outside `ta/**` (create, update, delete, force-push) for everyone except the
+repository admin role, which is you: you can still push to `main` and override. The bot is not an admin, so it can neither push
+the default branch nor merge a pull request. `harden` cannot fix a workflow that would run with secrets on a `ta/**`
+push: add `branches-ignore: ['ta/**']` to it, or list the repo under `accept_ci`. `status` and `check` show push tokens and why a repo is
+refused; `stop` revokes them and suspends the Pusher installations too.
+
+After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, branch under `ta/**`) and the
+controller posts its link to the project's channel, or the default one. Titles are posted as plain text only.
+
 ## 3. Run the broker
 
 One image, two containers in one pod (or two services in Compose): the daemon and the operator sshd.
@@ -82,7 +128,8 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 | `TG_POLICY_PATH` | path to the mounted policy file (`broker.yaml` from `ta-policy`); polled and applied on change |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
 | `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the App's Client ID, and the path to its PEM |
-| `TG_GITHUB_APP_WRITER_CLIENT_ID`, `TG_GITHUB_APP_WRITER_SECRET_PATH` | the writer App's Client ID, and the path to a file holding its client secret (both, or the write tier is off) |
+| `TG_GITHUB_APP_ADMIN_CLIENT_ID`, `TG_GITHUB_APP_ADMIN_SECRET_PATH` | the Admin App's Client ID, and the path to a file holding its client secret (both, or `grant write` and `harden` are off) |
+| `TG_GITHUB_APP_PUSHER_CLIENT_ID`, `TG_GITHUB_APP_PUSHER_KEY_PATH` | the Pusher App's Client ID and the path to its PEM (both, or the push tier is off). Its tokens are kept in `push-tokens.json` beside the state file (`TG_PUSH_TOKENS_PATH`) and revoked at start |
 | `TG_WRITE_TOKENS_PATH` | where live write tokens are kept until revoked (default `write-tokens.json` beside `TG_STATE_PATH`; 0600, broker volume only). Read and standing tokens are kept the same way in `read-tokens.json` beside it, and everything in it is revoked at start |
 | `TG_CONTROLLER_IDENTITY` | the one ServiceAccount (`system:serviceaccount:<ns>:<name>`) allowed to read `/c/v1/pending`; unset, that route refuses everyone |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`): the default owner of every critical repo, so those need no CODEOWNERS file |

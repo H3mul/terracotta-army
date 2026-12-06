@@ -5,6 +5,7 @@
   ws status                    list checkouts
   ws store clone OWNER/REPO    clone the central OpenSpec repo into /workspace/openspec
   ws store sync                register every store under /workspace/openspec with openspec
+  ws pr [--title T] [--body B] [--base BRANCH]   push this ta/* branch, open a pull request, announce it in chat
   ws egress request HOST --reason TEXT   ask for a blocked host: a PR on the egress policy repo
   ws keys refresh              fetch the SSH keys of WS_GITHUB_USERS from GitHub now (ws-supervisor does it every 6 hours)
 
@@ -30,7 +31,7 @@ ROOT = pathlib.Path(os.environ.get("WS_ROOT", "/workspace"))
 REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 USAGE = ("usage: ws clone OWNER/REPO [NAME] | ws status | ws store clone OWNER/REPO | ws store sync"
-         " | ws keys refresh | ws egress request HOST --reason TEXT")
+         " | ws keys refresh | ws pr [--title T] [--body B] [--base BRANCH] | ws egress request HOST --reason TEXT")
 REGISTRY = pathlib.Path(os.environ.get("OPENSPEC_REGISTRY", pathlib.Path.home() / ".local/share/openspec/stores/registry.yaml"))
 
 
@@ -132,6 +133,83 @@ def write_token(repo: str) -> str | None:
     return None
 
 
+def broker_post(path: str, body: dict) -> tuple[int, dict]:
+    """A call to the broker's sandbox API with the workspace's identity token (same files the git helper reads)."""
+    try:
+        bearer = pathlib.Path(os.environ.get("TG_TOKEN_FILE", "/var/run/secrets/terracotta/token")).read_text().strip()
+        contract = pathlib.Path(os.environ.get("TG_CONTRACT_FILE", "/usr/local/share/terracotta/CONTRACT_VERSION")).read_text().strip()
+    except OSError:
+        return 0, {}
+    req = urllib.request.Request(os.environ.get("TG_BROKER", "http://terracotta-general:8080") + path,
+                                 data=json.dumps(body).encode(), headers={
+                                     "Authorization": f"Bearer {bearer}", "X-Contract-Version": contract,
+                                     "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        try:
+            return e.code, json.load(e)
+        except ValueError:
+            return e.code, {}
+    except (urllib.error.URLError, OSError):
+        return 0, {}
+
+
+def pr_open(title: str | None, body: str | None, base: str | None) -> int:
+    """Push the current ta/* branch, open (or find) its pull request, and have the broker announce it in chat."""
+    cwd = os.getcwd()
+    url = git(cwd, "remote", "get-url", "origin", check=False).stdout.strip()
+    m = re.fullmatch(r"https://github\.com/([^/]+/[^/]+?)(?:\.git)?", url)
+    branch = git(cwd, "symbolic-ref", "--short", "HEAD", check=False).stdout.strip()
+    if not m or not REPO.fullmatch(m[1]):
+        print("ws: run this inside a checkout made with `ws clone`", file=sys.stderr)
+        return 2
+    repo = m[1]
+    if not branch.startswith("ta/"):
+        print(f"ws: the branch is {branch!r}; agents push only branches named ta/<topic> (git switch -c ta/<topic>) "
+              "and the default branch is never pushed", file=sys.stderr)
+        return 2
+    if subprocess.run(["git", "-C", cwd, "push", "-q", "origin", f"HEAD:refs/heads/{branch}"], check=False).returncode:
+        print(f"ws: could not push {branch}; the line above says why. Show it to the user and stop", file=sys.stderr)
+        return 1
+    base = base or git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", check=False).stdout.strip().removeprefix("origin/") or "main"
+    title = title or git(cwd, "log", "-1", "--format=%s").stdout.strip()
+    api, token = os.environ.get("WS_GITHUB_API", "https://api.github.com"), write_token(repo)
+    if not token:
+        print("ws: no push credential for this repo; the line above says why", file=sys.stderr)
+        return 1
+    hdr = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "Content-Type": "application/json"}
+    text = (body or "") + "\n\nOpened with `ws pr` by a workspace agent. Review before merging."
+    number = 0
+    try:
+        req = urllib.request.Request(f"{api}/repos/{repo}/pulls", method="POST", headers=hdr, data=json.dumps(
+            {"title": title[:200], "head": branch, "base": base, "body": text.strip()}).encode())
+        with urllib.request.urlopen(req, timeout=20) as r:
+            made = json.load(r)
+        number = int(made["number"])
+    except urllib.error.HTTPError as e:
+        if e.code != 422:  # 422: a PR for this branch already exists, which is fine: announce that one
+            print(f"ws: GitHub refused the pull request ({e.code})", file=sys.stderr)
+            return 1
+        try:
+            q = urllib.request.Request(f"{api}/repos/{repo}/pulls?state=open&head={repo.split('/')[0]}:{branch}", headers=hdr)
+            with urllib.request.urlopen(q, timeout=20) as r:
+                number = int(json.load(r)[0]["number"])
+        except (urllib.error.URLError, ValueError, OSError, IndexError, KeyError):
+            print("ws: GitHub refused the pull request", file=sys.stderr)
+            return 1
+    except (urllib.error.URLError, ValueError, OSError, KeyError):
+        print(f"ws: pushed {branch} but could not open the pull request; try `ws pr` again", file=sys.stderr)
+        return 1
+    print(f"https://github.com/{repo}/pull/{number}")
+    code, out = broker_post("/v1/notify", {"kind": "pr", "repo": repo, "number": number})
+    print("announced in chat for review" if code == 200 else
+          f"not announced in chat ({out.get('hint', 'broker unreachable')}); give the user the link above")
+    print("The operator reviews and merges it. Do not merge it yourself.")
+    return 0
+
+
 def egress_request(host: str, reason: str) -> int:
     """Ask for a blocked host to be allowed: a branch and a PR on the policy repo, for the operator to approve."""
     repo = os.environ.get("WS_POLICY_REPO", "")
@@ -207,6 +285,13 @@ def main(argv: list[str]) -> int:
         return store_clone(argv[3])
     if argv[1:] == ["store", "sync"]:
         return sync_stores()
+    if argv[1:2] == ["pr"]:
+        opts = {"--title": None, "--body": None, "--base": None}
+        rest = argv[2:]
+        while rest and rest[0] in opts and len(rest) >= 2:
+            opts[rest[0]], rest = rest[1], rest[2:]
+        if not rest:
+            return pr_open(opts["--title"], opts["--body"], opts["--base"])
     if len(argv) >= 6 and argv[1:3] == ["egress", "request"] and argv[4] == "--reason":
         return egress_request(argv[3], " ".join(argv[5:]))
     if argv[1:] == ["keys", "refresh"]:  # the SSH keys fetched from the owner's GitHub account

@@ -21,9 +21,10 @@ pytestmark = pytest.mark.skipif(not shutil.which("docker"), reason="docker not a
 
 POLICY = """
 read:
-  standing: {allow: ["octo/mine", "octo/specs"], deny: ["octo/secret"]}
+  standing: {allow: ["octo/mine", "octo/specs", "octo/work"], deny: ["octo/secret"]}
   adhoc: {allow: ["octo/*"], max_ttl: 1h}
-write: {allow: ["octo/other", "octo/ta-policy"], max_ttl: 1h, default_ttl: 20m}
+write: {allow: ["octo/other", "octo/ta-policy"], max_ttl: 1h, default_ttl: 20m, push: {allow: ["octo/work"]}}
+notify: {routes: [{repos: ["octo/work"], channel: work}]}
 """
 
 
@@ -585,3 +586,63 @@ def test_28_a_push_posts_one_card_to_mattermost_and_the_login_edits_it(h):
     assert "Approved" in list(mattermost(h).values())[before]["message"] and len(mattermost(h)) == before + 2
     assert h.cred("octo/other", username="writer", token="intruder-token")[0] == 403  # not the sandbox identity
     h.op("revoke", "octo/other", "write")
+
+
+def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
+    before = len(mattermost(h))
+    seen = h.state()["devices"]
+    # an unhardened repo gets no write token and no approval; the controller says how to fix it
+    code, body = h.cred("octo/work", username="writer")
+    assert code == 403 and "write refused" in body["hint"] and h.state()["devices"] == seen
+    wait_for(lambda: any("harden apply octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
+    assert write_tokens(h) == []  # a read-only look, never a write token
+
+    rc, out = h.op("harden", "check", "octo/work")
+    assert rc == 0 and "confined: no" in out, out
+
+    # harden: a device-flow login, one administration token for the one repo, revoked at once
+    p = start_op(h, "harden", "apply", "octo/work")
+    wait_for(lambda: h.state()["devices"] > seen, "the harden device code")
+    phone(h)
+    out, _ = p.communicate(timeout=60)
+    assert p.returncode == 0 and "ABCD-1234" in out and "hardened" in out, out
+    st = h.state()
+    assert st["rulesets"]["octo/work"] == ["ta-confinement", "ta-confinement-tags"] and st["users_live"] == 0
+    admin = [t for t in st["tokens"] if t["perms"] == {"administration": "write"}]
+    assert len(admin) == 1 and admin[0]["repos"] == ["work"] and admin[0]["revoked"]
+    assert "octo/work" in h.op("harden", "list")[1] and "confined" in h.op("check", "octo/work")[1]
+
+    # now the agent gets a token with no card, pushes to ta/**, and the repo refuses anything else
+    seen = h.state()["devices"]
+    code, body = h.cred("octo/work", username="writer")
+    assert code == 200 and body["password"].startswith("ghs_") and h.state()["devices"] == seen
+    live = write_tokens(h)
+    assert len(live) == 1 and live[0]["repos"] == ["work"]
+    assert live[0]["perms"] == {"contents": "write", "pull_requests": "write", "metadata": "read"}
+    r = h.sh("ws clone octo/work wk && cd /workspace/dev/wk && " + COMMIT.format(b="ta/feat") + "git push origin ta/feat")
+    assert r.returncode == 0, r.stderr
+    # the agent finishes with a pull request: opened, and its link announced in the project's channel
+    r = h.sh("cd /workspace/dev/wk && ws pr --title 'Add feat' --body 'because'")
+    import re
+    m = re.search(r"/octo/work/pull/(\d+)", r.stdout)
+    assert r.returncode == 0 and m and "announced in chat" in r.stdout, r.stdout + r.stderr
+    link = f"octo/work/pull/{m[1]}"  # earlier scenarios opened PRs too, so the number is not 1
+    wait_for(lambda: any(link in p["message"] and p["channel"] == "chan2" for p in mattermost(h).values()),
+             "the PR link in the project channel")
+    assert h.state()["pulls"][-1]["head"] == "ta/feat"
+    r = h.sh("cd /workspace/dev/wk && git switch -q main && ws pr")  # never from the default branch
+    assert r.returncode == 2 and "ta/<topic>" in r.stderr, r.stderr
+    h.sh("cd /workspace/dev/wk && git switch -q ta/feat")
+    r = h.sh("cd /workspace/dev/wk && git push origin HEAD:main")
+    assert r.returncode != 0, r.stdout + r.stderr
+    assert h.state()["devices"] == seen  # none of it asked a human
+    assert h.sh("grep -rIl -e ghs_ -e ghu_ /workspace /home/agent /tmp 2>/dev/null; true").stdout.strip() == ""
+    wait_for(lambda: any("Push access to octo/work" in p["message"] for p in mattermost(h).values()), "the mint notice")
+    assert len(mattermost(h)) >= before + 2
+
+    # the emergency stop ends it at GitHub; resume serves again (and checks the repo again)
+    assert h.op("stop")[0] == 0 and write_tokens(h) == []
+    assert h.cred("octo/work", username="writer")[0] == 503
+    assert h.op("resume")[0] == 0
+    wait_for(lambda: h.cred("octo/work", username="writer")[0] == 200, "push after resume")
+    assert "revoked 1" in h.op("revoke", "octo/work", "write")[1] and write_tokens(h) == []

@@ -20,6 +20,14 @@ write:
   allow: ["${TA_ADMIN,,}/terracotta-army", "${TA_ADMIN,,}/ta-policy"]
   max_ttl: 2h
   default_ttl: 30m
+  # Unattended pushes to ta/** (ta-branch-confined-write): off until a repo is listed AND hardened
+  # (`harden apply OWNER/REPO` over SSH). The bot may only write ta/** there; your merge is the review.
+  push:
+    allow: []
+    accept_ci: []
+# PR links are posted here by project: routes: [{repos: ["${TA_ADMIN,,}/web*"], channel: web-prs}]
+notify:
+  routes: []
 limits:
   grants_per_day: 20
   mints_per_day: 60

@@ -20,10 +20,12 @@ from terracotta_general.broker import Broker
 from terracotta_general.config import Settings
 from terracotta_general.github import App, Writer, check_key, normalize_pem
 from terracotta_general.grants import Grants
+from terracotta_general.harden import Hardens
 from terracotta_general.keys import KeyRefresher
 from terracotta_general.ledger import Ledger
 from terracotta_general.lifecycle import Lifecycle
 from terracotta_general.policy import Installed, Policy
+from terracotta_general.pushes import PushGrants
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import StandingRead
 from terracotta_general.writes import WriteGrants
@@ -79,6 +81,20 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
 
         writes = WriteGrants(writer, store, active, audit, tokens, grants.spend, paused=lambda: life.stopped,
                             approvers=settings.operator_github_users, guard=guard)
+    pusher = pushes = hardens = None
+    if settings.pusher_client_id and settings.pusher_key_path:
+        pkey = normalize_pem(pathlib.Path(settings.pusher_key_path).read_text())
+        try:
+            check_key(pkey)
+        except ValueError as e:
+            raise SystemExit(str(e)) from None
+        pusher = App(settings.pusher_client_id, pkey, http or httpx.AsyncClient(timeout=10.0),
+                     base=settings.github_api, audit=audit)
+        push_path = settings.push_tokens_path or str(pathlib.Path(settings.state_path).with_name("push-tokens.json"))
+        pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped)
+        if writes:
+            hardens = Hardens(writer, pushes, active, audit, paused=lambda: life.stopped,
+                              approvers=settings.operator_github_users)
     keys = None
     if settings.operator_github_users:
         keys = KeyRefresher(http or httpx.AsyncClient(timeout=10.0), list(settings.operator_github_users),
@@ -97,6 +113,9 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         life=life,
         app=app,
         writes=writes,
+        pusher=pusher,
+        pushes=pushes,
+        hardens=hardens,
         keys=keys,
     )
 
@@ -126,6 +145,8 @@ async def run(settings: Settings) -> None:
     b.audit.write("start", contract=1)
     assert b.grants
     await b.grants.sweep()  # read tokens a previous run left at GitHub die before anything is served
+    if b.pushes:
+        await b.pushes.sweep()  # and so do push tokens
     sock = pathlib.Path(settings.admin_socket)
     sock.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(FileNotFoundError):
@@ -139,6 +160,8 @@ async def run(settings: Settings) -> None:
              asyncio.create_task(watch_policy(b))]
     if b.writes:
         tasks.append(asyncio.create_task(b.writes.run()))
+    if b.pushes:
+        tasks.append(asyncio.create_task(b.pushes.run()))
     if b.keys:
         tasks.append(asyncio.create_task(b.keys.run()))
     try:

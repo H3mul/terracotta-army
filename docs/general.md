@@ -178,7 +178,7 @@ before expiry and revokes the old one.
 2. The operator opens the URL on their phone, signs in (2FA or passkey) and enters the code. Window: 5 minutes.
    The broker then asks GitHub which login approved and refuses (`approver-not-operator`) unless it is one of
    `TG_OPERATOR_GITHUB_USERS`, so a card leaked into a chat cannot be finished by anyone else.
-3. The broker gets a parent user token, checks with it that the writer App is installed on the repo
+3. The broker gets a parent user token, checks with it that the Admin App is installed on the repo
    (`writer-not-installed` otherwise), uses it once to mint a **scoped** token (one repo, minimal permissions),
    verifies the response, then revokes the parent. The refresh token is never stored or logged.
 4. The sandbox's `git push` is rewritten to the `writer` identity; the helper serves the scoped token only to
@@ -187,6 +187,24 @@ before expiry and revokes the old one.
    audited). A scoped token cannot be shortened below its 8 h, so revoke is the only way it ends early.
 
 CLI exit codes: approved 0, denied 3, expired 4.
+
+#### 6.4a The push tier (unattended, `ta-branch-confined-write`)
+
+A third App, the Pusher, holds a private key (the Admin App above has none). For a repo under `write.push.allow`
+(never critical) the broker answers the `writer` credential request with a 1-hour, one-repo installation token
+(`contents` and `pull_requests` write, never `workflows` or `administration`) and **no approval**. GitHub cannot
+limit a token to a branch, so the repo must do it: before every mint, at every renewal and every 15 minutes, the
+broker reads the repo's rulesets (`ruleset.confined`) and refuses unless every branch and tag outside `ta/**` is
+locked, enforcement is active, and nothing but the repository admin role can bypass (the bot cannot). It also
+refuses a repo with a workflow that would run with secrets on a `ta/**` push, unless policy accepts it
+(`accept_ci`). Unverifiable means refused; a failed re-check revokes the token (`ruleset-drift`). A refused,
+policy-eligible repo falls back to the approved tier if `write.allow` admits it, and the controller posts the fix.
+`harden check|apply` (operator only) writes the rulesets through the Admin App and a fresh login whose token is
+narrowed to administration on that repo and revoked at once. Tokens sit in `push-tokens.json` (0600) until revoked.
+The admin can still push `main`; the bot cannot push it or merge a pull request, so the PR merge is the boundary.
+
+`ws pr` pushes a `ta/*` branch, opens the PR and calls `POST /v1/notify {kind, repo, number}`; the broker reads the PR from
+GitHub and the controller posts its link to the channel `notify.routes` selects for the repo.
 
 ### 6.5 Policy
 

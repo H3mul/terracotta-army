@@ -22,7 +22,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 fake = FakeGitHub(pathlib.Path(os.environ["PUBKEY"]).read_text(),
-                  {1: ("octo", ["mine", "other", "secret", "specs", "ta-policy"])})
+                  {1: ("octo", ["mine", "other", "secret", "specs", "ta-policy", "work"])})
 fake.client_id = os.environ["CLIENT_ID"]
 fake.writer_secret = os.environ["WRITER_SECRET"]
 fake.device_interval = 1  # real GitHub says 5; the harness has no reason to wait that long
@@ -54,6 +54,7 @@ async def state(_: Request) -> Response:
         "devices": len(fake.devices),
         "pulls": fake.pulls,
         "users_live": sum(1 for t in fake.users.values() if not t["revoked"]),
+        "rulesets": {r: [x["name"] for x in v] for r, v in fake.rulesets.items() if v},
     })
 
 
@@ -90,9 +91,10 @@ async def mm_teams(request: Request) -> Response:
 async def mm_channel(request: Request) -> Response:
     if request.headers.get("authorization") != f"Bearer {MM_TOKEN}":
         return Response(status_code=401)
-    if request.path_params["name"] != "approvals":
+    ids = {"approvals": "chan1", "work": "chan2"}  # `work` is a project channel the broker's policy routes PR links to
+    if request.path_params["name"] not in ids:
         return Response(status_code=404)
-    return JSONResponse({"id": "chan1"})
+    return JSONResponse({"id": ids[request.path_params["name"]]})
 
 
 async def mm_state(_: Request) -> Response:
@@ -137,7 +139,7 @@ def seed_tree(name: str) -> dict[str, str]:
 
 
 def seed_repos() -> None:
-    for name in ("mine", "other", "secret", "specs", "ta-policy"):
+    for name in ("mine", "other", "secret", "specs", "ta-policy", "work"):
         bare = GIT_ROOT / "octo" / f"{name}.git"
         subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(bare)], check=True)
         with tempfile.TemporaryDirectory() as w:
@@ -170,12 +172,26 @@ def git_allowed(request: Request, owner: str, repo: str, write: bool) -> int:
     return 200 if have == "write" or (have == "read" and not write) else 403
 
 
+def pushed_refs(body: bytes) -> list[str]:
+    """The ref names a receive-pack request updates (its leading pkt-lines)."""
+    refs, i = [], 0
+    while i + 4 <= len(body) and (n := int(body[i:i + 4], 16)):
+        parts = body[i + 4:i + n].split(b"\0")[0].split(b" ", 2)
+        refs += [parts[2].decode().strip()] if len(parts) == 3 else []
+        i += n
+    return refs
+
+
 async def git_http(request: Request) -> Response:
     owner, repo = GIT_URL.match(request.url.path).groups()[:2]
     write = "git-receive-pack" in request.url.path or "git-receive-pack" in request.url.query
     code = git_allowed(request, owner, repo, write)
     if code != 200:
         return Response(status_code=code, headers={"WWW-Authenticate": 'Basic realm="github"'} if code == 401 else {})
+    pw = base64.b64decode(request.headers["authorization"][6:]).decode().partition(":")[2]
+    if (write and request.method == "POST" and pw.startswith("ghs_") and fake.rulesets.get(f"{owner}/{repo}")
+            and any(not r.startswith("refs/heads/ta/") for r in pushed_refs(await request.body()))):
+        return Response(status_code=403)  # the ruleset: an installation token (the bot) is not on its bypass list
     env = {"GIT_PROJECT_ROOT": str(GIT_ROOT), "GIT_HTTP_EXPORT_ALL": "1", "REMOTE_USER": "x",
            "REQUEST_METHOD": request.method, "PATH_INFO": request.url.path,
            "QUERY_STRING": request.url.query, "CONTENT_TYPE": request.headers.get("content-type", ""),

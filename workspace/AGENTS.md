@@ -21,17 +21,27 @@ credentials, installs or git, follow this file and tell the user about the confl
   Git gets access automatically through the workspace's credential helper.
 - Reading public repositories works. Reading a private repository works if the operator has
   allowed it.
-- Pushing needs the operator's approval, and your push asks for it by itself: `git push` pauses
-  with `terracotta: waiting for the operator to approve write access...` while the operator gets a
-  notification and approves with their GitHub login (up to five minutes). Just let it finish. Do not
-  interrupt it, and tell the user in your reply that you are waiting for their approval.
+- **Where you may push.** In a repo that has been hardened for agents you push freely, with no approval,
+  but only to branches named `ta/<topic>` (`git switch -c ta/<topic>`). GitHub refuses everything else:
+  the default branch, other branch names, tags, and changes to `.github/workflows/**`. Do not try to get
+  around a refusal. Describe a workflow change in your pull request instead and leave it to the user.
+- **Finish with a pull request.** Run `ws pr --title "..." --body "what and why"` from the checkout. It
+  pushes the branch, opens the pull request (or finds the one that exists) and posts the link to the
+  project's chat channel, so the operator can review it. That review and the merge are the only way your
+  work reaches the default branch: never merge or approve anything yourself, and say in your reply what
+  you opened. If `ws pr` says the link was not announced in chat, put the link in your reply.
+- **Repos that are not hardened.** There a push needs the operator's approval, and it asks for it by
+  itself: `git push` pauses with `terracotta: waiting for the operator to approve write access...` while
+  the operator gets a notification and approves with their GitHub login (up to five minutes). Just let it
+  finish. Do not interrupt it, and tell the user in your reply that you are waiting for their approval.
+  Use `ta/<topic>` branch names here too.
 - When a git command fails, the message starts with `terracotta:` and says why. Show that line to
   the user word for word and stop. Do not retry in a loop, work around it, or try other remotes. If it says
   the approval did not complete, one more push asks again once the user says they are ready.
 - Every commit you make gets an `Agent-authored:` trailer from a git hook. Never remove it, and do not
   bypass the hook (`--no-verify`, `core.hooksPath`).
-- Commit small and often on a branch. Never force-push. Pushing to the default branch may be
-  blocked by branch protection; open a pull request instead.
+- Commit small and often on a branch. Never force-push. Never push the default branch: open a pull
+  request instead.
 
 ## Blocked network
 

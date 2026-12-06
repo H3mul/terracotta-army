@@ -98,3 +98,34 @@ def test_same_name_in_two_teams_needs_the_team_setting(tmp_path):
         asyncio.run(ob.once())
     ob.cfg = Config(ob.cfg.broker, ob.cfg.token_path, ob.cfg.mm_url, ob.cfg.mm_token_path, "approvals", "other")
     asyncio.run(ob.once())
+
+
+def test_notices_are_posted_once_each(tmp_path):
+    feed = {"now": {"pending": [], "resolved": [], "notices": [{"id": "n1", "text": "Push to octo/a was refused"}]}}
+    ob, seen = rig(tmp_path, feed)
+
+    async def go():
+        await ob.once()
+        await ob.once()
+        posts = [s for s in seen if s[1] == "/api/v4/posts"]
+        assert len(posts) == 1 and b"Push to octo/a was refused" in posts[0][3]
+        feed["now"]["notices"].append({"id": "n2", "text": "second"})
+        await ob.once()
+        assert len([s for s in seen if s[1] == "/api/v4/posts"]) == 2
+
+    asyncio.run(go())
+
+
+def test_a_notice_goes_to_its_projects_channel_or_falls_back(tmp_path):
+    feed = {"now": {"pending": [], "resolved": [], "notices": [
+        {"id": "p1", "text": "PR one", "channel": "approvals"}, {"id": "p2", "text": "PR two", "channel": "nowhere"},
+        {"id": "p3", "text": "no route"}]}}
+    ob, seen = rig(tmp_path, feed)
+
+    async def go():
+        await ob.once()
+        posts = [json.loads(s[3]) for s in seen if s[1] == "/api/v4/posts"]
+        assert [p["message"].split(": ", 1)[1] for p in posts] == ["PR one", "PR two", "no route"]
+        assert all(p["channel_id"] == "chan-t1" for p in posts)  # the unknown channel fell back to the default
+
+    asyncio.run(go())

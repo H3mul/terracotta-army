@@ -58,7 +58,7 @@ def check_key(pem: str) -> None:
     try:
         jwt.encode({}, pem, algorithm="RS256")
     except Exception:  # noqa: BLE001 - whatever the crypto library says may quote the key; say only this
-        raise ValueError("the reader App key is not a usable RSA private key (PEM line breaks lost?)") from None
+        raise ValueError("a GitHub App key is not a usable RSA private key (PEM line breaks lost?)") from None
 
 
 class App:
@@ -85,12 +85,20 @@ class App:
         payload = {"iat": now - 60, "exp": now + 300, "iss": self.client_id}
         return jwt.encode(payload, self._key, algorithm="RS256")
 
-    async def _call(self, method: str, path: str, bearer: str, **kw) -> httpx.Response:
+    async def _call(self, method: str, path: str, bearer: str, headers: dict[str, str] | None = None,
+                    **kw) -> httpx.Response:
         try:
             return await self._http.request(
-                method, self._base + path, headers={**HEADERS, "Authorization": f"Bearer {bearer}"}, **kw)
+                method, self._base + path,
+                headers={**HEADERS, **(headers or {}), "Authorization": f"Bearer {bearer}"}, **kw)
         except httpx.HTTPError:
             raise GitHubError("github-unreachable") from None
+
+    def requester(self, token: Token):
+        """A request function with `token` bound, for the ruleset module (no token ever leaves this class)."""
+        async def request(method: str, path: str, **kw) -> httpx.Response:
+            return await self._call(method, path, token.value, **kw)
+        return request
 
     async def installations(self) -> list[Installation]:
         out, page = [], 1
@@ -243,7 +251,7 @@ _VERIFY_URI = re.compile(r"https?://[A-Za-z0-9.:/_-]{1,100}")
 
 
 class Writer:
-    """The writer App: no private key, only a client id and secret.
+    """The Admin App (once the "writer"): no private key, only a client id and secret.
 
     Write access starts as a device-flow user token the operator approves on a phone. The secret
     narrows that token to one repo (`scoped`) and revokes tokens (`revoke_user`); it cannot create
@@ -314,6 +322,13 @@ class Writer:
             except (ValueError, TypeError, AttributeError):
                 raise GitHubError("github-bad-answer") from None
             raise GitHubError(_DEVICE_ERRORS.get(err, "github-refused"))
+
+    def requester(self, token: Token):
+        """A request function with `token` bound (a user token narrowed to one repo), for the ruleset module."""
+        async def request(method: str, path: str, **kw) -> httpx.Response:
+            return await self._send(method, self._base + path, headers={"Authorization": f"Bearer {token.value}",
+                                                                          **kw.pop("headers", {})}, **kw)
+        return request
 
     async def login(self, user_token: str) -> str:
         """The GitHub login the user token belongs to (who actually approved the device code)."""

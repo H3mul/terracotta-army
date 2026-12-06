@@ -113,3 +113,40 @@ critical: ["octo/openspec"]
     assert not p.decide("octo/openspec", "standing").allowed
     assert not p.decide("octo/openspec", "write").allowed
     assert not p.decide("octo/openspec", "read").allowed and not p.adhoc_permitted("octo/openspec")
+
+
+def test_push_eligibility_order():
+    p = Policy.load("""
+critical: ["octo/crit"]
+read: {standing: {deny: ["octo/secret"]}}
+write: {deny: ["octo/nowrite"], push: {allow: ["octo/*"], deny: ["octo/nopush"]}}
+""")
+    assert p.push_eligible("octo/x").allowed
+    for repo, word in (("octo/nopush", "denied"), ("octo/nowrite", "denied"), ("octo/secret", "denied"),
+                       ("octo/crit", "critical"), ("other/x", "no write.push.allow")):
+        d = p.push_eligible(repo)
+        assert not d.allowed and word in d.reason
+    assert not Policy().push_eligible("octo/x").allowed  # off unless policy lists repos
+
+
+def test_push_floor_is_not_policy_relaxable():
+    for ns in ("**", "*", "ta", "ta/*", "/ta/**", "ta/**/x", ""):
+        with pytest.raises(ValueError, match="floor"):
+            Policy.load(f"write: {{push: {{profile: {{namespace: '{ns}'}}}}}}")
+    assert Policy.load("write: {push: {profile: {namespace: 'agent/**'}}}").write.push.profile.namespace == "agent/**"
+    with pytest.raises(ValueError):
+        Policy.load("write: {push: {profile: {bypass_apps: true}}}")  # unknown knobs are refused
+
+
+def test_ci_acceptance_is_per_repo_or_profile_wide():
+    p = Policy.load("write: {push: {accept_ci: ['octo/a*']}}")
+    assert p.ci_accepted("octo/ab") and not p.ci_accepted("octo/b")
+    assert Policy.load("write: {push: {profile: {ci: accepted}}}").ci_accepted("octo/b")
+
+
+def test_notify_routes_pick_a_channel_by_project():
+    p = Policy.load("notify: {routes: [{repos: ['octo/web*'], channel: web}, {repos: ['octo/*'], channel: other_team}]}")
+    assert (p.notify_channel("octo/website"), p.notify_channel("Octo/api"), p.notify_channel("x/y")) == ("web", "other_team", "")
+    for bad in ("Has Space", "#web", "", "a" * 70):
+        with pytest.raises(ValueError):
+            Policy.load(f"notify: {{routes: [{{repos: ['a/b'], channel: '{bad}'}}]}}")

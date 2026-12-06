@@ -59,6 +59,8 @@ class Outbox:
         # request id -> [card post id, card text, code post id]; "" once resolved / not yet posted
         self._posts: dict[str, list[str]] = {}
         self._channel_id = cfg.channel.removeprefix("id:") if cfg.channel.startswith("id:") else ""
+        self._named: dict[str, str] = {}  # per-project channel name -> id, looked up once
+        self._noticed: set[str] = set()  # one-line notices (push grants, repos refused) are posted once each
 
     def _read(self, path: str) -> str:
         return pathlib.Path(path).read_text().strip()
@@ -75,24 +77,36 @@ class Outbox:
         r.raise_for_status()
         return r.json()
 
-    async def _channel(self) -> str:
-        """The channel id for the configured name, looked up once through the bot's own teams."""
-        if self._channel_id:
-            return self._channel_id
+    async def _lookup(self, name: str) -> str:
         found = []
         for team in await self._mm("GET", "/users/me/teams"):
             if self.cfg.team and team["name"] != self.cfg.team:
                 continue
             r = await self._http.get(
-                f"{self.cfg.mm_url}/api/v4/teams/{team['id']}/channels/name/{self.cfg.channel}",
+                f"{self.cfg.mm_url}/api/v4/teams/{team['id']}/channels/name/{name}",
                 headers={"Authorization": f"Bearer {self._read(self.cfg.mm_token_path)}"})
             if r.status_code == 200:
                 found.append(r.json()["id"])
         if len(found) != 1:
-            raise ValueError(f"channel {self.cfg.channel!r}: {len(found)} matches in the bot's teams "
+            raise ValueError(f"channel {name!r}: {len(found)} matches in the bot's teams "
                              "(is the bot a member? set TC_MM_TEAM if several teams share the name)")
-        self._channel_id = found[0]
+        return found[0]
+
+    async def _channel(self) -> str:
+        """The channel id for the configured name, looked up once through the bot's own teams."""
+        if not self._channel_id:
+            self._channel_id = await self._lookup(self.cfg.channel)
         return self._channel_id
+
+    async def _project_channel(self, name: str) -> str:
+        """A project's own channel (named by the broker's policy); the default one if it cannot be found."""
+        if name not in self._named:
+            try:
+                self._named[name] = await self._lookup(name)
+            except ValueError as e:
+                print(f"controller: {e}", file=sys.stderr)
+                return await self._channel()  # not cached: a later membership fix takes effect
+        return self._named[name]
 
     async def once(self) -> None:
         feed = await self._pending()
@@ -106,6 +120,12 @@ class Outbox:
                 code = await self._mm("POST", "/posts",
                                       json={"channel_id": await self._channel(), "message": card["user_code"]})
                 self._posts[rid][2] = code["id"]
+        for note in feed.get("notices", []):
+            if note["id"] not in self._noticed:
+                channel = await self._project_channel(note["channel"]) if note.get("channel") else await self._channel()
+                await self._mm("POST", "/posts", json={"channel_id": channel,
+                                                       "message": f":information_source: {note['text']}"})
+                self._noticed.add(note["id"])  # after the post, so a failed one is retried
         for item in feed["resolved"]:
             rid = item["request"]
             if rid in self._posts and self._posts[rid][0]:

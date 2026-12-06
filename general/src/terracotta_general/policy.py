@@ -65,13 +65,52 @@ class Read(_Strict):
     implied: bool = False  # every repo the reader App is installed on is standing-readable (minus denies)
 
 
+NAMESPACE = re.compile(r"[a-z0-9][a-z0-9._-]*/\*\*")  # `ta/**`: a directory prefix, never a bare `**` or `*`
+
+
+class Profile(_Strict):
+    """What a repo must look like before the Pusher bot may be given a token (and what `harden` applies).
+
+    The floor is in code, not here: the bot may write only inside `namespace` (never the default branch,
+    tags or other refs) and no App, deploy key or bot may bypass the ruleset. The knobs below sit above it.
+    """
+
+    namespace: str = "ta/**"
+    bypass_admin: bool = True  # the repo admin role may bypass, so the operator keeps working in the repo
+    ci: Literal["require-inert", "accepted"] = "require-inert"  # accepted: workflows on the namespace may run with secrets
+
+
+class Push(_Strict):
+    """The unattended tier: the Pusher App mints a 1h repo-scoped token, only for a confined repo."""
+
+    allow: list[str] = Field(default_factory=list)
+    deny: list[str] = Field(default_factory=list)
+    accept_ci: list[str] = Field(default_factory=list)  # repos where CI exposure on the namespace is the operator's decision
+    per_repo_per_day: int = Field(default=24, ge=1)
+    per_day: int = Field(default=100, ge=1)
+    max_concurrent: int = Field(default=4, ge=1)
+    profile: Profile = Field(default_factory=Profile)
+
+
 class Write(_Strict):
     allow: list[str] = Field(default_factory=list)
     deny: list[str] = Field(default_factory=list)
     max_ttl: str = "2h"
     default_ttl: str = "30m"
     permissions: list[str] = Field(default_factory=lambda: ["contents", "pull_requests"])
-    implied: bool = False  # repos the reader App sees may ask for write approval (the writer App is checked at login)
+    implied: bool = False  # repos the reader App sees may ask for write approval (the Admin App is checked at login)
+    push: Push = Field(default_factory=Push)
+
+
+class NotifyRoute(_Strict):
+    repos: list[str]
+    channel: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")  # a Mattermost channel name the controller's bot is in
+
+
+class Notify(_Strict):
+    """Where the controller posts a project's pull-request links; no route means its default channel."""
+
+    routes: list[NotifyRoute] = Field(default_factory=list)
 
 
 class Limits(_Strict):
@@ -111,6 +150,7 @@ class Policy(_Strict):
     read: Read = Field(default_factory=Read)
     write: Write = Field(default_factory=Write)
     limits: Limits = Field(default_factory=Limits)
+    notify: Notify = Field(default_factory=Notify)
     critical: list[str] = Field(default_factory=list)  # never implied: only a glob-free allow entry reaches these
     _installed: Callable[[str], bool] | None = PrivateAttr(default=None)
 
@@ -138,6 +178,8 @@ class Policy(_Strict):
         pol = cls.model_validate(data)
         if not set(pol.write.permissions) <= WRITE_PERMISSIONS:
             raise ValueError(f"write.permissions may only be {sorted(WRITE_PERMISSIONS)}")
+        if not NAMESPACE.fullmatch(pol.write.push.profile.namespace):
+            raise ValueError("write.push.profile.namespace must be a directory prefix such as ta/** (below the floor)")
         parse_ttl(pol.read.adhoc.max_ttl)
         parse_ttl(pol.write.max_ttl)
         if parse_ttl(pol.write.default_ttl) > parse_ttl(pol.write.max_ttl):
@@ -177,6 +219,26 @@ class Policy(_Strict):
             cap = parse_ttl(self.read.adhoc.max_ttl)
             return Decision(True, why, cap, cap)
         return Decision(True, why)
+
+    def push_eligible(self, repo: str) -> Decision:
+        """May the unattended push tier serve `repo`? (Whether it is confined is checked at GitHub, per mint.)"""
+        repo = repo.lower()
+        p = self.write.push
+        if d := _hits(p.deny + self.write.deny + self.read.standing.deny, repo):
+            return Decision(False, f"denied by pattern {d[0]!r}")
+        if _hits(self.critical, repo):
+            return Decision(False, "critical repo: never in the push tier")
+        if not (a := _hits(p.allow, repo)):
+            return Decision(False, "no write.push.allow pattern matches")
+        return Decision(True, f"allowed by {a[0]!r}")
+
+    def notify_channel(self, repo: str) -> str:
+        """The chat channel for this repo's pull-request links, or "" for the controller's default."""
+        return next((r.channel for r in self.notify.routes if _hits(r.repos, repo.lower())), "")
+
+    def ci_accepted(self, repo: str) -> bool:
+        p = self.write.push
+        return p.profile.ci == "accepted" or bool(_hits(p.accept_ci, repo.lower()))
 
     def adhoc_permitted(self, repo: str) -> bool:
         """Is an existing ad hoc read grant still allowed? (`decide` refuses repos now on the standing list.)"""
