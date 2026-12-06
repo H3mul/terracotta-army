@@ -95,6 +95,7 @@ tier if `write.allow` admits it, and a chat notice names the fix.
 write:
   push:
     allow: ["myname/*"]      # eligible repos; `critical` repos are never in it
+    auto_install: true       # harden adds the Admin and Pusher Apps to a repo it hardens (false: you install them by hand)
     accept_ci: []            # repos whose workflows may run with secrets on ta/** (your decision, recorded here)
     per_repo_per_day: 24
     per_day: 100
@@ -113,6 +114,8 @@ Set a repo up with `harden` over SSH (the Admin App and the Pusher App must both
 The rulesets lock every branch and tag outside `ta/**` (create, update, delete, force-push) for everyone except the
 repository admin role, which is you: you can still push to `main` and override. The bot is not an admin, so it can neither push
 the default branch nor merge a pull request. `harden` cannot fix a workflow that would run with secrets on a `ta/**`
+**Installing the Apps.** With `auto_install: true` (the default), `harden apply` also adds the repo to the Admin installation (before narrowing) and, only after the rulesets re-read as confined, to the Pusher installation, using your phone login; installations on *all repositories* need nothing. A repo that no App can see yet (a private repo none of Reader, Pusher, Admin covers) has no discoverable id, so harden says `admin-install-refused`: add it to one installation by hand once. If GitHub refuses the install, the result names the App still missing and the audit records `install-refused`. Set `auto_install: false` to keep installs manual. (Unverified against real GitHub: probe 1.8 in `ta-branch-confined-write`.)
+
 push: add `branches-ignore: ['ta/**']` to it, or list the repo under `accept_ci`. `status` and `check` show push tokens and why a repo is
 refused; `stop` revokes them and suspends the Pusher installations too.
 

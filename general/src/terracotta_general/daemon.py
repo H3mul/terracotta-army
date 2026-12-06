@@ -93,8 +93,11 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         push_path = settings.push_tokens_path or str(pathlib.Path(settings.state_path).with_name("push-tokens.json"))
         pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped)
         if writes:
+            async def lookup(repo: str) -> int | None:
+                return await app.repo_id(repo) or await pusher.repo_id(repo)
+
             hardens = Hardens(writer, pushes, active, audit, paused=lambda: life.stopped,
-                              approvers=settings.operator_github_users)
+                              approvers=settings.operator_github_users, lookup=lookup)
     keys = None
     if settings.operator_github_users:
         keys = KeyRefresher(http or httpx.AsyncClient(timeout=10.0), list(settings.operator_github_users),

@@ -32,7 +32,8 @@ class Clock:
 
 
 class Rig:
-    def __init__(self, tmp_path, outcome="approved", approvers=("octo",)):
+    def __init__(self, tmp_path, outcome="approved", approvers=("octo",), policy=POLICY):
+        self.policy = policy
         self.clk, self.buf = Clock(), io.StringIO()
         self.fake = FakeGitHub(PUB, {1: ("octo", ["a", "b"])}, clock=self.clk)
         self.audit, self.stopped = AuditLog(self.buf), False
@@ -45,10 +46,13 @@ class Rig:
         self.writer = Writer(self.fake.client_id, self.fake.writer_secret, self.fake.client(), clock=self.clk,
                              audit=self.audit, sleep=sleep)
         app = App(self.fake.client_id, PRIV, self.fake.client())
-        self.pushes = PushGrants(app, lambda: POLICY, self.audit, Ledger(str(tmp_path / "p.json"), app, self.audit),
+        self.pushes = PushGrants(app, lambda: self.policy, self.audit, Ledger(str(tmp_path / "p.json"), app, self.audit),
                                  paused=lambda: self.stopped, clock=self.clk)
-        self.h = Hardens(self.writer, self.pushes, lambda: POLICY, self.audit, paused=lambda: self.stopped,
-                         approvers=approvers, clock=self.clk)
+        self.h = Hardens(self.writer, self.pushes, lambda: self.policy, self.audit, paused=lambda: self.stopped,
+                         approvers=approvers, clock=self.clk, lookup=self._lookup)
+
+    async def _lookup(self, repo):  # the Reader sees the repo (stands in for an App that already covers it)
+        return self.fake.repo_id(repo)
 
     async def apply(self, repo="octo/a"):
         rid, dc = await self.h.begin(repo, "operator")
@@ -152,3 +156,90 @@ async def test_stop_and_duplicates(tmp_path):
 async def test_installed_repos_lists_the_pusher_installation(tmp_path):
     r = Rig(tmp_path)
     assert await r.pushes.installed_repos() == ["octo/a", "octo/b"] and r.live() == []
+
+
+OFF = Policy.load("write: {push: {allow: ['octo/*'], auto_install: false}}")
+
+
+@sync
+async def test_harden_installs_admin_first_and_pusher_last(tmp_path):
+    r = Rig(tmp_path)
+    r.fake.hidden["admin"].add("octo/a")
+    r.fake.hidden["pusher"].add("octo/a")
+    assert await r.pushes.covers("octo/a") is False
+    st, _ = await r.apply()
+    assert st["state"] == "done" and st["reason"] == "hardened; added to the Admin App; added to the Pusher App"
+    assert r.fake.puts == [("admin", "octo/a"), ("pusher", "octo/a")]
+    assert (await r.pushes.token_for("octo/a", "s"))[0]
+    assert "ghu_" not in r.buf.getvalue()
+
+
+@sync
+async def test_installs_already_present_are_not_repeated(tmp_path):
+    r = Rig(tmp_path)
+    st, _ = await r.apply()
+    assert st["reason"] == "hardened" and r.fake.puts == []
+
+
+@sync
+async def test_gate_off_refuses_an_admin_that_is_not_installed(tmp_path):
+    r = Rig(tmp_path, policy=OFF)
+    r.fake.hidden["admin"].add("octo/a")
+    st, _ = await r.apply()
+    assert st["reason"] == "admin-not-installed" and r.fake.puts == [] and r.fake.rulesets.get("octo/a", []) == []
+
+
+@sync
+async def test_gate_off_reports_a_missing_pusher_with_the_manual_step(tmp_path):
+    r = Rig(tmp_path, policy=OFF)
+    r.fake.hidden["pusher"].add("octo/a")
+    st, _ = await r.apply()
+    assert st["state"] == "done" and "install the Pusher App on octo/a" in st["reason"] and r.fake.puts == []
+    assert (await r.h.dry_run("octo/a"))["auto_install"] is False
+
+
+@sync
+async def test_refused_install_fails_before_any_ruleset_write(tmp_path):
+    r = Rig(tmp_path)
+    r.fake.hidden["admin"].add("octo/a")
+    r.fake.put_status = 403
+    st, _ = await r.apply()
+    assert st["reason"] == "admin-install-refused" and r.fake.rulesets.get("octo/a", []) == [] and r.live() == []
+    assert '"install-refused"' in r.buf.getvalue()
+
+
+@sync
+async def test_refused_pusher_install_still_hardens_and_says_what_is_left(tmp_path):
+    r = Rig(tmp_path)
+    r.fake.hidden["pusher"].add("octo/a")
+    r.fake.put_status = 422
+    st, _ = await r.apply()
+    assert st["state"] == "done" and "Pusher not installed" in st["reason"] and r.live() == []
+    assert len(r.fake.rulesets["octo/a"]) == 2
+
+
+@sync
+async def test_installation_on_all_repos_needs_no_put(tmp_path):
+    r = Rig(tmp_path)
+    r.fake.selection[1] = "all"
+    r.fake.users["ghu_x"] = {"revoked": False, "login": "octo"}
+    await r.h._admin_install("r1", "octo/a", "ghu_x")
+    assert r.fake.puts == []
+
+
+@sync
+async def test_a_repo_no_app_can_see_cannot_be_installed(tmp_path):
+    r = Rig(tmp_path)
+    r.fake.hidden["admin"].add("octo/a")
+    r.h._lookup = None  # not even the Reader or Pusher covers it: GitHub offers no way to learn its id
+    st, _ = await r.apply()
+    assert st["reason"] == "admin-install-refused" and r.fake.puts == []
+
+
+@sync
+async def test_pusher_is_not_installed_when_the_rulesets_do_not_confine(tmp_path, monkeypatch):
+    r = Rig(tmp_path)
+    r.fake.hidden["pusher"].add("octo/a")
+    monkeypatch.setattr("terracotta_general.harden.ruleset.confined", lambda *_: "no active ruleset")
+    st, _ = await r.apply()
+    assert "rulesets are not confined" in st["reason"] and ("pusher", "octo/a") not in r.fake.puts

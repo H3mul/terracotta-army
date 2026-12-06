@@ -113,6 +113,22 @@ class App:
                 return out
             page += 1
 
+    async def repo_id(self, repo: str) -> int | None:
+        """A repo's numeric id, when this App is installed on it (else None)."""
+        try:
+            tok = await self.installation_token(await self.installation_for_repo(repo), [repo.split("/", 1)[1]],
+                                                {"metadata": "read"})
+        except GitHubError:
+            return None
+        try:
+            r = await self.requester(tok)("GET", f"/repos/{repo}")
+            return int(r.json()["id"]) if r.status_code == 200 else None
+        except (KeyError, ValueError, TypeError):
+            return None
+        finally:
+            with contextlib.suppress(GitHubError):
+                await self.revoke(tok)
+
     async def installation_for_repo(self, repo: str) -> int:
         r = await self._call("GET", f"/repos/{repo}/installation", self._app_jwt())
         if r.status_code == 404:
@@ -420,6 +436,42 @@ class Writer:
                 page += 1
         except (KeyError, ValueError, TypeError, AttributeError, GitHubError):
             return None
+
+    async def installation_of(self, user_token: str, owner: str) -> tuple[int, str] | None:
+        """(id, repository_selection) of this App's installation on `owner`, as the user token sees it."""
+        auth = {"Authorization": f"Bearer {user_token}"}
+        try:
+            page = 1
+            while True:
+                r = await self._send("GET", f"{self._base}/user/installations?per_page=100&page={page}", headers=auth)
+                if r.status_code != 200:
+                    return None
+                items = r.json()["installations"]
+                for inst in items:
+                    if str(inst["account"]["login"]).lower() == owner.lower():
+                        return int(inst["id"]), str(inst.get("repository_selection", "selected"))
+                if len(items) < 100:
+                    return None
+                page += 1
+        except (KeyError, ValueError, TypeError, AttributeError, GitHubError):
+            return None
+
+    async def repo_id(self, bearer: str, repo: str) -> int | None:
+        """The numeric id of owner/name as `bearer` sees it (a private repo no App covers yet is invisible: None)."""
+        try:
+            r = await self._send("GET", f"{self._base}/repos/{repo}", headers={"Authorization": f"Bearer {bearer}"})
+            return int(r.json()["id"]) if r.status_code == 200 else None
+        except (KeyError, ValueError, TypeError, AttributeError, GitHubError):
+            return None
+
+    async def add_repo(self, user_token: str, installation_id: int, repo_id: int) -> bool:
+        """Add a repo to an App installation with the operator's own authority (they need admin on the repo)."""
+        try:
+            r = await self._send("PUT", f"{self._base}/user/installations/{installation_id}/repositories/{repo_id}",
+                                 headers={"Authorization": f"Bearer {user_token}"})
+        except GitHubError:
+            return False
+        return r.status_code in (204, 304)
 
     async def revoke_user(self, token: Token | str) -> None:
         """Revoke a user token (immediate; a revoked or unknown token counts as revoked)."""

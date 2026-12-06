@@ -162,6 +162,9 @@ def harden_check(repo: Repo) -> None:
     typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT push-eligible: ' + out['why']}")
     typer.echo(f"rulesets now: {', '.join(out['have']) or 'none'}; apply writes: {', '.join(out['will_write'])}")
     typer.echo("confined: " + ("yes" if out["confined"] is None else f"no, {out['confined']}"))
+    typer.echo("installs: " + (f"apply also adds {repo} to the Admin App (if missing) and, once the rulesets are confined, "
+                               f"to the Pusher App ({'already there' if out['pusher_installed'] else 'not there yet'})"
+                               if out["auto_install"] else "off (write.push.auto_install: false); install both Apps on the repo yourself"))
     if out["branches"]:
         typer.echo(f"branches that become admin-only: {', '.join(out['branches'][:20])}")
     for f in out["ci"]:
@@ -175,7 +178,7 @@ def harden_apply(repo: Repo) -> None:
     """Apply the confinement rulesets through the Admin App (a device-flow login on your phone)."""
     out = call("POST", "/admin/harden", json={"repo": repo, "apply": True})
     typer.echo(f"On your phone open {out['verification_uri']} and enter {out['user_code']}")
-    typer.echo(f"(check that GitHub names the Admin App; waiting up to {out['expires_in'] // 60} min)")
+    typer.echo(f"(check that GitHub names the Admin App; it may also add {repo} to the Admin and Pusher Apps; waiting up to {out['expires_in'] // 60} min)")
     end = time.time() + out["expires_in"] + 15
     while time.time() < end:
         st = call("GET", f"/admin/harden/{out['id']}")
