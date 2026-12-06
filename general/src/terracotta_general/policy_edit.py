@@ -20,10 +20,19 @@ def add_allow(text: str, repos: list[str]) -> str | None:
         root = yaml.compose(text)
     except yaml.YAMLError:
         return None
-    node = _child(_child(_child(root, "write"), "push"), "allow")
-    if not isinstance(node, yaml.SequenceNode):
+    push = _child(_child(root, "write"), "push")
+    node = _child(push, "allow")
+    if node is None and isinstance(push, yaml.MappingNode) and push.value and not push.flow_style:
+        # no list yet (push only has other keys): start one under the last key, at the keys' indent
+        lines = text.split("\n")
+        first, last = push.value[0][0], push.value[-1][1]
+        row = lines[first.start_mark.line]
+        indent = row[:len(row) - len(row.lstrip())]
+        at = last.end_mark.line + (0 if last.end_mark.column == 0 else 1)
+        new = "\n".join([*lines[:at], f"{indent}allow:", *(f"{indent}  - {r}" for r in repos), *lines[at:]])
+    elif not isinstance(node, yaml.SequenceNode):
         return None
-    if node.flow_style:
+    elif node.flow_style:
         items = [n.value for n in node.value if isinstance(n, yaml.ScalarNode)]
         new = text[:node.start_mark.index] + "[" + ", ".join(f"'{x}'" for x in [*items, *repos]) + "]" + text[node.end_mark.index:]
     else:

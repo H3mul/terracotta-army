@@ -25,3 +25,16 @@ def test_unfamiliar_shapes_are_not_edited():
 
 def test_result_must_still_load_and_allow_the_repo():
     assert add_allow("critical: ['octo/a']\nwrite: {push: {allow: ['octo/x']}}", ["octo/a"]) is None
+
+
+def test_creates_the_allow_list_when_push_has_only_other_keys():
+    src = open("/home/hemul/dev/ta-policy/deploy/broker.yaml").read() if False else """write:
+  allow: ["octo/a"]
+  push:
+    # comment
+    ci_read: true
+limits:
+  grants_per_day: 20
+"""
+    out = add_allow(src, ["octo/b"])
+    assert out and "    allow:\n      - octo/b\n" in out and out.count("limits:") == 1
