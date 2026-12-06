@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import calendar
 import contextlib
 import itertools
 import re
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 import httpx
 import jwt
@@ -322,7 +322,8 @@ class Writer:
         try:
             token = await self._scoped(user_token, target, repo, permissions)
         except GitHubError as e:
-            self._log("mint_scoped", op, "failed", repo=f"{target}/{repo}".lower(), reason=str(e))
+            self._log("mint_scoped", op, "failed", repo=f"{target}/{repo}".lower(),
+                      reason=f"{e} {getattr(e, 'detail', '')}".strip())
             raise
         self._log("mint_scoped", op, "done", repo=f"{target}/{repo}".lower())
         return token
@@ -339,8 +340,10 @@ class Writer:
             tok, granted = str(a["token"]), a["installation"]["permissions"]
             raw = a.get("expires_at")
             expires = _parse_ts(raw) if raw else self._clock() + 8 * 3600  # GitHub's stated life
-        except (KeyError, ValueError, TypeError, AttributeError):
-            raise GitHubError("github-bad-answer") from None
+        except (KeyError, ValueError, TypeError, AttributeError) as e:
+            err = GitHubError("github-bad-answer")
+            err.detail = _shape(e, a)  # type: ignore[attr-defined]
+            raise err from None
         token = Token(tok, expires, frozenset({repo.lower()}))
         if not _perms_within(granted, permissions):
             await self.revoke_user(token)  # it exists at GitHub whether or not we keep it
@@ -376,4 +379,17 @@ def _perms_within(granted: dict[str, str], requested: dict[str, str]) -> bool:
 
 
 def _parse_ts(s: str) -> float:
-    return calendar.timegm(time.strptime(s, "%Y-%m-%dT%H:%M:%SZ"))
+    """GitHub writes expiry as `...T..Z`, `...T...-07:00` or `YYYY-MM-DD HH:MM:SS UTC`, by endpoint."""
+    s = s.strip().removesuffix(" UTC").replace(" ", "T")
+    d = datetime.fromisoformat(s[:-1] + "+00:00" if s.endswith("Z") else s)
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=UTC)
+    return d.timestamp()
+
+
+def _shape(e: Exception, answer: object) -> str:
+    """Which part of an unusable answer was wrong: the exception kind and key names, never values."""
+    keys = sorted(answer) if isinstance(answer, dict) else [type(answer).__name__]
+    clean = lambda x: re.sub(r"[^a-z_]", "", str(x).lower())[:20]
+    miss = f" missing={clean(e.args[0])}" if isinstance(e, KeyError) and e.args else ""
+    return f"{e.__class__.__name__}{miss} keys={','.join(clean(k) for k in keys)[:120]}"
