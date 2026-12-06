@@ -28,7 +28,7 @@ def test_result_must_still_load_and_allow_the_repo():
 
 
 def test_creates_the_allow_list_when_push_has_only_other_keys():
-    src = open("/home/hemul/dev/ta-policy/deploy/broker.yaml").read() if False else """write:
+    src = """write:
   allow: ["octo/a"]
   push:
     # comment
