@@ -60,6 +60,9 @@ class FakeGitHub:
         self.selection: dict[int, str] = {}  # installation id -> 'all' (default 'selected')
         self.put_status: int | None = None  # make installation PUTs answer this status
         self.puts: list[tuple[str, str]] = []  # ('admin'|'pusher', 'owner/repo') in order
+        self.files: dict[str, dict[str, str]] = {}  # 'owner/repo' -> {path: text} on the default branch
+        self.commits: list[dict] = []  # file writes through the contents API
+        self.new_refs: list[tuple[str, str]] = []  # (repo, ref) created
         self.hide_bypass = False  # ruleset detail omits bypass_actors, as for a token that may not see them
 
     def repo_id(self, full: str) -> int:
@@ -229,6 +232,27 @@ class FakeGitHub:
     def handle(self, req: httpx.Request) -> httpx.Response:
         path = req.url.path
         self.calls.append(f"{req.method} {path}")
+        m = re.fullmatch(r"/repos/([^/]+/[^/]+)/(?:contents/(.+)|git/ref/heads/(.+)|git/refs)", path)
+        if m and not (m[2] or "").startswith(".github/workflows"):
+            t = self._bearer(req)
+            repo = m[1].lower()
+            if not t or m[1].split("/")[1] not in t["repos"] or t["perms"].get("contents") != "write":
+                return httpx.Response(404)
+            if m[3]:
+                return httpx.Response(200, json={"object": {"sha": "b" * 40}})
+            if m[2] is None:
+                body = json.loads(req.content)
+                self.new_refs.append((repo, body["ref"]))
+                return httpx.Response(201, json={"ref": body["ref"]})
+            text = self.files.get(repo, {}).get(m[2])
+            if req.method == "GET":
+                if text is None:
+                    return httpx.Response(404)
+                return httpx.Response(200, json={"sha": "f" * 40, "content": base64.b64encode(text.encode()).decode()})
+            body = json.loads(req.content)
+            self.commits.append({"repo": repo, "path": m[2], "branch": body["branch"],
+                                 "text": base64.b64decode(body["content"]).decode(), "sha": body.get("sha")})
+            return httpx.Response(200, json={"commit": {"sha": "c" * 40}})
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/pulls", path)
         if m and req.method == "POST":
             t = self._bearer(req)

@@ -199,8 +199,10 @@ locked, enforcement is active, and nothing but the repository admin role can byp
 refuses a repo with a workflow that would run with secrets on a `ta/**` push, unless policy accepts it
 (`accept_ci`). Unverifiable means refused; a failed re-check revokes the token (`ruleset-drift`). A refused,
 policy-eligible repo falls back to the approved tier if `write.allow` admits it, and the controller posts the fix.
-`harden check|apply` (operator only) writes the rulesets through the Admin App and a fresh login whose token is
-narrowed to administration on that repo and revoked at once. Tokens sit in `push-tokens.json` (0600) until revoked.
+`onboard list|check|apply|template` (operator only; formerly `harden`) takes up to 20 repos and one fresh login. Per repo: install the Admin
+App if missing, write the rulesets with a token narrowed to administration on that repo, install the Pusher App once confined; every token
+is revoked at once. Once per batch: a PR on the policy repo adding the repos to `write.push.allow` (merge = approval; `write.push.auto_install`
+gates the App installs) and one chat notice. `scripts/onboard.sh` is the same flow with the operator's own `gh` login. Tokens sit in `push-tokens.json` (0600) until revoked.
 The admin can still push `main`; the bot cannot push it or merge a pull request, so the PR merge is the boundary.
 
 `ws pr` pushes a `ta/*` branch, opens the PR and calls `POST /v1/notify {kind, repo, number}`; the broker reads the PR from
@@ -258,7 +260,7 @@ The sandbox image (`workspace/`) is built to be useless to an attacker who owns 
   `terracotta:` that says why; a write with no grant makes the helper wait (up to about 5 minutes) while the operator approves.
 - **System git config**: reads use the helper; `pushInsteadOf` sends pushes to the `writer` identity so write is
   served or refused by the broker, never by a stored token. Commits get an `Agent-authored:` trailer from a hook.
-- **`ws`**: `ws clone`, `ws status`, and `ws egress request HOST --reason ...`, which opens a pull request on the
+- **`ws`**: `ws clone`, `ws status`, `ws onboard request REPO...|status ID` (asks for rulesets on repos already in `write.push.allow`; the operator approves from a chat card), and `ws egress request HOST --reason ...`, which opens a pull request on the
   policy repo (it needs write approval like any push, which the push waits for). The agent cannot merge it.
 - **Egress**: outbound is limited by an allowlist kept in the policy repo; other hosts time out.
 - **Rules file** (`AGENTS.md`): tell the agent never to look for credentials, to relay `terracotta:` lines word for

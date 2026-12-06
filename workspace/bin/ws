@@ -31,7 +31,8 @@ ROOT = pathlib.Path(os.environ.get("WS_ROOT", "/workspace"))
 REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 USAGE = ("usage: ws clone OWNER/REPO [NAME] | ws status | ws store clone OWNER/REPO | ws store sync"
-         " | ws keys refresh | ws pr [--title T] [--body B] [--base BRANCH] | ws egress request HOST --reason TEXT")
+         " | ws keys refresh | ws pr [--title T] [--body B] [--base BRANCH] | ws egress request HOST --reason TEXT"
+         " | ws onboard request OWNER/REPO... | ws onboard status ID")
 REGISTRY = pathlib.Path(os.environ.get("OPENSPEC_REGISTRY", pathlib.Path.home() / ".local/share/openspec/stores/registry.yaml"))
 
 
@@ -133,7 +134,7 @@ def write_token(repo: str) -> str | None:
     return None
 
 
-def broker_post(path: str, body: dict) -> tuple[int, dict]:
+def broker_post(path: str, body: dict | None) -> tuple[int, dict]:
     """A call to the broker's sandbox API with the workspace's identity token (same files the git helper reads)."""
     try:
         bearer = pathlib.Path(os.environ.get("TG_TOKEN_FILE", "/var/run/secrets/terracotta/token")).read_text().strip()
@@ -141,7 +142,7 @@ def broker_post(path: str, body: dict) -> tuple[int, dict]:
     except OSError:
         return 0, {}
     req = urllib.request.Request(os.environ.get("TG_BROKER", "http://terracotta-general:8080") + path,
-                                 data=json.dumps(body).encode(), headers={
+                                 data=None if body is None else json.dumps(body).encode(), headers={
                                      "Authorization": f"Bearer {bearer}", "X-Contract-Version": contract,
                                      "Content-Type": "application/json"})
     try:
@@ -207,6 +208,27 @@ def pr_open(title: str | None, body: str | None, base: str | None) -> int:
     print("announced in chat for review" if code == 200 else
           f"not announced in chat ({out.get('hint', 'broker unreachable')}); give the user the link above")
     print("The operator reviews and merges it. Do not merge it yourself.")
+    return 0
+
+
+def onboard(args: list[str]) -> int:
+    """Ask the operator to approve unattended ta/** pushes on repos already allowed in policy (a card in chat)."""
+    if args[:1] == ["status"] and len(args) == 2 and re.fullmatch("[0-9a-f]{8}", args[1]):
+        code, out = broker_post(f"/v1/onboard/{args[1]}", None)
+        print(f"{out.get('state', 'unknown')}" if code == 200 else "unknown request")
+        for r, text in (out.get("results") or {}).items():
+            print(f"  {r}: {text}")
+        return 0 if code == 200 else 1
+    repos = args[1:] if args[:1] == ["request"] else []
+    if not repos or len(repos) > 5 or not all(REPO.fullmatch(r) and ".." not in r for r in repos):
+        print("usage: ws onboard request OWNER/REPO... (at most 5) | ws onboard status ID", file=sys.stderr)
+        return 2
+    code, out = broker_post("/v1/onboard", {"repos": repos})
+    if code != 202:
+        print(f"ws: not requested ({out.get('hint', out.get('error', 'broker unreachable'))})", file=sys.stderr)
+        return 1
+    print(f"requested ({out['request']}): the operator has a card in chat; it applies only the ta/** rulesets. "
+          f"Check with `ws onboard status {out['request']}`.")
     return 0
 
 
@@ -294,6 +316,8 @@ def main(argv: list[str]) -> int:
             return pr_open(opts["--title"], opts["--body"], opts["--base"])
     if len(argv) >= 6 and argv[1:3] == ["egress", "request"] and argv[4] == "--reason":
         return egress_request(argv[3], " ".join(argv[5:]))
+    if argv[1:2] == ["onboard"]:
+        return onboard(argv[2:])
     if argv[1:] == ["keys", "refresh"]:  # the SSH keys fetched from the owner's GitHub account
         return subprocess.run(["ws-supervisor", "--refresh-keys"], check=False).returncode
     print(USAGE, file=sys.stderr)

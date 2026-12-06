@@ -594,14 +594,14 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     # an unhardened repo gets no write token and no approval; the controller says how to fix it
     code, body = h.cred("octo/work", username="writer")
     assert code == 403 and "write refused" in body["hint"] and h.state()["devices"] == seen
-    wait_for(lambda: any("harden apply octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
+    wait_for(lambda: any("onboard apply octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
     assert write_tokens(h) == []  # a read-only look, never a write token
 
-    rc, out = h.op("harden", "check", "octo/work")
+    rc, out = h.op("onboard", "check", "octo/work")
     assert rc == 0 and "confined: no" in out, out
 
     # harden: a device-flow login, one administration token for the one repo, revoked at once
-    p = start_op(h, "harden", "apply", "octo/work")
+    p = start_op(h, "onboard", "apply", "octo/work")
     wait_for(lambda: h.state()["devices"] > seen, "the harden device code")
     phone(h)
     out, _ = p.communicate(timeout=60)
@@ -610,7 +610,7 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     assert st["rulesets"]["octo/work"] == ["ta-confinement", "ta-confinement-tags"] and st["users_live"] == 0
     admin = [t for t in st["tokens"] if t["perms"] == {"administration": "write"}]
     assert len(admin) == 1 and admin[0]["repos"] == ["work"] and admin[0]["revoked"]
-    assert "octo/work" in h.op("harden", "list")[1] and "confined" in h.op("check", "octo/work")[1]
+    assert "octo/work" in h.op("onboard", "list")[1] and "confined" in h.op("check", "octo/work")[1]
 
     # now the agent gets a token with no card, pushes to ta/**, and the repo refuses anything else
     seen = h.state()["devices"]
@@ -646,3 +646,24 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     assert h.op("resume")[0] == 0
     wait_for(lambda: h.cred("octo/work", username="writer")[0] == 200, "push after resume")
     assert "revoked 1" in h.op("revoke", "octo/work", "write")[1] and write_tokens(h) == []
+
+
+def test_30_a_workspace_onboard_request_posts_a_card_and_the_login_applies_it(h):
+    before = len(mattermost(h))
+    seen = h.state()["devices"]
+    r = h.sh("ws onboard request octo/work octo/nowhere")  # the second is not in write.push.allow: the whole request is refused
+    assert r.returncode != 0 and "not requested" in r.stderr and "octo/nowhere" not in r.stderr, r.stdout + r.stderr
+    assert h.state()["devices"] == seen and len(mattermost(h)) == before
+    r = h.sh("ws onboard request octo/work")
+    m = __import__("re").search(r"\(([0-9a-f]{8})\)", r.stdout)
+    assert r.returncode == 0 and m, r.stdout + r.stderr
+    wait_for(lambda: len(list(mattermost(h).values())[before:]) == 2, "the card and the code")
+    card, code = list(mattermost(h).values())[before:]
+    assert "octo/work" in card["message"] and "No Apps are installed" in card["message"] and code["message"] == "ABCD-1234"
+    assert "pending" in h.sh(f"ws onboard status {m[1]}").stdout
+    phone(h)
+    wait_for(lambda: "done" in h.sh(f"ws onboard status {m[1]}").stdout, "the onboarding to finish")
+    assert "octo/work: hardened" in h.sh(f"ws onboard status {m[1]}").stdout
+    wait_for(lambda: list(mattermost(h).values())[before]["edits"] == 1, "the card to be edited")
+    wait_for(lambda: list(mattermost(h).values())[before + 1]["deleted"], "the used code to be removed")
+    assert h.state()["users_live"] == 0

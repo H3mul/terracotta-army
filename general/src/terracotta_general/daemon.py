@@ -97,7 +97,8 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
                 return await app.repo_id(repo) or await pusher.repo_id(repo)
 
             hardens = Hardens(writer, pushes, active, audit, paused=lambda: life.stopped,
-                              approvers=settings.operator_github_users, lookup=lookup)
+                              approvers=settings.operator_github_users, lookup=lookup,
+                              policy_repo=settings.policy_repo or "", policy_file=settings.policy_file)
     keys = None
     if settings.operator_github_users:
         keys = KeyRefresher(http or httpx.AsyncClient(timeout=10.0), list(settings.operator_github_users),

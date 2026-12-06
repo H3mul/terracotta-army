@@ -14,6 +14,7 @@ from terracotta_general.policy import Policy
 from terracotta_general.pushes import PushGrants
 
 PRIV, PUB = new_keypair()
+POLICY_FILE = "# the broker's policy\nwrite:\n  push:\n    allow:\n      - octo/old  # kept\n    max_concurrent: 4\n"
 POLICY = Policy.load("write: {push: {allow: ['octo/*']}}")
 
 
@@ -32,10 +33,11 @@ class Clock:
 
 
 class Rig:
-    def __init__(self, tmp_path, outcome="approved", approvers=("octo",), policy=POLICY):
+    def __init__(self, tmp_path, outcome="approved", approvers=("octo",), policy=POLICY, policy_repo=""):
         self.policy = policy
         self.clk, self.buf = Clock(), io.StringIO()
-        self.fake = FakeGitHub(PUB, {1: ("octo", ["a", "b"])}, clock=self.clk)
+        self.fake = FakeGitHub(PUB, {1: ("octo", ["a", "b", "ta-policy"])}, clock=self.clk)
+        self.fake.files["octo/ta-policy"] = {"deploy/broker.yaml": POLICY_FILE}
         self.audit, self.stopped = AuditLog(self.buf), False
 
         async def sleep(n):
@@ -49,13 +51,14 @@ class Rig:
         self.pushes = PushGrants(app, lambda: self.policy, self.audit, Ledger(str(tmp_path / "p.json"), app, self.audit),
                                  paused=lambda: self.stopped, clock=self.clk)
         self.h = Hardens(self.writer, self.pushes, lambda: self.policy, self.audit, paused=lambda: self.stopped,
-                         approvers=approvers, clock=self.clk, lookup=self._lookup)
+                         approvers=approvers, clock=self.clk, lookup=self._lookup,
+                         policy_repo=policy_repo, policy_file="deploy/broker.yaml")
 
     async def _lookup(self, repo):  # the Reader sees the repo (stands in for an App that already covers it)
         return self.fake.repo_id(repo)
 
-    async def apply(self, repo="octo/a"):
-        rid, dc = await self.h.begin(repo, "operator")
+    async def apply(self, repo="octo/a", sandbox=False):
+        rid, dc = await self.h.begin(repo if isinstance(repo, list) else [repo], "operator", sandbox=sandbox)
         await asyncio.gather(*self.h._flows.values(), return_exceptions=True)
         return self.h.status(rid), dc
 
@@ -155,7 +158,7 @@ async def test_stop_and_duplicates(tmp_path):
 @sync
 async def test_installed_repos_lists_the_pusher_installation(tmp_path):
     r = Rig(tmp_path)
-    assert await r.pushes.installed_repos() == ["octo/a", "octo/b"] and r.live() == []
+    assert await r.pushes.installed_repos() == ["octo/a", "octo/b", "octo/ta-policy"] and r.live() == []
 
 
 OFF = Policy.load("write: {push: {allow: ['octo/*'], auto_install: false}}")
@@ -243,3 +246,132 @@ async def test_pusher_is_not_installed_when_the_rulesets_do_not_confine(tmp_path
     monkeypatch.setattr("terracotta_general.harden.ruleset.confined", lambda *_: "no active ruleset")
     st, _ = await r.apply()
     assert "rulesets are not confined" in st["reason"] and ("pusher", "octo/a") not in r.fake.puts
+
+
+@sync
+async def test_bulk_one_login_per_repo_results_and_one_policy_pr(tmp_path):
+    r = Rig(tmp_path, policy=Policy.load(POLICY_FILE), policy_repo="octo/ta-policy")
+    st, _ = await r.apply(["octo/a", "octo/b"])
+    assert st["state"] == "done" and st["reason"].startswith("2 of 2 onboarded; policy PR: ")
+    assert set(st["results"]) == {"octo/a", "octo/b"} and all(v == "hardened" for v in st["results"].values())
+    assert len(r.fake.devices) == 1 and r.live() == []  # one login, every token revoked
+    assert len(r.fake.rulesets["octo/a"]) == 2 and len(r.fake.rulesets["octo/b"]) == 2
+    [c] = r.fake.commits  # ONE policy commit and ONE pull request for the batch
+    assert c["branch"].startswith("onboard/bulk-") and "- octo/old  # kept" in c["text"]
+    assert "- octo/a\n" in c["text"] and "- octo/b\n" in c["text"] and c["sha"] == "f" * 40
+    assert [p["repo"] for p in r.fake.pulls] == ["octo/ta-policy"] and st["pr"].endswith("/octo/ta-policy/pull/1")
+    assert next(n["text"] for n in r.h.feed()).startswith("Onboarded for agent pushes: octo/a, octo/b.")
+
+
+@sync
+async def test_one_failing_repo_does_not_stop_the_rest(tmp_path):
+    r = Rig(tmp_path, policy=Policy.load(POLICY_FILE), policy_repo="octo/ta-policy")
+    st, _ = await r.apply(["octo/a", "octo/nope"])
+    assert st["state"] == "done" and st["reason"].startswith("1 of 2 onboarded")
+    assert st["results"]["octo/a"] == "hardened" and st["results"]["octo/nope"].startswith("failed:")
+    assert "octo/nope" not in r.fake.commits[0]["text"] and "octo/a" in r.fake.commits[0]["text"]
+
+
+@sync
+async def test_policy_pr_skips_repos_already_allowed_and_critical_ones(tmp_path):
+    pol = Policy.load("critical: ['octo/b']\nwrite: {push: {allow: ['octo/*']}}")
+    r = Rig(tmp_path, policy=pol, policy_repo="octo/ta-policy")
+    st, _ = await r.apply(["octo/a", "octo/b"])
+    assert r.fake.commits == [] and "no policy change needed" in st["reason"]
+    assert "octo/a already allowed" in st["reason"] and "critical" in st["reason"]
+
+
+@sync
+async def test_uneditable_policy_file_gives_the_line_to_add(tmp_path):
+    r = Rig(tmp_path, policy=Policy.load(POLICY_FILE), policy_repo="octo/ta-policy")
+    r.fake.files["octo/ta-policy"]["deploy/broker.yaml"] = "read: {}\n"
+    st, _ = await r.apply(["octo/a"])
+    assert st["state"] == "done" and "no editable write.push.allow list; add octo/a" in st["reason"]
+    assert r.fake.commits == [] and r.fake.pulls == []
+
+
+@sync
+async def test_policy_pr_uses_only_a_policy_repo_token_and_nothing_stays_live(tmp_path):
+    r = Rig(tmp_path, policy=Policy.load(POLICY_FILE), policy_repo="octo/ta-policy")
+    await r.apply(["octo/a"])
+    perms = [v["perms"] for v in r.fake.tokens.values() if v["repos"] == ["ta-policy"]]
+    assert perms == [{"contents": "write", "pull_requests": "write"}] and r.live() == []
+
+
+@sync
+async def test_batch_limits_and_duplicates(tmp_path):
+    r = Rig(tmp_path, outcome="")
+    with pytest.raises(PermissionError):
+        await r.h.begin([f"octo/r{i}" for i in range(21)], "operator")
+    with pytest.raises(PermissionError):
+        await r.h.begin([], "operator")
+    await r.h.begin(["octo/a", "octo/b"], "operator")
+    with pytest.raises(PermissionError, match="already has an onboarding approval open"):
+        await r.h.begin(["octo/b"], "operator")
+    await r.h.cancel_all()
+
+
+# ---- a request from the workspace (D12b): chat card, rulesets only, tight limits
+
+
+@sync
+async def test_workspace_request_shows_a_card_and_writes_rulesets_only(tmp_path):
+    r = Rig(tmp_path, policy_repo="octo/ta-policy")
+    rid, dc = await r.h.begin(["octo/a", "octo/b"], "sandbox", sandbox=True)
+    [card] = r.h.pending_cards()["pending"]
+    assert card["request"] == rid and card["user_code"] == dc.user_code and card["repos"] == ["octo/a", "octo/b"]
+    text = " ".join(card["card"]["lines"])
+    assert "octo/a, octo/b" in text and "No Apps are installed and no policy change" in text
+    await asyncio.gather(*r.h._flows.values())
+    st = r.h.status(rid)
+    assert st["state"] == "done" and all(v == "hardened" for v in st["results"].values())
+    assert len(r.fake.rulesets["octo/a"]) == 2 and not r.fake.commits and not r.fake.pulls  # no policy PR
+    assert r.h.pending_cards() == {"pending": [], "resolved": [{"request": rid, "outcome": "approved"}]}
+    assert r.live() == []
+
+
+@sync
+async def test_workspace_request_that_is_denied_resolves_with_a_reason(tmp_path):
+    r = Rig(tmp_path, outcome="denied")
+    rid, _ = await r.h.begin(["octo/a"], "sandbox", sandbox=True)
+    await asyncio.gather(*r.h._flows.values())
+    [res] = r.h.pending_cards()["resolved"]
+    assert res["request"] == rid and res["outcome"] != "approved" and not r.fake.rulesets.get("octo/a")
+
+
+@sync
+async def test_workspace_request_limits(tmp_path):
+    r = Rig(tmp_path, policy=Policy.load("write: {push: {allow: ['octo/a', 'octo/b'], deny: ['octo/b']}}"))
+    for bad in (["octo/a"] * 1 + [f"octo/x{i}" for i in range(5)], ["octo/b"], ["octo/zz"]):  # too many; denied; not allowed
+        with pytest.raises(PermissionError):
+            await r.h.begin(bad, "sandbox", sandbox=True)
+    assert not r.fake.devices
+    await r.h.begin(["octo/a"], "sandbox", sandbox=True)
+    with pytest.raises(PermissionError, match="already open"):  # one open request at a time
+        await r.h.begin(["octo/a"], "sandbox", sandbox=True)
+    await asyncio.gather(*r.h._flows.values())
+
+
+@sync
+async def test_workspace_request_needs_the_pusher_and_has_a_daily_cap(tmp_path):
+    r = Rig(tmp_path)
+    r.fake.hidden["pusher"] = {"octo/a"}
+    with pytest.raises(PermissionError, match="Pusher App is not installed"):
+        await r.h.begin(["octo/a"], "sandbox", sandbox=True)
+    for _ in range(10):
+        await r.h.begin(["octo/b"], "sandbox", sandbox=True)
+        await asyncio.gather(*r.h._flows.values())
+    with pytest.raises(PermissionError, match="daily limit"):
+        await r.h.begin(["octo/b"], "sandbox", sandbox=True)
+    r.clk.t += 86401
+    await r.h.begin(["octo/b"], "sandbox", sandbox=True)
+    await asyncio.gather(*r.h._flows.values())
+
+
+@sync
+async def test_workspace_request_rechecks_policy_after_approval(tmp_path):
+    r = Rig(tmp_path)
+    rid, _ = await r.h.begin(["octo/a"], "sandbox", sandbox=True)
+    r.policy = Policy.load("write: {push: {allow: ['octo/*'], deny: ['octo/a']}}")  # tightened while waiting
+    await asyncio.gather(*r.h._flows.values())
+    assert r.h.status(rid)["state"] == "failed" and not r.fake.rulesets.get("octo/a")
