@@ -19,7 +19,7 @@ from collections.abc import Awaitable, Callable
 
 from terracotta_general import policy_edit, ruleset
 from terracotta_general.audit import AuditLog
-from terracotta_general.github import DeviceCode, GitHubError, Writer
+from terracotta_general.github import DeviceCode, GitHubError, Installation, Token, Writer
 from terracotta_general.policy import Policy
 from terracotta_general.pushes import PushGrants
 from terracotta_general.requests import APPROVAL_WINDOW
@@ -36,10 +36,16 @@ class Hardens:
                  clock: Callable[[], float] = time.time,
                  lookup: Callable[[str], Awaitable[int | None]] | None = None,
                  policy_repo: str = "", policy_file: str = "deploy/broker.yaml",
-                 auto_install: bool = False):
+                 auto_install: bool = False, device_flow: bool = True,
+                 reader_installation: Callable[[str], Awaitable[Installation | None]] | None = None):
         # auto_install: adding repos to the Admin/Pusher installations with the user token. GitHub answers 403
         # (probe 1.8), so it is off and not configurable; the code stays until a token type that works is found.
         self._auto_install = auto_install
+        # device_flow: the Admin-App `apply` (a device-flow login narrowed to administration). D21 drops that permission,
+        # so the daemon turns it off and onboarding is `scripts/onboard.sh` on the operator's gh. Seam for the broker
+        # OAuth flow: when it exists it replaces this path and calls `apply_token` with its ephemeral token.
+        self._device_flow = device_flow
+        self._reader_inst = reader_installation  # the Reader App's installation on an owner (None: not offered)
         self._w, self._pushes, self._policy, self._audit, self._paused = writer, pushes, policy, audit, paused
         self._approvers = frozenset(a.lower() for a in approvers)
         self._clock = clock
@@ -84,6 +90,8 @@ class Hardens:
                 raise PermissionError(f"{r}: the Pusher App is not installed on it")
 
     async def begin(self, repos: list[str], caller: str, sandbox: bool = False) -> tuple[str, DeviceCode]:
+        if not self._device_flow:
+            raise PermissionError("onboarding runs on your own gh login: scripts/onboard.sh OWNER/REPO")
         repos = list(dict.fromkeys(r.lower() for r in repos))
         if not 1 <= len(repos) <= MAX_REPOS:
             raise PermissionError(f"onboard takes 1 to {MAX_REPOS} repos at a time")
@@ -233,7 +241,78 @@ class Hardens:
                     except GitHubError:
                         await asyncio.sleep(1)
 
-    async def _policy_pr(self, rid: str, user: str, repos: list[str]) -> str:
+    async def apply_token(self, repos: list[str], token: str, caller: str = "operator") -> dict:
+        """D21: onboard with the operator's own OAuth token (`gh auth token`, piped over the operator SSH).
+
+        The same steps as the device-flow path, with a different token source: rulesets, read-back (an OAuth `repo`
+        token sees the bypass lists the Pusher's cannot, so the verdict is attested here), the Pusher and Reader
+        installs (only an OAuth token may make that call), one policy PR. The token lives in this call: it is never
+        logged, audited, stored or put in an exception; it is the operator's own `gh` login, so it is not revoked.
+        Seam: the broker's own OAuth flow calls this with its ephemeral token (and runs its flow-end after).
+        """
+        repos = list(dict.fromkeys(r.lower() for r in repos))
+        if not 1 <= len(repos) <= MAX_REPOS:
+            raise PermissionError(f"onboard takes 1 to {MAX_REPOS} repos at a time")
+        if self._paused():
+            raise PermissionError("emergency stop is active")
+        user = await self._w.login(token)
+        if self._approvers and user.lower() not in self._approvers:
+            raise PermissionError("that token is not an operator login")
+        rid = secrets.token_hex(4)
+        st = self._state[rid] = {"repos": repos, "state": "pending", "reason": "", "results": {}, "pr": ""}
+        ok: list[str] = []
+        for repo in repos:
+            self._audit.write("harden", request=rid, repo=repo, state="started", caller=caller)
+            good, text = await self._one_token(rid, repo, token)
+            st["results"][repo] = text
+            if good:
+                ok.append(repo)
+        pr = await self._policy_pr(rid, token, ok, direct=True) if ok else ""
+        state = "done" if ok else "failed"
+        reason = (st["results"][repos[0]].removeprefix("failed: ") if len(repos) == 1 and not ok
+                  else f"{len(ok)} of {len(repos)} onboarded") + (f"; {pr}" if pr else "")
+        st.update(state=state, reason=reason)
+        self._audit.write("harden", request=rid, repo=repos[0], state=state, reason=reason[:200])
+        if ok:
+            self._notice(rid, f"Onboarded for agent pushes: {', '.join(ok[:8])}" + (f" (+{len(ok) - 8} more)" if len(ok) > 8 else "") + f". {pr}")
+        return {"id": rid, **st}
+
+    async def _one_token(self, rid: str, repo: str, token: str) -> tuple[bool, str]:
+        """One repo with an operator token: rulesets, read-back and attestation, installs. Never raises GitHubError."""
+        owner = repo.split("/", 1)[0]
+        try:
+            profile = self._policy().write.push.profile
+            req = self._w.requester(Token(token, 0.0, frozenset()))
+            await ruleset.apply(req, repo, profile)
+            why = ruleset.confined(profile, await ruleset.fetch(req, repo))
+            self._pushes.attest(repo, why is None)
+            notes = []
+            if why:
+                notes.append(f"Apps not installed: rulesets are not confined ({why})")
+            else:
+                rep = await self._w.repo_id(token, repo)
+                if rep is None:
+                    raise GitHubError("repo-not-found")
+                for app, inst in (("Pusher", await self._pushes.installation(owner)),
+                                  ("Reader", await self._reader_inst(owner) if self._reader_inst else None)):
+                    if inst is None:
+                        notes.append(f"{app} App is not installed on {owner}: install it from GitHub first")
+                    elif inst.selection != "all":
+                        if await self._w.add_repo(token, inst.id, rep):
+                            self._audit.write("harden", request=rid, repo=repo, state="installed", reason=app.lower())
+                        else:
+                            self._audit.write("harden", request=rid, repo=repo, state="install-refused",
+                                              reason=f"{app.lower()}: {getattr(self._w, 'last_add', '')}")
+                            notes.append(f"{app} App: GitHub refused ({getattr(self._w, 'last_add', '')}), add {repo} yourself")
+            left = await self._pushes.assess(repo)
+            outcome = ("hardened" if left is None else f"applied, still not eligible: {left}") + "".join(f"; {n}" for n in notes)
+            self._audit.write("harden", request=rid, repo=repo, state="done", reason=outcome[:200])
+            return True, outcome
+        except GitHubError as e:
+            self._audit.write("harden", request=rid, repo=repo, state="failed", reason=str(e)[:200])
+            return False, f"failed: {e}"
+
+    async def _policy_pr(self, rid: str, user: str, repos: list[str], direct: bool = False) -> str:
         """One PR to the policy repo adding the repos to write.push.allow. Returns a note ("" if not configured)."""
         if not self._policy_repo:
             return ""
@@ -251,12 +330,16 @@ class Hardens:
         owner, name = self._policy_repo.split("/", 1)
         tok = None
         try:
-            if await self._w.installed_on(user, owner, name) is False:
-                if not self._auto_install:
-                    return f"policy PR not opened: the Admin App is not installed on {self._policy_repo}"
-                await self._admin_install(rid, self._policy_repo, user)
-            tok = await self._w.scoped(user, owner, name, {"contents": "write", "pull_requests": "write"})
-            req, repo = self._w.requester(tok), self._policy_repo
+            if direct:  # an operator OAuth token (D21): it cannot be narrowed, and needs no installation
+                req = self._w.requester(Token(user, 0.0, frozenset()))
+            else:
+                if await self._w.installed_on(user, owner, name) is False:
+                    if not self._auto_install:
+                        return f"policy PR not opened: the Admin App is not installed on {self._policy_repo}"
+                    await self._admin_install(rid, self._policy_repo, user)
+                tok = await self._w.scoped(user, owner, name, {"contents": "write", "pull_requests": "write"})
+                req = self._w.requester(tok)
+            repo = self._policy_repo
             info = await req("GET", f"/repos/{repo}")
             base = str(info.json()["default_branch"])
             f = await req("GET", f"/repos/{repo}/contents/{self._policy_file}?ref={base}")

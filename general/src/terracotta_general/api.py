@@ -65,6 +65,9 @@ def _bad(msg: str) -> JSONResponse:
     return JSONResponse({"error": msg}, status_code=400)
 
 
+_TOKEN = re.compile(r"[A-Za-z0-9_]{20,255}")  # gho_..., ghp_..., github_pat_...: shape only, GitHub is the judge
+
+
 def _valid_repo(v: object) -> str | None:
     try:
         return parse_repo(v).lower() if isinstance(v, str) else None
@@ -360,8 +363,10 @@ def admin_app(b: Broker) -> Starlette:
         raw = d.get("repos") if d is not None else None
         checked = [_valid_repo(x) for x in raw] if isinstance(raw, list) and 1 <= len(raw) <= MAX_REPOS else []
         repos = [r for r in checked if r]
-        if d is None or not repos or len(repos) != len(checked) or not isinstance(d.get("apply", False), bool):
-            return _bad(f"body must be JSON with repos (1 to {MAX_REPOS} owner/name) and an optional boolean apply")
+        token = d.get("token") if d is not None else None
+        if d is None or not repos or len(repos) != len(checked) or not isinstance(d.get("apply", False), bool) \
+                or not (token is None or (isinstance(token, str) and _TOKEN.fullmatch(token))):
+            return _bad(f"body must be JSON with repos (1 to {MAX_REPOS} owner/name), an optional boolean apply and an optional token")
         if b.hardens is None:
             return JSONResponse({"error": "onboard needs both the Admin App and the Pusher App"}, status_code=501)
         if b.life and b.life.stopped:
@@ -369,6 +374,8 @@ def admin_app(b: Broker) -> Starlette:
         try:
             if not d.get("apply"):
                 return JSONResponse({"repos": [await b.hardens.dry_run(r) for r in repos]})
+            if token:  # D21: the operator's own OAuth token (gh), used for this call only; never logged
+                return JSONResponse(await b.hardens.apply_token(repos, token))
             rid, dc = await b.hardens.begin(repos, "operator")
         except PermissionError as e:
             return JSONResponse({"error": str(e)}, status_code=409)

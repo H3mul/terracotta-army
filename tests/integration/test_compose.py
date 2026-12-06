@@ -594,7 +594,7 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     # an unhardened repo gets no write token and no approval; the controller says how to fix it
     code, body = h.cred("octo/work", username="writer")
     assert code == 403 and "write refused" in body["hint"] and h.state()["devices"] == seen
-    wait_for(lambda: any("onboard apply octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
+    wait_for(lambda: any("scripts/onboard.sh octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
     assert write_tokens(h) == []  # a read-only look, never a write token
 
     rc, out = h.op("onboard", "check", "octo/work")

@@ -90,7 +90,7 @@ def status() -> None:
         typer.echo(f"APP SETUP: {w}")
     push = out.get("push", {})
     if push.get("enabled"):
-        typer.echo(f"push tier: on ({len(push['tokens'])} live token(s)); onboard {'available' if push.get('onboard') else 'needs the Admin App'}")
+        typer.echo(f"push tier: on ({len(push['tokens'])} live token(s)); onboard: local gh (scripts/onboard.sh)")
         for t in push["tokens"]:
             typer.echo(f"  {t['repo']}  {max(0, int(t['expires'] - time.time())) // 60}m left")
     else:
@@ -178,8 +178,14 @@ def harden_check(repos: Repos) -> None:
 
 
 @onboard.command("apply")
-def harden_apply(repos: Repos) -> None:
-    """Onboard repos for unattended agent pushes: one phone login for the whole list."""
+def harden_apply(repos: Repos, token_stdin: bool = typer.Option(False, "--token-stdin", help="read your own GitHub OAuth token (gh auth token) from stdin")) -> None:
+    """Onboard repos for unattended agent pushes: one phone login for the whole list, or your own token on stdin."""
+    if token_stdin:
+        res = call("POST", "/admin/onboard", json={"repos": repos, "apply": True, "token": sys.stdin.read().strip()})
+        for r, text in res["results"].items():
+            typer.echo(f"  {r}: {text}")
+        typer.echo(("done: " if res["state"] == "done" else "not onboarded: ") + res["reason"], err=res["state"] != "done")
+        raise typer.Exit(0 if res["state"] == "done" and all(t.startswith("hardened") for t in res["results"].values()) else 1)
     out = call("POST", "/admin/onboard", json={"repos": repos, "apply": True})
     typer.echo(f"Onboarding {len(out['repos'])} repo(s) for unattended agent pushes to ta/**:")
     for r in out["repos"]:

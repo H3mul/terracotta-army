@@ -46,7 +46,9 @@ def rig(monkeypatch, tmp_path):
     prop.write_text(TEXT)
     life = Lifecycle(str(tmp_path / "s.json"), str(prop))
     life.reload()
-    store, audit = RequestStore(), AuditLog(io.StringIO())
+    buf = io.StringIO()
+    fake.audit_buf = buf
+    store, audit = RequestStore(), AuditLog(buf)
     app = App(fake.client_id, PRIV, fake.client(), audit=audit)
     pusher = App(fake.client_id, PRIV, fake.client(), audit=audit)
     grants = Grants(app, store, life.policy, audit)
@@ -108,7 +110,7 @@ def test_pending_feed_carries_the_notices_for_the_controller(rig):
     out = sb.get("/c/v1/pending", headers=H)
     assert out.status_code == 403  # the sandbox is not the controller
     notes = b.pushes.feed()
-    assert "onboard apply octo/a" in notes[0]["text"]
+    assert "scripts/onboard.sh octo/a" in notes[0]["text"]
 
 
 def test_stop_revokes_push_tokens(rig):
@@ -221,3 +223,31 @@ def test_workspace_onboard_request_refusals_are_generic_and_audited(rig):
     with TestClient(admin_app(b)) as admin:
         rid = admin.post("/admin/onboard", json={"repos": ["octo/a"], "apply": True}).json()["id"]
     assert sb.get(f"/v1/onboard/{rid}", headers=H).status_code == 404
+
+
+def test_apply_is_refused_when_device_flow_is_off(rig):
+    b, _f, _sb = rig
+    b.hardens._device_flow = False
+    r = runner.invoke(cli.app, ["onboard", "apply", "octo/a"])
+    assert r.exit_code == 1 and "scripts/onboard.sh" in r.output
+
+
+TOKEN = "gho_" + "a" * 36
+
+
+def test_onboard_with_the_operators_own_token(rig):
+    b, fake, sb = rig
+    fake.users[TOKEN] = {"revoked": False, "login": "octo", "oauth": True}
+    r = runner.invoke(cli.app, ["onboard", "apply", "octo/a", "--token-stdin"], input=TOKEN)
+    assert r.exit_code == 0 and "octo/a: hardened" in r.output, r.output
+    assert cred(sb, "octo/a").status_code == 200 and "octo/a" in b.pushes._attested  # attested in-band
+    assert TOKEN not in json.dumps(b.hardens.status(next(iter(b.hardens._state)))) and TOKEN not in fake.audit_buf.getvalue() and TOKEN not in json.dumps(b.hardens.feed())
+
+
+def test_onboard_token_must_be_an_operator_and_well_formed(rig):
+    b, fake, _sb = rig
+    fake.users[TOKEN] = {"revoked": False, "login": "octo", "oauth": True}
+    b.hardens._approvers = frozenset({"someone-else"})
+    r = runner.invoke(cli.app, ["onboard", "apply", "octo/a", "--token-stdin"], input=TOKEN)
+    assert r.exit_code == 1 and "not an operator" in r.output
+    assert runner.invoke(cli.app, ["onboard", "apply", "octo/a", "--token-stdin"], input="short").exit_code == 1

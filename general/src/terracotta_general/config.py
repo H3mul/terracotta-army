@@ -22,6 +22,7 @@ class Settings:
     push_tokens_path: str | None = None  # default: next to the state file
     policy_repo: str | None = None  # owner/name of ta-policy: `onboard` opens its policy PR there (off when unset)
     policy_file: str = "deploy/broker.yaml"
+    onboard_device_flow: bool = False  # D21: `onboard apply` through the Admin device flow is off; onboarding is scripts/onboard.sh
     write_tokens_path: str | None = None  # default: next to the state file
     controller_identity: str | None = None  # the one ServiceAccount allowed to call /c/v1 (read-only)
     operator_github_users: tuple[str, ...] = ()  # their GitHub keys become operator SSH keys
@@ -57,6 +58,7 @@ class Settings:
             write_tokens_path=env.get("TG_WRITE_TOKENS_PATH") or None,
             policy_repo=env.get("TG_POLICY_REPO") or None,
             policy_file=env.get("TG_POLICY_FILE") or "deploy/broker.yaml",
+            onboard_device_flow=env.get("TG_ONBOARD_DEVICE_FLOW") == "1",
             controller_identity=env.get("TG_CONTROLLER_IDENTITY") or None,
             operator_github_users=tuple(u for u in env.get("TG_OPERATOR_GITHUB_USERS", "").replace(",", " ").split() if u),
             operator_keys_path=env.get("TG_OPERATOR_KEYS_PATH", cls.operator_keys_path),

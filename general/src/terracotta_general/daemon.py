@@ -98,9 +98,13 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
             async def lookup(repo: str) -> int | None:
                 return await app.repo_id(repo) or await pusher.repo_id(repo)
 
+            async def reader_installation(owner: str):
+                return next((i for i in await app.installations() if i.login.lower() == owner.lower() and not i.suspended), None)
+
             hardens = Hardens(writer, pushes, active, audit, paused=lambda: life.stopped,
                               approvers=settings.operator_github_users, lookup=lookup,
-                              policy_repo=settings.policy_repo or "", policy_file=settings.policy_file)
+                              policy_repo=settings.policy_repo or "", policy_file=settings.policy_file,
+                              device_flow=settings.onboard_device_flow, reader_installation=reader_installation)  # D21: off, onboarding is scripts/onboard.sh on local gh
     apps = {"reader": app, **({"pusher": pusher} if pusher else {})}
 
     def expect(name: str) -> dict[str, str]:

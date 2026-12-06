@@ -76,7 +76,7 @@ class Watch:
     def admin_result(self, ok: bool) -> None:
         """The Admin has no key to inspect: a refused narrowing is the only sign, a good one clears it."""
         self._set("admin", {} if ok else {"narrow": (
-            "Admin App: GitHub refused to narrow a user token. Check it has Administration, Contents and Pull requests "
+            "Admin App: GitHub refused to narrow a user token. Check it has Contents and Pull requests "
             "(Read and write), is installed on the repo and on ta-policy, and that the client secret in the broker is current.")})
 
     async def run(self) -> None:

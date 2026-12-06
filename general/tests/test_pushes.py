@@ -102,7 +102,7 @@ async def test_unconfined_repo_gets_no_write_token_and_one_notice(rig):
     assert rig.write_tokens() == []  # only a read-only look was ever minted
     await rig.p.token_for("octo/a", "s")
     notes = [n for n in rig.p.feed() if n["id"] == "nc-octo/a"]
-    assert len(notes) == 1 and "onboard apply octo/a" in notes[0]["text"]
+    assert len(notes) == 1 and "scripts/onboard.sh octo/a" in notes[0]["text"]
     assert any(e["event"] == "denied" and e["level"] == "push" for e in rig.events())
 
 

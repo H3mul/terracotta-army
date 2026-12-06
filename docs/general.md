@@ -199,9 +199,7 @@ locked, enforcement is active, and nothing but the repository admin role can byp
 refuses a repo with a workflow that would run with secrets on a `ta/**` push, unless policy accepts it
 (`accept_ci`). Unverifiable means refused; a failed re-check revokes the token (`ruleset-drift`). A refused,
 policy-eligible repo falls back to the approved tier if `write.allow` admits it, and the controller posts the fix.
-`onboard list|check|apply|template` (operator only; formerly `harden`) takes up to 20 repos and one fresh login. Per repo: install the Admin
-App if missing, write the rulesets with a token narrowed to administration on that repo, install the Pusher App once confined; every token
-is revoked at once. Once per batch: a PR on the policy repo adding the repos to `write.push.allow` (merge = approval; the Apps are installed by hand) and one chat notice. `scripts/onboard.sh` is the same flow with the operator's own `gh` login. Tokens sit in `push-tokens.json` (0600) until revoked.
+Onboarding (D21): `scripts/onboard.sh` pipes the operator's own `gh` OAuth token to `onboard apply --token-stdin`; the broker writes the rulesets, reads them back (an OAuth token sees the bypass lists, so the verdict is recorded then), adds the repo to the Pusher and Reader installations (only an OAuth token may), and opens one policy PR (merge = approval). The token is held for the call only. `onboard list|check|template` are read-only; the Admin device-flow `apply` is off unless `TG_ONBOARD_DEVICE_FLOW=1`. Tokens sit in `push-tokens.json` (0600) until revoked.
 The admin can still push `main`; the bot cannot push it or merge a pull request, so the PR merge is the boundary.
 
 `ws ci` reads the HEAD commit's check runs and statuses with the push token (needs `write.push.ci_read`), prints annotations and a bounded, sanitised log tail for failures; the log is fetched from GitHub's signed URL without the token. `ws pr` pushes a `ta/*` branch, opens the PR and calls `POST /v1/notify {kind, repo, number}`; the broker reads the PR from

@@ -44,7 +44,7 @@ def build(profile: Profile) -> list[dict]:
 def _bypass_ok(rs: dict, profile: Profile, attested: bool = False) -> bool:
     actors = rs.get("bypass_actors")
     if not isinstance(actors, list):
-        return attested  # not shown to us: only the Admin App's own read (onboarding) can tell
+        return attested  # not shown to us: only the operator's own token read at onboarding can tell
     return all(profile.bypass_admin and a.get("actor_type") == "RepositoryRole" and a.get("actor_id") == ADMIN_ROLE
                for a in actors)
 

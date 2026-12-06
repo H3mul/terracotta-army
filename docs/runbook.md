@@ -15,15 +15,15 @@ On the GitHub account or organisation that owns the repositories:
 7. Install the App on the account and choose the repositories it may ever see (the policy narrows further, but the App's installation is the outer limit).
    "All repositories" also covers repositories and forks you create later (checked: narrowed tokens still come back as `selected`), but then a leaked key reads every private repository you own, and only the policy narrows it. "Only select repositories" keeps GitHub's own limit.
 
-### The Admin App (needed for `grant write` and `onboard`)
+### The Admin App (needed for `grant write`)
 
 A second App with **no private key**, used only through your own login on your phone:
 
-1. Same steps, but repository permissions **Administration: Read and write**, **Contents: Read and write** and **Pull requests: Read and write**, and tick **Enable Device Flow**.
+1. Same steps, but repository permissions **Contents: Read and write** and **Pull requests: Read and write**, and tick **Enable Device Flow**.
 2. Leave **Expire user authorization tokens** enabled.
 3. Generate a **client secret**; do **not** generate a private key. The secret alone gives no access (it only narrows and revokes tokens a login already made).
-4. Install it on `ta-policy` and on every repository you will onboard (GitHub does not let `onboard` add repos to an installation for you; see "Installing the Apps"). The Admin App can be installed on *all repositories* (it has no key); keep the Pusher on selected repositories. Its tokens are one repository at a time, phone-approved, and the broker narrows each to what the job needs (`contents` and `pull_requests` for a write, `administration` alone for the rulesets; `contents` and `pull_requests` on `ta-policy` for the policy PR).
-5. Give the broker its Client ID and the client secret (`TG_GITHUB_APP_ADMIN_*`). Without both, `grant write` and `onboard` are off.
+4. Install it on *all repositories* once (it has no key and no Administration permission, D21; a phone login per use is its only route). Keep the Pusher on selected repositories; `scripts/onboard.sh` adds each repo to it. Its tokens are one repository at a time, phone-approved, and the broker narrows each to what the job needs (`contents` and `pull_requests` for a write, `administration` alone for the rulesets; `contents` and `pull_requests` on `ta-policy` for the policy PR).
+5. Give the broker its Client ID and the client secret (`TG_GITHUB_APP_ADMIN_*`). Without both, `grant write` is off.
 
 ### The Pusher App (unattended pushes to `ta/**`)
 
@@ -105,18 +105,15 @@ notify:
   routes: [{repos: ["myname/web*"], channel: web-prs}]   # PR links go to this channel; no route: the controller's default
 ```
 
-Onboard repos with `onboard` over SSH (one phone login covers up to 20 repos):
+Onboard repos with `scripts/onboard.sh OWNER/REPO...` on your own computer (set `BROKER_SSH='ssh -p 2222 ta@host'`; up to 20 repos). It is only the OAuth provider: after a confirmation it pipes `gh auth token` to `onboard apply --token-stdin` on the broker, which does the work in one call. After the policy PR merges, the agent's pushes to `ta/**` are served with no approval; a repo that is not onboarded still goes through the approved tier (card, phone login, one grant). The broker, per repo:
 
-- `onboard list`: every Pusher repo and whether it is confined, or why not.
-- `onboard check OWNER/REPO...`: a dry run (no login): the rulesets it would write, the Apps it would install, branches outside `ta/**` that become admin-only, and workflows that would run with secrets on `ta/**`.
-- `onboard apply OWNER/REPO...`: prints the repo list and what approving implies, then a code to enter on your phone. Per repo the broker installs the Admin App if missing, writes the rulesets `ta-confinement` (branches) and `ta-confinement-tags`, re-reads them, and only then installs the Pusher App; every token is revoked at once. Once for the whole batch it opens **one pull request** on `ta-policy` adding the repos to `write.push.allow`: merging it is what turns unattended pushes on (about 30 seconds after the broker sees the file). It also posts one chat notice with the list and the PR link. Repos already matched by `allow`, critical or denied repos get no entry, and the printout says why.
-- `onboard template`: prints the ruleset JSON from the live profile; `scripts/onboard.sh` uses it.
+1. writes `ta-confinement` and `ta-confinement-tags`, reads them back, and records whether the bypass lists match the profile (an OAuth `repo` token can read them; the Pusher's cannot);
+2. if confined, adds the repo to the Pusher and Reader installations (`PUT /user/installations/ID/repositories/REPO_ID`: only an OAuth token may make this call; an App token gets 403). An installation set to all repositories needs nothing;
+3. once for the batch, opens one pull request on the policy repo (`TG_POLICY_REPO`, `TG_POLICY_FILE`) adding the repos to `write.push.allow`. Merging it turns pushes on (about 30 seconds after the broker sees the file), and the chat gets one notice.
 
-**Requested by the agent (a chat card).** From the workspace the agent can run `ws onboard request OWNER/REPO...` (then `ws onboard status ID`). It starts the same login, but the code goes to a card in the approvals channel, not to the agent: the card names the repos and says what approving does (writes the `ta/**` rulesets; no App installs, no policy change). Only repos already allowed by `write.push.allow` (and not denied or critical) with the Pusher App installed are accepted, at most 5, one open request at a time, 10 a day; the policy is checked again after you approve. The agent sees only a generic refusal. The Admin App must already be on the repo (this path never installs). New repos still go through `onboard apply` from your SSH session.
+The token is your own `gh` login: the broker checks it belongs to an operator (`TG_OPERATOR_GITHUB_USERS`), holds it in memory for the call, and never logs, audits, stores or revokes it. The script prints what it will do before it sends anything; read it first. The Admin App is installed on all repositories once and has no Administration permission (D21).
 
-The policy PR needs `TG_POLICY_REPO` (`owner/ta-policy`) and optionally `TG_POLICY_FILE` (default `deploy/broker.yaml`); the Admin App must be installed on that repo. Without `TG_POLICY_REPO` the repos are onboarded but you add them to `write.push.allow` yourself. The edit is one inserted line (comments stay); a file whose `write.push.allow` list the broker cannot edit safely gets no PR and the printout gives the line to add. A `notify.routes` entry is added by hand.
-
-**From your own computer (no broker).** `scripts/onboard.sh OWNER/REPO [--admin-installation ID] [--pusher-installation ID]` does the same with your `gh` login (admin on the repo, write on `ta-policy`): ruleset JSON from the broker (`ssh ... onboard template`, or `TEMPLATE=file.json`), `gh api` to create or update the rulesets, `gh api -X PUT /user/installations/ID/repositories/REPO_ID` for the installs when you give the ids (GitHub's settings page shows them in the URL), and `gh pr create` for the `ta-policy` change. It is a plain script: read it before running it.
+Other commands over SSH (no login): `onboard list` (every Pusher repo, confined or why not), `onboard check OWNER/REPO...` (dry run: rulesets it would write, branches outside `ta/**` that become admin-only, workflows that would run with secrets on `ta/**`), `onboard template`. The Admin device-flow `onboard apply` (no `--token-stdin`) and `ws onboard request` (its chat card) are **off** unless `TG_ONBOARD_DEVICE_FLOW=1`; they need an Admin App with Administration, which D21 no longer grants. A `notify.routes` entry is added by hand.
 
 The rulesets lock every branch and tag outside `ta/**` (create, update, delete, force-push) for everyone except the
 repository admin role, which is you: you can still push to `main` and override. The bot is not an admin, so it can neither push
@@ -140,9 +137,10 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 | `TG_POLICY_PATH` | path to the mounted policy file (`broker.yaml` from `ta-policy`); polled and applied on change |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
 | `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the App's Client ID, and the path to its PEM |
-| `TG_GITHUB_APP_ADMIN_CLIENT_ID`, `TG_GITHUB_APP_ADMIN_SECRET_PATH` | the Admin App's Client ID, and the path to a file holding its client secret (both, or `grant write` and `onboard` are off) |
+| `TG_GITHUB_APP_ADMIN_CLIENT_ID`, `TG_GITHUB_APP_ADMIN_SECRET_PATH` | the Admin App's Client ID, and the path to a file holding its client secret (both, or `grant write` is off) |
 | `TG_GITHUB_APP_PUSHER_CLIENT_ID`, `TG_GITHUB_APP_PUSHER_KEY_PATH` | the Pusher App's Client ID and the path to its PEM (both, or the push tier is off). Its tokens are kept in `push-tokens.json` beside the state file (`TG_PUSH_TOKENS_PATH`) and revoked at start |
-| `TG_POLICY_REPO`, `TG_POLICY_FILE` | optional: `owner/ta-policy` and the file in it (default `deploy/broker.yaml`); `onboard` opens its policy PR there |
+| `TG_POLICY_REPO`, `TG_POLICY_FILE` | optional: `owner/ta-policy` and the file in it (default `deploy/broker.yaml`); `onboard apply` opens its policy PR there (off when unset: add the repos to `write.push.allow` yourself) |
+| `TG_ONBOARD_DEVICE_FLOW` | `1` turns the legacy Admin device-flow `onboard apply` and `ws onboard request` back on (default off; needs an Admin App with Administration) |
 | `TG_WRITE_TOKENS_PATH` | where live write tokens are kept until revoked (default `write-tokens.json` beside `TG_STATE_PATH`; 0600, broker volume only). Read and standing tokens are kept the same way in `read-tokens.json` beside it, and everything in it is revoked at start |
 | `TG_CONTROLLER_IDENTITY` | the one ServiceAccount (`system:serviceaccount:<ns>:<name>`) allowed to read `/c/v1/pending`; unset, that route refuses everyone |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`): the default owner of every critical repo, so those need no CODEOWNERS file |

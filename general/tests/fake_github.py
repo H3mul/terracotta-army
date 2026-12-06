@@ -85,7 +85,12 @@ class FakeGitHub:
             return False
 
     def _bearer(self, req) -> dict | None:
-        t = self.tokens.get(req.headers["authorization"].split(" ", 1)[1])
+        bearer = req.headers["authorization"].split(" ", 1)[1]
+        u = self.users.get(bearer)
+        if u and u.get("oauth") and not u["revoked"]:  # an operator's own OAuth token (gh): not narrowable, sees everything
+            return {"repos": {n for _l, ns in self.inst.values() for n in ns}, "inst": 0, "revoked": False,
+                    "perms": {"administration": "write", "contents": "write", "pull_requests": "write", "metadata": "read"}}
+        t = self.tokens.get(bearer)
         return t if t and not t["revoked"] and t["inst"] not in self.suspended else None
 
     def approve(self, how: str = "approved") -> None:
