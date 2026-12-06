@@ -29,7 +29,7 @@ A second App with **no private key**, used only through your own login on your p
 
 A third App, whose **private key the broker holds** and whose permissions stop short of administration:
 
-1. Repository permissions **Contents: Read and write** and **Pull requests: Read and write** only. Never Administration, Workflows or Secrets; without Workflows GitHub also refuses any push that touches `.github/workflows/**`. Device flow off.
+1. Repository permissions **Contents: Read and write** and **Pull requests: Read and write** only. Optionally **Checks**, **Actions** and **Statuses: Read-only** so the agent can see CI on its pull requests (turn on `write.push.ci_read`; add them to the App first, and each installation owner must accept the change, or every token mint fails). Never Administration, Workflows or Secrets; without Workflows GitHub also refuses any push that touches `.github/workflows/**`. Device flow off.
 2. Generate a **private key** (PEM). It is a standing credential: the broker mints a 1-hour, one-repo token from it with no prompt, but only for a repo whose rulesets confine the bot to `ta/**` (see "Unattended pushes"). No client secret is needed.
 3. Install it only on the repositories the agent may push to unattended. Give the broker its Client ID and key path (`TG_GITHUB_APP_PUSHER_*`); without them the push tier is off.
 
@@ -95,6 +95,7 @@ tier if `write.allow` admits it, and a chat notice names the fix.
 write:
   push:
     allow: ["myname/*"]      # eligible repos; `critical` repos are never in it
+    ci_read: false           # true: push tokens also read checks, Actions runs and statuses (log text can contain what CI printed)
     auto_install: true       # onboard adds the Admin and Pusher Apps to a repo it onboards (false: you install them by hand)
     accept_ci: []            # repos whose workflows may run with secrets on ta/** (your decision, recorded here)
     per_repo_per_day: 24
