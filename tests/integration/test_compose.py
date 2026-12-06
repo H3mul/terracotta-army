@@ -646,3 +646,24 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     assert h.op("resume")[0] == 0
     wait_for(lambda: h.cred("octo/work", username="writer")[0] == 200, "push after resume")
     assert "revoked 1" in h.op("revoke", "octo/work", "write")[1] and write_tokens(h) == []
+
+
+def test_30_a_workspace_onboard_request_posts_a_card_and_the_login_applies_it(h):
+    before = len(mattermost(h))
+    seen = h.state()["devices"]
+    r = h.sh("ws onboard request octo/work octo/nowhere")  # the second is not in write.push.allow: the whole request is refused
+    assert r.returncode != 0 and "not requested" in r.stderr and "octo/nowhere" not in r.stderr, r.stdout + r.stderr
+    assert h.state()["devices"] == seen and len(mattermost(h)) == before
+    r = h.sh("ws onboard request octo/work")
+    m = __import__("re").search(r"\(([0-9a-f]{8})\)", r.stdout)
+    assert r.returncode == 0 and m, r.stdout + r.stderr
+    wait_for(lambda: len(list(mattermost(h).values())[before:]) == 2, "the card and the code")
+    card, code = list(mattermost(h).values())[before:]
+    assert "octo/work" in card["message"] and "No Apps are installed" in card["message"] and code["message"] == "ABCD-1234"
+    assert "pending" in h.sh(f"ws onboard status {m[1]}").stdout
+    phone(h)
+    wait_for(lambda: "done" in h.sh(f"ws onboard status {m[1]}").stdout, "the onboarding to finish")
+    assert "octo/work: hardened" in h.sh(f"ws onboard status {m[1]}").stdout
+    wait_for(lambda: list(mattermost(h).values())[before]["edits"] == 1, "the card to be edited")
+    wait_for(lambda: list(mattermost(h).values())[before + 1]["deleted"], "the used code to be removed")
+    assert h.state()["users_live"] == 0

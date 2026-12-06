@@ -1,6 +1,7 @@
 import asyncio
 import io
 import json
+import time
 
 import pytest
 from fake_github import FakeGitHub, new_keypair
@@ -190,3 +191,33 @@ def test_onboard_takes_at_most_twenty_repos(rig):
         too_many = [f"octo/r{i}" for i in range(21)]
         assert admin.post("/admin/onboard", json={"repos": too_many}).status_code == 400
         assert admin.post("/admin/onboard", json={"repos": []}).status_code == 400
+
+
+def test_workspace_onboard_request_card_and_status(rig):
+    b, fake, sb = rig
+    r = sb.post("/v1/onboard", headers=H, json={"repos": ["octo/a", "octo/legacy"]})
+    assert r.status_code == 202
+    rid = r.json()["request"]
+    assert "user_code" not in r.text  # the code goes to the operator's chat only
+    assert [c["request"] for c in b.hardens.pending_cards()["pending"]] == [rid]
+    for _ in range(200):  # the flow runs on the test client's own loop; the fake phone approves at once
+        out = sb.get(f"/v1/onboard/{rid}", headers=H).json()
+        if out["state"] != "pending":
+            break
+        time.sleep(0.02)
+    assert out["state"] == "done" and set(out["results"]) == {"octo/a", "octo/legacy"}
+    assert len(fake.rulesets["octo/a"]) == 2
+    assert sb.get("/v1/onboard/00000000", headers=H).status_code == 404
+
+
+def test_workspace_onboard_request_refusals_are_generic_and_audited(rig):
+    b, _f, sb = rig
+    assert sb.post("/v1/onboard", headers=H, json={"repos": ["nope"]}).status_code == 400
+    assert sb.post("/v1/onboard", headers=H, json={"repos": []}).status_code == 400
+    r = sb.post("/v1/onboard", headers=H, json={"repos": ["other/x"]})  # not allowed by policy
+    assert r.status_code == 403 and "other/x" not in r.text and "write.push" not in r.text
+    assert sb.post("/v1/onboard", headers={**H, "Authorization": "Bearer bad"}, json={"repos": ["octo/a"]}).status_code == 401
+    # an operator-started request is not readable from the workspace
+    with TestClient(admin_app(b)) as admin:
+        rid = admin.post("/admin/onboard", json={"repos": ["octo/a"], "apply": True}).json()["id"]
+    assert sb.get(f"/v1/onboard/{rid}", headers=H).status_code == 404

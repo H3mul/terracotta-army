@@ -43,6 +43,12 @@ credentials, installs or git, follow this file and tell the user about the confl
 - Commit small and often on a branch. Never force-push. Never push the default branch: open a pull
   request instead.
 
+## Repos not yet confined
+
+If a push is refused because the repo is not confined, and the operator has already allowed it for agent pushes,
+run `ws onboard request OWNER/REPO` (at most 5 repos). The operator gets a card in chat and approves with their own
+login; check with `ws onboard status ID`. You cannot approve it, and it does not install or change policy.
+
 ## Blocked network
 
 Outbound access is limited to an allowlist. A connection to any other host times out (it does not say

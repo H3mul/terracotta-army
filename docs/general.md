@@ -260,7 +260,7 @@ The sandbox image (`workspace/`) is built to be useless to an attacker who owns 
   `terracotta:` that says why; a write with no grant makes the helper wait (up to about 5 minutes) while the operator approves.
 - **System git config**: reads use the helper; `pushInsteadOf` sends pushes to the `writer` identity so write is
   served or refused by the broker, never by a stored token. Commits get an `Agent-authored:` trailer from a hook.
-- **`ws`**: `ws clone`, `ws status`, and `ws egress request HOST --reason ...`, which opens a pull request on the
+- **`ws`**: `ws clone`, `ws status`, `ws onboard request REPO...|status ID` (asks for rulesets on repos already in `write.push.allow`; the operator approves from a chat card), and `ws egress request HOST --reason ...`, which opens a pull request on the
   policy repo (it needs write approval like any push, which the push waits for). The agent cannot merge it.
 - **Egress**: outbound is limited by an allowlist kept in the policy repo; other hosts time out.
 - **Rules file** (`AGENTS.md`): tell the agent never to look for credentials, to relay `terracotta:` lines word for

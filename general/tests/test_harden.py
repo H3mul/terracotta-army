@@ -57,8 +57,8 @@ class Rig:
     async def _lookup(self, repo):  # the Reader sees the repo (stands in for an App that already covers it)
         return self.fake.repo_id(repo)
 
-    async def apply(self, repo="octo/a"):
-        rid, dc = await self.h.begin(repo if isinstance(repo, list) else [repo], "operator")
+    async def apply(self, repo="octo/a", sandbox=False):
+        rid, dc = await self.h.begin(repo if isinstance(repo, list) else [repo], "operator", sandbox=sandbox)
         await asyncio.gather(*self.h._flows.values(), return_exceptions=True)
         return self.h.status(rid), dc
 
@@ -309,3 +309,69 @@ async def test_batch_limits_and_duplicates(tmp_path):
     with pytest.raises(PermissionError, match="already has an onboarding approval open"):
         await r.h.begin(["octo/b"], "operator")
     await r.h.cancel_all()
+
+
+# ---- a request from the workspace (D12b): chat card, rulesets only, tight limits
+
+
+@sync
+async def test_workspace_request_shows_a_card_and_writes_rulesets_only(tmp_path):
+    r = Rig(tmp_path, policy_repo="octo/ta-policy")
+    rid, dc = await r.h.begin(["octo/a", "octo/b"], "sandbox", sandbox=True)
+    [card] = r.h.pending_cards()["pending"]
+    assert card["request"] == rid and card["user_code"] == dc.user_code and card["repos"] == ["octo/a", "octo/b"]
+    text = " ".join(card["card"]["lines"])
+    assert "octo/a, octo/b" in text and "No Apps are installed and no policy change" in text
+    await asyncio.gather(*r.h._flows.values())
+    st = r.h.status(rid)
+    assert st["state"] == "done" and all(v == "hardened" for v in st["results"].values())
+    assert len(r.fake.rulesets["octo/a"]) == 2 and not r.fake.commits and not r.fake.pulls  # no policy PR
+    assert r.h.pending_cards() == {"pending": [], "resolved": [{"request": rid, "outcome": "approved"}]}
+    assert r.live() == []
+
+
+@sync
+async def test_workspace_request_that_is_denied_resolves_with_a_reason(tmp_path):
+    r = Rig(tmp_path, outcome="denied")
+    rid, _ = await r.h.begin(["octo/a"], "sandbox", sandbox=True)
+    await asyncio.gather(*r.h._flows.values())
+    [res] = r.h.pending_cards()["resolved"]
+    assert res["request"] == rid and res["outcome"] != "approved" and not r.fake.rulesets.get("octo/a")
+
+
+@sync
+async def test_workspace_request_limits(tmp_path):
+    r = Rig(tmp_path, policy=Policy.load("write: {push: {allow: ['octo/a', 'octo/b'], deny: ['octo/b']}}"))
+    for bad in (["octo/a"] * 1 + [f"octo/x{i}" for i in range(5)], ["octo/b"], ["octo/zz"]):  # too many; denied; not allowed
+        with pytest.raises(PermissionError):
+            await r.h.begin(bad, "sandbox", sandbox=True)
+    assert not r.fake.devices
+    await r.h.begin(["octo/a"], "sandbox", sandbox=True)
+    with pytest.raises(PermissionError, match="already open"):  # one open request at a time
+        await r.h.begin(["octo/a"], "sandbox", sandbox=True)
+    await asyncio.gather(*r.h._flows.values())
+
+
+@sync
+async def test_workspace_request_needs_the_pusher_and_has_a_daily_cap(tmp_path):
+    r = Rig(tmp_path)
+    r.fake.hidden["pusher"] = {"octo/a"}
+    with pytest.raises(PermissionError, match="Pusher App is not installed"):
+        await r.h.begin(["octo/a"], "sandbox", sandbox=True)
+    for _ in range(10):
+        await r.h.begin(["octo/b"], "sandbox", sandbox=True)
+        await asyncio.gather(*r.h._flows.values())
+    with pytest.raises(PermissionError, match="daily limit"):
+        await r.h.begin(["octo/b"], "sandbox", sandbox=True)
+    r.clk.t += 86401
+    await r.h.begin(["octo/b"], "sandbox", sandbox=True)
+    await asyncio.gather(*r.h._flows.values())
+
+
+@sync
+async def test_workspace_request_rechecks_policy_after_approval(tmp_path):
+    r = Rig(tmp_path)
+    rid, _ = await r.h.begin(["octo/a"], "sandbox", sandbox=True)
+    r.policy = Policy.load("write: {push: {allow: ['octo/*'], deny: ['octo/a']}}")  # tightened while waiting
+    await asyncio.gather(*r.h._flows.values())
+    assert r.h.status(rid)["state"] == "failed" and not r.fake.rulesets.get("octo/a")

@@ -178,6 +178,9 @@ def sandbox_app(b: Broker) -> Starlette:
         if isinstance(who, JSONResponse):
             return who
         out = b.writes.pending_cards() if b.writes else {"pending": [], "resolved": []}
+        if b.hardens:
+            more = b.hardens.pending_cards()
+            out = {"pending": out["pending"] + more["pending"], "resolved": out["resolved"] + more["resolved"]}
         return JSONResponse({**out, "notices": (b.pushes.feed() if b.pushes else []) + (b.hardens.feed() if b.hardens else [])})
 
     async def notify(request: Request) -> JSONResponse:
@@ -199,8 +202,42 @@ def sandbox_app(b: Broker) -> Starlette:
                                 status_code=403)
         return JSONResponse({"posted": True})
 
+    async def onboard(request: Request) -> JSONResponse:
+        """The agent asks for repos to be onboarded; the operator approves with a card in chat and a phone login."""
+        who = await authenticate(b, request)
+        if isinstance(who, JSONResponse):
+            return who
+        d = await _body(request)
+        raw = d.get("repos") if d is not None else None
+        repos = [_valid_repo(x) for x in raw] if isinstance(raw, list) and 1 <= len(raw) <= MAX_REPOS else []
+        if not repos or None in repos:
+            return _refuse(b, 400, f"body must be JSON: repos, 1 to {MAX_REPOS} owner/name", caller=who)
+        if b.hardens is None or (b.life and b.life.stopped):
+            return JSONResponse({"hint": "onboarding is not available right now"}, status_code=403)
+        try:
+            rid, _ = await b.hardens.begin([r for r in repos if r], who, sandbox=True)
+        except PermissionError as e:
+            b.audit.write("denied", level="onboard", caller=who, reason=str(e)[:200])
+            return JSONResponse({"hint": "request refused: the repos must already be allowed for agent pushes with the Pusher "
+                                         "App installed; at most 5, one open request at a time, a daily limit"}, status_code=403)
+        except GitHubError:
+            return JSONResponse({"hint": "onboarding could not be started"}, status_code=502)
+        return JSONResponse({"request": rid, "state": "pending",
+                             "hint": "a card is waiting in chat for the operator; check with `ws onboard status ID`"}, status_code=202)
+
+    async def onboard_status(request: Request) -> JSONResponse:
+        who = await authenticate(b, request)
+        if isinstance(who, JSONResponse):
+            return who
+        st = b.hardens.sandbox_status(request.path_params["rid"]) if b.hardens else None
+        if st is None:
+            return JSONResponse({"error": "unknown request"}, status_code=404)
+        return JSONResponse({"request": st["id"], "state": st["state"], "results": st["results"]})
+
     return Starlette(routes=[
         Route("/healthz", healthz),
+        Route("/v1/onboard", onboard, methods=["POST"]),
+        Route("/v1/onboard/{rid}", onboard_status),
         Route("/v1/credential", credential, methods=["POST"]),
         Route("/v1/notify", notify, methods=["POST"]),
         Route("/v1/status", status),

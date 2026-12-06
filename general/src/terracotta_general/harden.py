@@ -26,6 +26,8 @@ from terracotta_general.requests import APPROVAL_WINDOW
 
 ADMIN_PERMS = {"administration": "write"}
 MAX_REPOS = 20
+SANDBOX_MAX_REPOS = 5  # a request from the workspace (D12b): small, and only for repos already allowed
+SANDBOX_DAILY = 10  # requests per rolling day
 
 
 class Hardens:
@@ -42,6 +44,10 @@ class Hardens:
         self._notices: dict[str, str] = {}
         self._flows: dict[str, asyncio.Task] = {}
         self._state: dict[str, dict] = {}  # request id -> {repos, state, reason, results, pr}
+        self._codes: dict[str, DeviceCode] = {}  # open sandbox-requested approvals: the chat card shows the code
+        self._done: dict[str, str] = {}  # closed sandbox-requested approvals -> "approved" or a short reason
+        self._asked: list[float] = []  # when sandbox requests were made
+        self._asked_rids: set[str] = set()  # the workspace may read only its own requests
 
     async def dry_run(self, repo: str) -> dict:
         """What `apply` would change, with no login: the survey, and the rulesets it would write."""
@@ -56,12 +62,31 @@ class Hardens:
                 "will_write": [b["name"] for b in ruleset.build(pol.write.push.profile)],
                 "auto_install": pol.write.push.auto_install, "pusher_installed": await self._pushes.covers(repo)}
 
-    async def begin(self, repos: list[str], caller: str) -> tuple[str, DeviceCode]:
+    async def _sandbox_gate(self, repos: list[str]) -> None:
+        """Limits for a request that did not start at the operator's SSH session (D12b)."""
+        if len(repos) > SANDBOX_MAX_REPOS:
+            raise PermissionError(f"a workspace request takes at most {SANDBOX_MAX_REPOS} repos")
+        if self._codes:
+            raise PermissionError("a workspace onboarding request is already open")
+        now = self._clock()
+        self._asked = [t for t in self._asked if now - t < 86400]
+        if len(self._asked) >= SANDBOX_DAILY:
+            raise PermissionError(f"daily limit of {SANDBOX_DAILY} workspace requests reached")
+        for r in repos:  # nothing is installed or proposed on this path, so the repo must be ready for it
+            d = self._policy().push_eligible(r)
+            if not d.allowed:
+                raise PermissionError(f"{r}: {d.reason}")
+            if not await self._pushes.covers(r):
+                raise PermissionError(f"{r}: the Pusher App is not installed on it")
+
+    async def begin(self, repos: list[str], caller: str, sandbox: bool = False) -> tuple[str, DeviceCode]:
         repos = list(dict.fromkeys(r.lower() for r in repos))
         if not 1 <= len(repos) <= MAX_REPOS:
             raise PermissionError(f"onboard takes 1 to {MAX_REPOS} repos at a time")
         if self._paused():
             raise PermissionError("emergency stop is active")
+        if sandbox:
+            await self._sandbox_gate(repos)
         busy = {r for v in self._state.values() if v["state"] == "pending" for r in v["repos"]}
         if busy & set(repos):
             raise PermissionError(f"{min(busy & set(repos))} already has an onboarding approval open")
@@ -70,12 +95,42 @@ class Hardens:
         self._state[rid] = {"repos": repos, "state": "pending", "reason": "", "results": {}, "pr": ""}
         for r in repos:
             self._audit.write("harden", request=rid, repo=r, state="started", caller=caller)
-        self._flows[rid] = asyncio.create_task(self._finish(rid, repos, dc))
+        if sandbox:
+            self._codes[rid] = dc
+            self._asked_rids.add(rid)
+            self._asked.append(self._clock())
+        self._flows[rid] = asyncio.create_task(self._finish(rid, repos, dc, sandbox))
         return rid, dc
+
+    def pending_cards(self) -> dict:
+        """The chat cards for open workspace requests, from validated values only (never sandbox text)."""
+        cards = []
+        for rid, dc in self._codes.items():
+            repos = self._state[rid]["repos"]
+            cards.append({
+                "request": rid, "repo": repos[0], "repos": repos, "level": "onboard",
+                "verification_uri": dc.verification_uri, "user_code": dc.user_code,
+                "expires_at": int(self._clock() + APPROVAL_WINDOW),
+                "card": {"title": f"Allow unattended `ta/**` pushes on {len(repos)} repo(s)",
+                         "lines": [f"Repos: {', '.join(repos)}",
+                                   "Writes the rulesets: agents get `ta/**` only; main, tags and other branches stay admin-only.",
+                                   "No Apps are installed and no policy change is made.",
+                                   f"Open {dc.verification_uri} and enter {dc.user_code}."]},
+            })
+        return {"pending": cards, "resolved": [{"request": k, "outcome": v} for k, v in self._done.items()]}
+
+    def _close(self, rid: str, outcome: str) -> None:
+        if self._codes.pop(rid, None) is not None:
+            self._done[rid] = outcome
+            while len(self._done) > 50:
+                del self._done[next(iter(self._done))]
 
     def status(self, rid: str) -> dict | None:
         v = self._state.get(rid)
         return None if v is None else {"id": rid, **v}
+
+    def sandbox_status(self, rid: str) -> dict | None:
+        return self.status(rid) if rid in self._asked_rids else None
 
     @property
     def policy_repo(self) -> str:
@@ -89,7 +144,7 @@ class Hardens:
         while len(self._notices) > 20:
             del self._notices[next(iter(self._notices))]
 
-    async def _finish(self, rid: str, repos: list[str], dc: DeviceCode) -> None:
+    async def _finish(self, rid: str, repos: list[str], dc: DeviceCode, sandbox: bool = False) -> None:
         st = self._state[rid]
         try:
             user = await self._w.device_poll(dc, timeout=APPROVAL_WINDOW)
@@ -99,11 +154,11 @@ class Hardens:
                 if self._approvers and (await self._w.login(user)).lower() not in self._approvers:
                     raise GitHubError("approver-not-operator")
                 for repo in repos:
-                    good, text = await self._one(rid, repo, user)
+                    good, text = await self._one(rid, repo, user, sandbox)
                     st["results"][repo] = text
                     if good:
                         ok.append(repo)
-                if ok:
+                if ok and not sandbox:
                     pr = await self._policy_pr(rid, user, ok)
             finally:
                 for _ in range(3):  # ponytail: seconds of exposure, no ledger file; a crash here strands an 8h token (R29)
@@ -133,14 +188,18 @@ class Hardens:
             self._fail(rid, repos, "internal-error")
         finally:
             self._flows.pop(rid, None)
+            st = self._state[rid]
+            self._close(rid, "approved" if st["state"] == "done" else (st["reason"] or "failed")[:60])
 
-    async def _one(self, rid: str, repo: str, user: str) -> tuple[bool, str]:
+    async def _one(self, rid: str, repo: str, user: str, sandbox: bool = False) -> tuple[bool, str]:
         """One repo of a run: installs, rulesets, re-check. (rulesets written, one-line outcome); never raises GitHubError."""
         owner, name = repo.split("/", 1)
         tok, notes = None, []
         try:
             profile = self._policy().write.push.profile
-            auto = self._policy().write.push.auto_install
+            auto = self._policy().write.push.auto_install and not sandbox
+            if sandbox and not self._policy().push_eligible(repo).allowed:  # the policy may have changed while waiting
+                raise GitHubError("policy-forbids")
             if await self._w.installed_on(user, owner, name) is False:
                 if not auto:
                     raise GitHubError("admin-not-installed")

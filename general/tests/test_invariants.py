@@ -56,7 +56,8 @@ def rig(tmp_path):
 def test_I2_sandbox_api_has_no_way_to_start_approve_or_extend_a_grant(rig):
     b, *_ = rig
     paths = {r.path for r in sandbox_app(b).routes}
-    assert paths == {"/healthz", "/v1/credential", "/v1/notify", "/v1/status", "/c/v1/pending"}  # the sandbox may ask, never approve
+    # the sandbox may ask (a credential, an onboarding request: each waits for the operator's own login), never approve
+    assert paths == {"/healthz", "/v1/credential", "/v1/notify", "/v1/onboard", "/v1/onboard/{rid}", "/v1/status", "/c/v1/pending"}
     c = TestClient(sandbox_app(b))
     for p in ("/admin/grant", "/admin/stop", "/v1/grant", "/v1/approve"):
         assert c.post(p, headers=H, json={"repo": "octo/other", "hash": "x"}).status_code == 404
