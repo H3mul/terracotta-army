@@ -45,6 +45,8 @@ class FakeGitHub:
         self.writer_perms = {"contents": "write", "pull_requests": "write", "administration": "write"}  # the Admin App's ceiling
         self.devices: dict[str, dict] = {}  # device_code -> {user_code, state}
         self.users: dict[str, dict] = {}  # parent user tokens
+        self.app_perms: dict[str, str] | None = None  # served by GET /app; None: that route answers 404
+        self.inst_perms: dict[int, dict[str, str]] = {}  # what each installation accepted (default: the App's)
         self.check_runs: dict[str, list[dict]] = {}  # repo -> check runs served for any commit
         self.commit_statuses: dict[str, list[dict]] = {}
         self.logs: dict[str, str] = {}  # job id -> log text
@@ -301,10 +303,17 @@ class FakeGitHub:
         mine = self._writer(req, path)
         if mine is not None:
             return mine
+        if path == "/app":
+            if not self._app(req):
+                return httpx.Response(401)
+            if self.app_perms is None:  # not modelled: the broker draws no conclusion
+                return httpx.Response(404)
+            return httpx.Response(200, json={"slug": "ta-app", "owner": {"login": "octo", "type": "User"}, "permissions": self.app_perms})
         if path == "/app/installations":
             if not self._app(req):
                 return httpx.Response(401)
-            return httpx.Response(200, json=[{"id": i, "account": {"login": v[0]}, "suspended_at": "t" if i in self.suspended else None}
+            return httpx.Response(200, json=[{"id": i, "account": {"login": v[0], "type": "User"}, "suspended_at": "t" if i in self.suspended else None,
+                                              "permissions": self.inst_perms.get(i, self.app_perms or {})}
                                             for i, v in self.inst.items()])
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/installation", path)
         if m:

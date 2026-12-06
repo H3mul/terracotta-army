@@ -14,6 +14,7 @@ import httpx
 import uvicorn
 
 from terracotta_general.api import admin_app, apply_policy, sandbox_app
+from terracotta_general.appcheck import Watch
 from terracotta_general.audit import GENESIS, AuditError, AuditLog, repair_tail, resume_point
 from terracotta_general.auth import TokenReview
 from terracotta_general.broker import Broker
@@ -25,9 +26,9 @@ from terracotta_general.keys import KeyRefresher
 from terracotta_general.ledger import Ledger
 from terracotta_general.lifecycle import Lifecycle
 from terracotta_general.policy import Installed, Policy
-from terracotta_general.pushes import PushGrants
+from terracotta_general.pushes import CI_READ, PUSH_PERMS, PushGrants
 from terracotta_general.requests import RequestStore
-from terracotta_general.standing import StandingRead
+from terracotta_general.standing import READ_PERMS, StandingRead
 from terracotta_general.writes import WriteGrants
 
 POLICY_POLL = 30.0  # seconds between looks at the mounted policy file
@@ -99,6 +100,16 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
             hardens = Hardens(writer, pushes, active, audit, paused=lambda: life.stopped,
                               approvers=settings.operator_github_users, lookup=lookup,
                               policy_repo=settings.policy_repo or "", policy_file=settings.policy_file)
+    apps = {"reader": app, **({"pusher": pusher} if pusher else {})}
+
+    def expect(name: str) -> dict[str, str]:
+        return READ_PERMS if name == "reader" else {**PUSH_PERMS, **(CI_READ if active().write.push.ci_read else {})}
+
+    watch = Watch(apps, expect, audit)
+    for n, a in apps.items():
+        a.on_refused = lambda n=n: watch.poke(n)
+    if writes:
+        writer.on_scoped = watch.admin_result
     keys = None
     if settings.operator_github_users:
         keys = KeyRefresher(http or httpx.AsyncClient(timeout=10.0), list(settings.operator_github_users),
@@ -120,6 +131,7 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         pusher=pusher,
         pushes=pushes,
         hardens=hardens,
+        watch=watch,
         keys=keys,
     )
 
@@ -168,6 +180,8 @@ async def run(settings: Settings) -> None:
         tasks.append(asyncio.create_task(b.pushes.run()))
     if b.keys:
         tasks.append(asyncio.create_task(b.keys.run()))
+    if b.watch:
+        tasks.append(asyncio.create_task(b.watch.run()))
     try:
         await asyncio.gather(tcp.serve(), admin.serve())
     finally:

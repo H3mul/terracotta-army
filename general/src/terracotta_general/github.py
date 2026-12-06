@@ -38,6 +38,8 @@ class Installation:
     login: str
     suspended: bool = False
     selection: str = ""  # "all" (every repo of the account, now and later) or "selected"
+    permissions: dict[str, str] = field(default_factory=dict, compare=False, hash=False)  # what the owner accepted
+    org: bool = False  # the account is an organization
 
 
 _PEM = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY-----)(.*?)(-----END [A-Z ]*PRIVATE KEY-----)", re.DOTALL)
@@ -74,6 +76,11 @@ class App:
         self.client_id, self._key, self._http, self._base, self._clock = (
             client_id, private_key_pem, http, base, clock)
         self._audit, self._ops = audit, itertools.count(1)
+        self.on_refused: Callable[[], None] | None = None  # told when GitHub refuses a mint or the App's own lookup
+
+    def _refused(self) -> None:
+        if self.on_refused:
+            self.on_refused()
 
     def _log(self, event: str, op: str, state: str, **fields: str | int) -> None:
         """Write-ahead: `started` is logged before the call, `done` or `failed` after."""
@@ -108,10 +115,25 @@ class App:
                 raise GitHubError("github-refused")
             items = r.json()
             out += [Installation(i["id"], i["account"]["login"], bool(i.get("suspended_at")),
-                                  str(i.get("repository_selection", ""))) for i in items]
+                                  str(i.get("repository_selection", "")), dict(i.get("permissions") or {}),
+                                  i["account"].get("type") == "Organization") for i in items]
             if len(items) < 100:
                 return out
             page += 1
+
+    async def describe(self) -> dict:
+        """The App's own permissions and owner (`GET /app`). github-unauthorized: GitHub rejects the key or client id."""
+        r = await self._call("GET", "/app", self._app_jwt())
+        if r.status_code == 401:
+            raise GitHubError("github-unauthorized")
+        try:
+            if r.status_code != 200:
+                raise GitHubError("github-refused")
+            a = r.json()
+            return {"slug": a["slug"], "owner": a["owner"]["login"], "owner_type": a["owner"].get("type", ""),
+                    "permissions": dict(a.get("permissions") or {})}
+        except (KeyError, ValueError, TypeError, AttributeError):
+            raise GitHubError("github-bad-answer") from None
 
     async def repo_id(self, repo: str) -> int | None:
         """A repo's numeric id, when this App is installed on it (else None)."""
@@ -134,6 +156,7 @@ class App:
         if r.status_code == 404:
             raise GitHubError("github-not-installed")
         if r.status_code != 200:
+            self._refused()
             raise GitHubError("github-refused")
         return r.json()["id"]
 
@@ -164,6 +187,7 @@ class App:
         r = await self._call(
             "POST", f"/app/installations/{installation_id}/access_tokens", self._app_jwt(), json=body)
         if r.status_code != 201:
+            self._refused()
             raise GitHubError("github-refused")
         a = r.json()
         try:
@@ -288,6 +312,7 @@ class Writer:
         self.client_id, self._secret, self._http, self._base, self._web = (
             client_id, client_secret, http, base, web)
         self._clock, self._audit, self._sleep, self._ops = clock, audit, sleep, itertools.count(1)
+        self.on_scoped: Callable[[bool], None] | None = None  # told whether each token narrowing worked
 
     def _log(self, event: str, op: str, state: str, **fields: str | int) -> None:
         if self._audit:
@@ -372,7 +397,11 @@ class Writer:
         except GitHubError as e:
             self._log("mint_scoped", op, "failed", repo=f"{target}/{repo}".lower(),
                       reason=f"{e} {getattr(e, 'detail', '')}".strip())
+            if str(e) == "github-refused" and self.on_scoped:
+                self.on_scoped(False)
             raise
+        if self.on_scoped:
+            self.on_scoped(True)
         self._log("mint_scoped", op, "done", repo=f"{target}/{repo}".lower())
         return token
 

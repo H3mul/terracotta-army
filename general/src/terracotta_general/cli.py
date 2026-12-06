@@ -86,6 +86,8 @@ def status() -> None:
                    + ("  <- WARNING: every repo of the account, now and later, counts as installed" if broad else ""))
     if imp.get("read") or imp.get("write"):
         typer.echo("implied by installation: " + ", ".join(k for k in ("read", "write") if imp.get(k)))
+    for w in out.get("app_warnings", []):
+        typer.echo(f"APP SETUP: {w}")
     push = out.get("push", {})
     if push.get("enabled"):
         typer.echo(f"push tier: on ({len(push['tokens'])} live token(s)); onboard {'available' if push.get('onboard') else 'needs the Admin App'}")
