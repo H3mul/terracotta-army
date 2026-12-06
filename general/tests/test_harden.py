@@ -207,7 +207,7 @@ async def test_refused_install_fails_before_any_ruleset_write(tmp_path):
     r.fake.hidden["admin"].add("octo/a")
     r.fake.put_status = 403
     st, _ = await r.apply()
-    assert st["reason"] == "admin-install-refused" and r.fake.rulesets.get("octo/a", []) == [] and r.live() == []
+    assert st["reason"].startswith("admin-install-refused") and r.fake.rulesets.get("octo/a", []) == [] and r.live() == []
     assert '"install-refused"' in r.buf.getvalue()
 
 
@@ -236,7 +236,7 @@ async def test_a_repo_no_app_can_see_cannot_be_installed(tmp_path):
     r.fake.hidden["admin"].add("octo/a")
     r.h._lookup = None  # not even the Reader or Pusher covers it: GitHub offers no way to learn its id
     st, _ = await r.apply()
-    assert st["reason"] == "admin-install-refused" and r.fake.puts == []
+    assert st["reason"].startswith("admin-install-refused") and r.fake.puts == []
 
 
 @sync

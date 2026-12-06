@@ -495,11 +495,14 @@ class Writer:
 
     async def add_repo(self, user_token: str, installation_id: int, repo_id: int) -> bool:
         """Add a repo to an App installation with the operator's own authority (they need admin on the repo)."""
+        self.last_add = "no response"
         try:
             r = await self._send("PUT", f"{self._base}/user/installations/{installation_id}/repositories/{repo_id}",
                                  headers={"Authorization": f"Bearer {user_token}"})
         except GitHubError:
+            self.last_add = "no response"
             return False
+        self.last_add = f"HTTP {r.status_code}"  # the status only: GitHub's body is never copied out
         return r.status_code in (204, 304)
 
     async def revoke_user(self, token: Token | str) -> None:
