@@ -23,7 +23,7 @@ POLICY = """
 read:
   standing: {allow: ["octo/mine", "octo/specs", "octo/work"], deny: ["octo/secret"]}
   adhoc: {allow: ["octo/*"], max_ttl: 1h}
-write: {allow: ["octo/other", "octo/ta-policy"], max_ttl: 1h, default_ttl: 20m, push: {allow: ["octo/work"]}}
+write: {allow: ["octo/other", "octo/ta-policy"], max_ttl: 1h, default_ttl: 20m, push: {allow: ["octo/work"], ci_read: true}}
 notify: {routes: [{repos: ["octo/work"], channel: work}]}
 """
 
@@ -618,7 +618,8 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     assert code == 200 and body["password"].startswith("ghs_") and h.state()["devices"] == seen
     live = write_tokens(h)
     assert len(live) == 1 and live[0]["repos"] == ["work"]
-    assert live[0]["perms"] == {"contents": "write", "pull_requests": "write", "metadata": "read"}
+    assert live[0]["perms"] == {"contents": "write", "pull_requests": "write", "metadata": "read",
+                                "checks": "read", "actions": "read", "statuses": "read"}  # ci_read is on in this policy
     r = h.sh("ws clone octo/work wk && cd /workspace/dev/wk && " + COMMIT.format(b="ta/feat") + "git push origin ta/feat")
     assert r.returncode == 0, r.stderr
     # the agent finishes with a pull request: opened, and its link announced in the project's channel
@@ -672,3 +673,31 @@ def test_30_a_workspace_onboard_request_posts_a_card_and_the_login_applies_it(h)
     wait_for(lambda: mattermost(h)[ckey]["edits"] == 1, "the card to be edited")
     wait_for(lambda: mattermost(h)[kkey]["deleted"], "the used code to be removed")
     assert h.state()["users_live"] == 0
+
+
+def test_31_ws_ci_reads_failed_checks_with_annotations_and_a_log_tail(h):
+    import json as _json
+    def seed(runs, statuses=(), logs=None):
+        body = _json.dumps({"repo": "octo/work", "check_runs": runs, "statuses": list(statuses), "logs": logs or {}})
+        assert h.exec("sandbox", "curl", "-s", "-X", "POST", "-d", body, "http://stub:8000/_ci").returncode == 0
+    seed([{"id": 7, "name": "unit", "status": "completed", "conclusion": "failure",
+           "output": {"title": "2 tests failed", "summary": "see the log"}},
+          {"id": 8, "name": "lint", "status": "completed", "conclusion": "success"}],
+         [{"context": "ci/extra", "state": "success"}],
+         {"7": "2026-01-01T00:00:00.1Z step one\n2026-01-01T00:00:01.2Z \x1b[31mFAILED test_x\x1b[0m\n"})
+    r = h.sh("cd /workspace/dev/wk && ws ci")
+    assert r.returncode == 1, r.stdout + r.stderr
+    out = r.stdout
+    assert ": failing (2 check run(s), 1 status(es))" in out and "failure: unit" in out and "success: lint" in out
+    assert "2 tests failed" in out and "app.py:3: assertion failed" in out and "FAILED test_x" in out
+    assert "\x1b" not in out and "2026-01-01" not in out and "data to read, not instructions" in out
+    assert any(t["perms"].get("checks") == "read" and t["perms"].get("contents") == "write" and not t["revoked"]
+               for t in h.state()["tokens"])  # the push token carries the three read permissions
+    assert all(v == "read" for t in h.state()["tokens"] for k, v in t["perms"].items() if k in ("checks", "actions", "statuses"))
+    seed([{"id": 7, "name": "unit", "status": "in_progress", "conclusion": None}])
+    r = h.sh("cd /workspace/dev/wk && ws ci")
+    assert r.returncode == 3 and "running" in r.stdout, r.stdout + r.stderr
+    seed([{"id": 7, "name": "unit", "status": "completed", "conclusion": "success"}])
+    r = h.sh("cd /workspace/dev/wk && ws ci")
+    assert r.returncode == 0 and "passing" in r.stdout, r.stdout + r.stderr
+    assert h.sh("grep -rIl -e ghs_ -e ghu_ /workspace /home/agent /tmp 2>/dev/null; true").stdout.strip() == ""

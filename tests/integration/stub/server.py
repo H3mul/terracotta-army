@@ -45,6 +45,14 @@ async def tokenreview(request: Request) -> Response:
     return JSONResponse({"status": status}, status_code=201)
 
 
+async def set_ci(request: Request) -> Response:
+    """Seed what CI says for a repo: {repo, check_runs, statuses, logs}."""
+    d = await request.json()
+    fake.check_runs[d["repo"]], fake.commit_statuses[d["repo"]] = d.get("check_runs", []), d.get("statuses", [])
+    fake.logs.update(d.get("logs", {}))
+    return JSONResponse({"ok": True})
+
+
 async def state(_: Request) -> Response:
     return JSONResponse({
         "suspended": sorted(fake.suspended),
@@ -218,7 +226,8 @@ async def github(request: Request) -> Response:
         return await git_http(request)
     r = fake.handle(httpx.Request(request.method, str(request.url), headers=dict(request.headers),
                                   content=await request.body()))
-    return Response(r.content, r.status_code, media_type="application/json")
+    return Response(r.content, r.status_code, media_type="application/json",
+                    headers={k: v for k, v in r.headers.items() if k.lower() == "location"})
 
 
 app = Starlette(routes=[
@@ -227,6 +236,7 @@ app = Starlette(routes=[
     Route("/_protect", protect, methods=["POST"]),
     Route("/_approve", approve, methods=["POST"]),
     Route("/_keys", set_keys, methods=["POST"]),
+    Route("/_ci", set_ci, methods=["POST"]),
     Route("/_mm", mm_state),
     Route("/api/v4/users/me/teams", mm_teams),
     Route("/api/v4/teams/team1/channels/name/{name}", mm_channel),

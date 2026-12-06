@@ -127,7 +127,7 @@ the default branch nor merge a pull request. `onboard` cannot fix a workflow tha
 push: add `branches-ignore: ['ta/**']` to it, or list the repo under `accept_ci`. `status` and `check` show push tokens and why a repo is
 refused; `stop` revokes them and suspends the Pusher installations too.
 
-After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, branch under `ta/**`) and the
+With `write.push.ci_read: true` (and the Pusher App's read permissions, see above) the agent then runs `ws ci` to see its branch's checks and the log tail of failed ones, and fixes them on the same `ta/**` branch (exit codes: 0 passing, 1 failing, 3 running, 4 not readable). After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, branch under `ta/**`) and the
 controller posts its link to the project's channel, or the default one. Titles are posted as plain text only.
 
 ## 3. Run the broker
