@@ -29,7 +29,7 @@ A second App with **no private key**, used only through your own login on your p
 
 A third App, whose **private key the broker holds** and whose permissions stop short of administration:
 
-1. Repository permissions **Contents: Read and write** and **Pull requests: Read and write** only. Never Administration, Workflows or Secrets; without Workflows GitHub also refuses any push that touches `.github/workflows/**`. Device flow off.
+1. Repository permissions **Contents: Read and write** and **Pull requests: Read and write** only. Optionally **Checks**, **Actions** and **Statuses: Read-only** so the agent can see CI on its pull requests (turn on `write.push.ci_read`; add them to the App first, and each installation owner must accept the change, or every token mint fails). Never Administration, Workflows or Secrets; without Workflows GitHub also refuses any push that touches `.github/workflows/**`. Device flow off.
 2. Generate a **private key** (PEM). It is a standing credential: the broker mints a 1-hour, one-repo token from it with no prompt, but only for a repo whose rulesets confine the bot to `ta/**` (see "Unattended pushes"). No client secret is needed.
 3. Install it only on the repositories the agent may push to unattended. Give the broker its Client ID and key path (`TG_GITHUB_APP_PUSHER_*`); without them the push tier is off.
 
@@ -95,6 +95,7 @@ tier if `write.allow` admits it, and a chat notice names the fix.
 write:
   push:
     allow: ["myname/*"]      # eligible repos; `critical` repos are never in it
+    ci_read: false           # true: push tokens also read checks, Actions runs and statuses (log text can contain what CI printed)
     auto_install: true       # onboard adds the Admin and Pusher Apps to a repo it onboards (false: you install them by hand)
     accept_ci: []            # repos whose workflows may run with secrets on ta/** (your decision, recorded here)
     per_repo_per_day: 24
@@ -121,12 +122,14 @@ The policy PR needs `TG_POLICY_REPO` (`owner/ta-policy`) and optionally `TG_POLI
 The rulesets lock every branch and tag outside `ta/**` (create, update, delete, force-push) for everyone except the
 repository admin role, which is you: you can still push to `main` and override. The bot is not an admin, so it can neither push
 the default branch nor merge a pull request. `onboard` cannot fix a workflow that would run with secrets on a `ta/**`
+**App setup feedback.** The broker compares the Reader's and the Pusher's real permissions (`GET /app`) and what each installation has accepted with what it will ask for, at start, hourly, and at once (once a minute at most) after a refused token mint. A mismatch shows as `APP SETUP:` lines in `status`, an `app-warning` audit record, and a chat notice, each saying what to change by hand and where: a missing permission (for example Checks, Actions or Commit statuses when `ci_read` is on), a permission the Pusher must never hold (Administration, Workflows, Secrets) or the Reader holding write, an installation owner who has not accepted new permissions, or a key GitHub rejects. The Admin App has no key to inspect, so a refused narrowing raises a warning listing what to check, cleared by the next success. The sandbox only ever sees the generic refusal.
+
 **Installing the Apps.** With `auto_install: true` (the default), `onboard apply` also adds the repo to the Admin installation (before narrowing) and, only after the rulesets re-read as confined, to the Pusher installation, using your phone login; installations on *all repositories* need nothing. A repo that no App can see yet (a private repo none of Reader, Pusher, Admin covers) has no discoverable id, so onboard says `admin-install-refused`: add it to one installation by hand once. If GitHub refuses the install, the result names the App still missing and the audit records `install-refused`. Set `auto_install: false` to keep installs manual. (Unverified against real GitHub: probe 1.8 in `ta-branch-confined-write`.)
 
 push: add `branches-ignore: ['ta/**']` to it, or list the repo under `accept_ci`. `status` and `check` show push tokens and why a repo is
 refused; `stop` revokes them and suspends the Pusher installations too.
 
-After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, branch under `ta/**`) and the
+With `write.push.ci_read: true` (and the Pusher App's read permissions, see above) the agent then runs `ws ci` to see its branch's checks and the log tail of failed ones, and fixes them on the same `ta/**` branch (exit codes: 0 passing, 1 failing, 3 running, 4 not readable). After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, branch under `ta/**`) and the
 controller posts its link to the project's channel, or the default one. Titles are posted as plain text only.
 
 ## 3. Run the broker

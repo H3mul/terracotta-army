@@ -45,6 +45,11 @@ class FakeGitHub:
         self.writer_perms = {"contents": "write", "pull_requests": "write", "administration": "write"}  # the Admin App's ceiling
         self.devices: dict[str, dict] = {}  # device_code -> {user_code, state}
         self.users: dict[str, dict] = {}  # parent user tokens
+        self.app_perms: dict[str, str] | None = None  # served by GET /app; None: that route answers 404
+        self.inst_perms: dict[int, dict[str, str]] = {}  # what each installation accepted (default: the App's)
+        self.check_runs: dict[str, list[dict]] = {}  # repo -> check runs served for any commit
+        self.commit_statuses: dict[str, list[dict]] = {}
+        self.logs: dict[str, str] = {}  # job id -> log text
         self.pulls: list[dict] = []  # pull requests opened through the API
         self.device_interval = 5  # seconds the device endpoint tells clients to wait
         self.slow_downs = 0  # next N polls answer slow_down
@@ -253,6 +258,22 @@ class FakeGitHub:
             self.commits.append({"repo": repo, "path": m[2], "branch": body["branch"],
                                  "text": base64.b64decode(body["content"]).decode(), "sha": body.get("sha")})
             return httpx.Response(200, json={"commit": {"sha": "c" * 40}})
+        if path.startswith("/_blob/"):  # a signed log URL: refuses a request that carries credentials, like the real store
+            return httpx.Response(400) if "authorization" in req.headers else httpx.Response(200, text=self.logs.get(path[7:], ""))
+        m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/(?:commits/[0-9a-f]{40}/(check-runs|status)|check-runs/(\d+)/annotations|actions/jobs/(\d+)/logs)", path)
+        if m:
+            t = self._bearer(req)
+            ok = t and m[2] in t["repos"] and all(t["perms"].get(k) == "read" for k in ("checks", "actions", "statuses"))
+            if not ok:
+                return httpx.Response(404)
+            repo = f"{m[1]}/{m[2]}".lower()
+            if m[3] == "check-runs":
+                return httpx.Response(200, json={"check_runs": self.check_runs.get(repo, [])})
+            if m[3] == "status":
+                return httpx.Response(200, json={"statuses": self.commit_statuses.get(repo, [])})
+            if m[4]:
+                return httpx.Response(200, json=[{"path": "app.py", "start_line": 3, "message": "assertion failed"}])
+            return httpx.Response(302, headers={"Location": f"http://stub:8000/_blob/{m[5]}"})
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/pulls", path)
         if m and req.method == "POST":
             t = self._bearer(req)
@@ -282,10 +303,17 @@ class FakeGitHub:
         mine = self._writer(req, path)
         if mine is not None:
             return mine
+        if path == "/app":
+            if not self._app(req):
+                return httpx.Response(401)
+            if self.app_perms is None:  # not modelled: the broker draws no conclusion
+                return httpx.Response(404)
+            return httpx.Response(200, json={"slug": "ta-app", "owner": {"login": "octo", "type": "User"}, "permissions": self.app_perms})
         if path == "/app/installations":
             if not self._app(req):
                 return httpx.Response(401)
-            return httpx.Response(200, json=[{"id": i, "account": {"login": v[0]}, "suspended_at": "t" if i in self.suspended else None}
+            return httpx.Response(200, json=[{"id": i, "account": {"login": v[0], "type": "User"}, "suspended_at": "t" if i in self.suspended else None,
+                                              "permissions": self.inst_perms.get(i, self.app_perms or {})}
                                             for i, v in self.inst.items()])
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/installation", path)
         if m:

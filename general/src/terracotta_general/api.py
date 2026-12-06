@@ -181,7 +181,8 @@ def sandbox_app(b: Broker) -> Starlette:
         if b.hardens:
             more = b.hardens.pending_cards()
             out = {"pending": out["pending"] + more["pending"], "resolved": out["resolved"] + more["resolved"]}
-        return JSONResponse({**out, "notices": (b.pushes.feed() if b.pushes else []) + (b.hardens.feed() if b.hardens else [])})
+        return JSONResponse({**out, "notices": (b.pushes.feed() if b.pushes else []) + (b.hardens.feed() if b.hardens else [])
+                            + (b.watch.feed() if b.watch else [])})
 
     async def notify(request: Request) -> JSONResponse:
         """The agent says a pull request is ready; the broker checks it and has the controller post the link."""
@@ -255,6 +256,7 @@ def admin_app(b: Broker) -> Starlette:
             "operators": b.keys.users if b.keys else [],
             "standing": b.standing.repos() if b.standing else [],
             "installations": b.standing.installed.selection if b.standing else {},
+            "app_warnings": b.watch.lines() if b.watch else [],
             "implied": {"read": b.policy().read.implied, "write": b.policy().write.implied},
             "push": {"enabled": b.pushes is not None, "onboard": b.hardens is not None,
                      "tokens": b.pushes.status() if b.pushes else []},

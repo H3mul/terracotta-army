@@ -25,6 +25,7 @@ from terracotta_general.ledger import Ledger
 from terracotta_general.policy import Policy
 
 PUSH_PERMS = {"contents": "write", "pull_requests": "write", "metadata": "read"}  # never workflows or administration
+CI_READ = {"checks": "read", "actions": "read", "statuses": "read"}  # added when write.push.ci_read is on; read only
 CHECK_PERMS = {"contents": "read", "metadata": "read"}  # the token used to look at a repo before any write token exists
 RECHECK = 900.0  # seconds a confinement result is trusted while a token is live
 REMINT_BEFORE = 600.0
@@ -207,7 +208,8 @@ class PushGrants:
         self._notices.pop(f"nc-{repo}", None)
         try:
             inst = await self._app.installation_for_repo(repo)
-            tok = await self._app.installation_token(inst, [repo.split("/", 1)[1]], PUSH_PERMS)
+            tok = await self._app.installation_token(inst, [repo.split("/", 1)[1]],
+                                                  {**PUSH_PERMS, **(CI_READ if self._policy().write.push.ci_read else {})})
         except GitHubError as e:
             return None, f"could not mint: {e}"
         try:

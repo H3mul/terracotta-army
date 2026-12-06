@@ -24,6 +24,7 @@ write:
   # (`harden apply OWNER/REPO` over SSH). The bot may only write ta/** there; your merge is the review.
   push:
     allow: []
+    ci_read: false           # true: the agent can read checks, Actions runs and statuses on its PRs (needs the Pusher App permissions)
     auto_install: true       # `harden apply` may add the Admin and Pusher Apps to the repo; false = install them by hand
     accept_ci: []
 # PR links are posted here by project: routes: [{repos: ["${TA_ADMIN,,}/web*"], channel: web-prs}]

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from terracotta_general.appcheck import Watch
 from terracotta_general.audit import AuditLog
 from terracotta_general.auth import Authenticator
 from terracotta_general.github import App
@@ -36,4 +37,5 @@ class Broker:
     pusher: App | None = None  # the Pusher App (has the key); None unless configured
     pushes: PushGrants | None = None  # the unattended push tier
     hardens: Hardens | None = None  # needs both the Admin App and the Pusher App
+    watch: Watch | None = None  # runtime feedback on the Apps' setup
     refusals: list[int] = field(default_factory=lambda: [0, 0, 0])  # [minute, audited this minute, suppressed]

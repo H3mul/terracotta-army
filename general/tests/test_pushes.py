@@ -66,6 +66,17 @@ def rig(tmp_path):
 
 
 @sync
+async def test_ci_read_adds_read_only_ci_permissions_when_the_policy_says_so(tmp_path):
+    from terracotta_general.policy import Policy
+    from terracotta_general.pushes import CI_READ
+    r = Rig(tmp_path)
+    r.policy = Policy.load("write: {push: {allow: ['octo/*'], ci_read: true}}")
+    tok, _ = await r.p.token_for("octo/a", "sandbox")
+    assert r.fake.tokens[tok.value]["perms"] == {**PUSH_PERMS, **CI_READ}
+    assert all(v == "read" for v in CI_READ.values())  # never a write on checks, actions or statuses
+
+
+@sync
 async def test_mints_a_narrow_token_for_a_confined_repo(rig):
     tok, why = await rig.p.token_for("octo/a", "sandbox")
     assert tok and not why
