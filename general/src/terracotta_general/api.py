@@ -11,10 +11,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from terracotta_general import CONTRACT_VERSION
+from terracotta_general import CONTRACT_VERSION, ruleset
 from terracotta_general.broker import Broker
 from terracotta_general.credential import serve_credential
 from terracotta_general.github import GitHubError
+from terracotta_general.harden import MAX_REPOS
 from terracotta_general.keys import KeysError
 from terracotta_general.lifecycle import digest
 from terracotta_general.repo import parse_repo
@@ -177,7 +178,7 @@ def sandbox_app(b: Broker) -> Starlette:
         if isinstance(who, JSONResponse):
             return who
         out = b.writes.pending_cards() if b.writes else {"pending": [], "resolved": []}
-        return JSONResponse({**out, "notices": b.pushes.feed() if b.pushes else []})
+        return JSONResponse({**out, "notices": (b.pushes.feed() if b.pushes else []) + (b.hardens.feed() if b.hardens else [])})
 
     async def notify(request: Request) -> JSONResponse:
         """The agent says a pull request is ready; the broker checks it and has the controller post the link."""
@@ -218,7 +219,7 @@ def admin_app(b: Broker) -> Starlette:
             "standing": b.standing.repos() if b.standing else [],
             "installations": b.standing.installed.selection if b.standing else {},
             "implied": {"read": b.policy().read.implied, "write": b.policy().write.implied},
-            "push": {"enabled": b.pushes is not None, "harden": b.hardens is not None,
+            "push": {"enabled": b.pushes is not None, "onboard": b.hardens is not None,
                      "tokens": b.pushes.status() if b.pushes else []},
             "grants": [
                 {"id": r.id, "repo": r.repo, "level": r.level, "ends": r.grant_ends}
@@ -317,23 +318,29 @@ def admin_app(b: Broker) -> Starlette:
 
     async def harden(request: Request) -> JSONResponse:
         d = await _body(request)
-        repo = _valid_repo(d.get("repo")) if d is not None else None
-        if d is None or repo is None or not isinstance(d.get("apply", False), bool):
-            return _bad("body must be JSON with repo (owner/name) and an optional boolean apply")
+        raw = d.get("repos") if d is not None else None
+        checked = [_valid_repo(x) for x in raw] if isinstance(raw, list) and 1 <= len(raw) <= MAX_REPOS else []
+        repos = [r for r in checked if r]
+        if d is None or not repos or len(repos) != len(checked) or not isinstance(d.get("apply", False), bool):
+            return _bad(f"body must be JSON with repos (1 to {MAX_REPOS} owner/name) and an optional boolean apply")
         if b.hardens is None:
-            return JSONResponse({"error": "harden needs both the Admin App and the Pusher App"}, status_code=501)
+            return JSONResponse({"error": "onboard needs both the Admin App and the Pusher App"}, status_code=501)
         if b.life and b.life.stopped:
             return JSONResponse({"error": "emergency stop is active; run resume first"}, status_code=409)
         try:
             if not d.get("apply"):
-                return JSONResponse(await b.hardens.dry_run(repo))
-            rid, dc = await b.hardens.begin(repo, "operator")
+                return JSONResponse({"repos": [await b.hardens.dry_run(r) for r in repos]})
+            rid, dc = await b.hardens.begin(repos, "operator")
         except PermissionError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
         except GitHubError as e:
             return JSONResponse({"error": str(e)}, status_code=502)
-        return JSONResponse({"id": rid, "repo": repo, "user_code": dc.user_code,
+        return JSONResponse({"id": rid, "repos": repos, "policy_repo": b.hardens.policy_repo, "user_code": dc.user_code,
                              "verification_uri": dc.verification_uri, "expires_in": min(dc.expires_in, APPROVAL_WINDOW)})
+
+    async def harden_template(_: Request) -> JSONResponse:
+        """The ruleset bodies `onboard` would write, from the live profile (for the manual `gh api` path)."""
+        return JSONResponse({"rulesets": ruleset.build(b.policy().write.push.profile)})
 
     async def harden_status(request: Request) -> JSONResponse:
         st = _need(b.hardens, "the Admin App").status(request.path_params["rid"])
@@ -441,8 +448,9 @@ def admin_app(b: Broker) -> Starlette:
         Route("/admin/grant", grant, methods=["POST"]),
         Route("/admin/grant/{rid}", grant_status),
         Route("/admin/revoke", revoke, methods=["POST"]),
-        Route("/admin/harden", harden, methods=["POST"]),
-        Route("/admin/harden/list", harden_list),
-        Route("/admin/harden/{rid}", harden_status),
+        Route("/admin/onboard", harden, methods=["POST"]),
+        Route("/admin/onboard/template", harden_template),
+        Route("/admin/onboard/list", harden_list),
+        Route("/admin/onboard/{rid}", harden_status),
         Route("/admin/keys/refresh", keys_refresh, methods=["POST"]),
     ])

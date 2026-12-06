@@ -199,8 +199,10 @@ locked, enforcement is active, and nothing but the repository admin role can byp
 refuses a repo with a workflow that would run with secrets on a `ta/**` push, unless policy accepts it
 (`accept_ci`). Unverifiable means refused; a failed re-check revokes the token (`ruleset-drift`). A refused,
 policy-eligible repo falls back to the approved tier if `write.allow` admits it, and the controller posts the fix.
-`harden check|apply` (operator only) writes the rulesets through the Admin App and a fresh login whose token is
-narrowed to administration on that repo and revoked at once. Tokens sit in `push-tokens.json` (0600) until revoked.
+`onboard list|check|apply|template` (operator only; formerly `harden`) takes up to 20 repos and one fresh login. Per repo: install the Admin
+App if missing, write the rulesets with a token narrowed to administration on that repo, install the Pusher App once confined; every token
+is revoked at once. Once per batch: a PR on the policy repo adding the repos to `write.push.allow` (merge = approval; `write.push.auto_install`
+gates the App installs) and one chat notice. `scripts/onboard.sh` is the same flow with the operator's own `gh` login. Tokens sit in `push-tokens.json` (0600) until revoked.
 The admin can still push `main`; the bot cannot push it or merge a pull request, so the PR merge is the boundary.
 
 `ws pr` pushes a `ta/*` branch, opens the PR and calls `POST /v1/notify {kind, repo, number}`; the broker reads the PR from

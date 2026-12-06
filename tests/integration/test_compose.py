@@ -594,14 +594,14 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     # an unhardened repo gets no write token and no approval; the controller says how to fix it
     code, body = h.cred("octo/work", username="writer")
     assert code == 403 and "write refused" in body["hint"] and h.state()["devices"] == seen
-    wait_for(lambda: any("harden apply octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
+    wait_for(lambda: any("onboard apply octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
     assert write_tokens(h) == []  # a read-only look, never a write token
 
-    rc, out = h.op("harden", "check", "octo/work")
+    rc, out = h.op("onboard", "check", "octo/work")
     assert rc == 0 and "confined: no" in out, out
 
     # harden: a device-flow login, one administration token for the one repo, revoked at once
-    p = start_op(h, "harden", "apply", "octo/work")
+    p = start_op(h, "onboard", "apply", "octo/work")
     wait_for(lambda: h.state()["devices"] > seen, "the harden device code")
     phone(h)
     out, _ = p.communicate(timeout=60)
@@ -610,7 +610,7 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     assert st["rulesets"]["octo/work"] == ["ta-confinement", "ta-confinement-tags"] and st["users_live"] == 0
     admin = [t for t in st["tokens"] if t["perms"] == {"administration": "write"}]
     assert len(admin) == 1 and admin[0]["repos"] == ["work"] and admin[0]["revoked"]
-    assert "octo/work" in h.op("harden", "list")[1] and "confined" in h.op("check", "octo/work")[1]
+    assert "octo/work" in h.op("onboard", "list")[1] and "confined" in h.op("check", "octo/work")[1]
 
     # now the agent gets a token with no card, pushes to ta/**, and the repo refuses anything else
     seen = h.state()["devices"]

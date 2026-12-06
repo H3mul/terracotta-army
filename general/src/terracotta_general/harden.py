@@ -1,4 +1,6 @@
-"""`harden`: apply the confinement rulesets to a repo, through the Admin App and a fresh operator login.
+"""`onboard` (module name kept from `harden`): confine repos, install the Apps, propose the policy change.
+
+One operator login covers a batch (see D14 of ta-branch-confined-write).
 
 Operator-initiated only (the admin socket; the sandbox API has no route here). The Admin App has no key:
 the operator approves a device code, the user token is narrowed to administration on that one repo, the
@@ -8,12 +10,14 @@ rulesets are written, the token is revoked at once, and the result is re-read th
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
+import re
 import secrets
 import time
 from collections.abc import Awaitable, Callable
 
-from terracotta_general import ruleset
+from terracotta_general import policy_edit, ruleset
 from terracotta_general.audit import AuditLog
 from terracotta_general.github import DeviceCode, GitHubError, Writer
 from terracotta_general.policy import Policy
@@ -21,19 +25,23 @@ from terracotta_general.pushes import PushGrants
 from terracotta_general.requests import APPROVAL_WINDOW
 
 ADMIN_PERMS = {"administration": "write"}
+MAX_REPOS = 20
 
 
 class Hardens:
     def __init__(self, writer: Writer, pushes: PushGrants, policy: Callable[[], Policy], audit: AuditLog,
                  paused: Callable[[], bool] = lambda: False, approvers: tuple[str, ...] = (),
                  clock: Callable[[], float] = time.time,
-                 lookup: Callable[[str], Awaitable[int | None]] | None = None):
+                 lookup: Callable[[str], Awaitable[int | None]] | None = None,
+                 policy_repo: str = "", policy_file: str = "deploy/broker.yaml"):
         self._w, self._pushes, self._policy, self._audit, self._paused = writer, pushes, policy, audit, paused
         self._approvers = frozenset(a.lower() for a in approvers)
         self._clock = clock
         self._lookup = lookup  # a repo's numeric id through an App that already sees it (the Reader, the Pusher)
+        self._policy_repo, self._policy_file = policy_repo.lower(), policy_file
+        self._notices: dict[str, str] = {}
         self._flows: dict[str, asyncio.Task] = {}
-        self._state: dict[str, dict] = {}  # request id -> {repo, state, reason}
+        self._state: dict[str, dict] = {}  # request id -> {repos, state, reason, results, pr}
 
     async def dry_run(self, repo: str) -> dict:
         """What `apply` would change, with no login: the survey, and the rulesets it would write."""
@@ -48,66 +56,172 @@ class Hardens:
                 "will_write": [b["name"] for b in ruleset.build(pol.write.push.profile)],
                 "auto_install": pol.write.push.auto_install, "pusher_installed": await self._pushes.covers(repo)}
 
-    async def begin(self, repo: str, caller: str) -> tuple[str, DeviceCode]:
+    async def begin(self, repos: list[str], caller: str) -> tuple[str, DeviceCode]:
+        repos = list(dict.fromkeys(r.lower() for r in repos))
+        if not 1 <= len(repos) <= MAX_REPOS:
+            raise PermissionError(f"onboard takes 1 to {MAX_REPOS} repos at a time")
         if self._paused():
             raise PermissionError("emergency stop is active")
-        if any(v["repo"] == repo and v["state"] == "pending" for v in self._state.values()):
-            raise PermissionError(f"{repo} already has a harden approval open")
+        busy = {r for v in self._state.values() if v["state"] == "pending" for r in v["repos"]}
+        if busy & set(repos):
+            raise PermissionError(f"{min(busy & set(repos))} already has an onboarding approval open")
         dc = await self._w.device_start()
         rid = secrets.token_hex(4)
-        self._state[rid] = {"repo": repo, "state": "pending", "reason": ""}
-        self._audit.write("harden", request=rid, repo=repo, state="started", caller=caller)
-        self._flows[rid] = asyncio.create_task(self._finish(rid, repo, dc, caller))
+        self._state[rid] = {"repos": repos, "state": "pending", "reason": "", "results": {}, "pr": ""}
+        for r in repos:
+            self._audit.write("harden", request=rid, repo=r, state="started", caller=caller)
+        self._flows[rid] = asyncio.create_task(self._finish(rid, repos, dc))
         return rid, dc
 
     def status(self, rid: str) -> dict | None:
         v = self._state.get(rid)
         return None if v is None else {"id": rid, **v}
 
-    async def _finish(self, rid: str, repo: str, dc: DeviceCode, caller: str) -> None:
-        owner, name = repo.split("/", 1)
+    @property
+    def policy_repo(self) -> str:
+        return self._policy_repo
+
+    def feed(self) -> list[dict]:
+        return [{"id": k, "text": t} for k, t in self._notices.items()]
+
+    def _notice(self, nid: str, text: str) -> None:
+        self._notices[nid] = re.sub(r"[^A-Za-z0-9 ._:/,()+'-]", "", text)[:300]
+        while len(self._notices) > 20:
+            del self._notices[next(iter(self._notices))]
+
+    async def _finish(self, rid: str, repos: list[str], dc: DeviceCode) -> None:
+        st = self._state[rid]
         try:
             user = await self._w.device_poll(dc, timeout=APPROVAL_WINDOW)
-            tok, notes = None, []
+            ok: list[str] = []
+            pr = ""
             try:
                 if self._approvers and (await self._w.login(user)).lower() not in self._approvers:
                     raise GitHubError("approver-not-operator")
-                profile = self._policy().write.push.profile
-                auto = self._policy().write.push.auto_install
-                if await self._w.installed_on(user, owner, name) is False:
-                    if not auto:
-                        raise GitHubError("admin-not-installed")
-                    await self._admin_install(rid, repo, user)
-                    notes.append("added to the Admin App")
-                tok = await self._w.scoped(user, owner, name, ADMIN_PERMS)
-                req = self._w.requester(tok)
-                await ruleset.apply(req, repo, profile)
-                if not await self._pushes.covers(repo):
-                    notes.append(await self._pusher_install(rid, repo, user, tok, req, profile, auto))
+                for repo in repos:
+                    good, text = await self._one(rid, repo, user)
+                    st["results"][repo] = text
+                    if good:
+                        ok.append(repo)
+                if ok:
+                    pr = await self._policy_pr(rid, user, ok)
             finally:
-                # ponytail: seconds of exposure and no ledger file; a crash here strands an 8h token (R29)
-                for t in (tok, user):
-                    if t is not None:
-                        for _ in range(3):
-                            try:
-                                await self._w.revoke_user(t)
-                                break
-                            except GitHubError:
-                                await asyncio.sleep(1)
+                for _ in range(3):  # ponytail: seconds of exposure, no ledger file; a crash here strands an 8h token (R29)
+                    try:
+                        await self._w.revoke_user(user)
+                        break
+                    except GitHubError:
+                        await asyncio.sleep(1)
+            if len(repos) == 1:
+                text = st["results"][repos[0]]
+                state, reason = ("done", text) if ok else ("failed", text.removeprefix("failed: "))
+            else:
+                state = "done" if ok else "failed"
+                reason = f"{len(ok)} of {len(repos)} onboarded"
+            reason += f"; {pr}" if pr else ""
+            st.update(state=state, reason=reason)
+            self._audit.write("harden", request=rid, repo=repos[0], state=state, reason=reason[:200])
+            if ok:
+                shown = ", ".join(ok[:8]) + (f" (+{len(ok) - 8} more)" if len(ok) > 8 else "")
+                self._notice(rid, f"Onboarded for agent pushes: {shown}. {pr}")
+        except GitHubError as e:
+            self._fail(rid, repos, str(e))
+        except asyncio.CancelledError:
+            self._fail(rid, repos, "cancelled")
+            raise
+        except Exception:  # noqa: BLE001 - a background task must never die unseen
+            self._fail(rid, repos, "internal-error")
+        finally:
+            self._flows.pop(rid, None)
+
+    async def _one(self, rid: str, repo: str, user: str) -> tuple[bool, str]:
+        """One repo of a run: installs, rulesets, re-check. (rulesets written, one-line outcome); never raises GitHubError."""
+        owner, name = repo.split("/", 1)
+        tok, notes = None, []
+        try:
+            profile = self._policy().write.push.profile
+            auto = self._policy().write.push.auto_install
+            if await self._w.installed_on(user, owner, name) is False:
+                if not auto:
+                    raise GitHubError("admin-not-installed")
+                await self._admin_install(rid, repo, user)
+                notes.append("added to the Admin App")
+            tok = await self._w.scoped(user, owner, name, ADMIN_PERMS)
+            req = self._w.requester(tok)
+            await ruleset.apply(req, repo, profile)
+            if not await self._pushes.covers(repo):
+                notes.append(await self._pusher_install(rid, repo, user, tok, req, profile, auto))
             why = await self._pushes.assess(repo)
             outcome = ("hardened" if why is None else f"applied, still not eligible: {why}") + \
                 "".join(f"; {n}" for n in notes if n)
-            self._state[rid].update(state="done", reason=outcome)
             self._audit.write("harden", request=rid, repo=repo, state="done", reason=outcome[:200])
+            return True, outcome
         except GitHubError as e:
-            self._fail(rid, repo, str(e))
-        except asyncio.CancelledError:
-            self._fail(rid, repo, "cancelled")
-            raise
-        except Exception:  # noqa: BLE001 - a background task must never die unseen
-            self._fail(rid, repo, "internal-error")
+            self._audit.write("harden", request=rid, repo=repo, state="failed", reason=str(e)[:200])
+            return False, f"failed: {e}"
         finally:
-            self._flows.pop(rid, None)
+            if tok is not None:
+                for _ in range(3):
+                    try:
+                        await self._w.revoke_user(tok)
+                        break
+                    except GitHubError:
+                        await asyncio.sleep(1)
+
+    async def _policy_pr(self, rid: str, user: str, repos: list[str]) -> str:
+        """One PR to the policy repo adding the repos to write.push.allow. Returns a note ("" if not configured)."""
+        if not self._policy_repo:
+            return ""
+        pol, add, skip = self._policy(), [], []
+        for r in repos:
+            d = pol.push_eligible(r)
+            if d.allowed:
+                skip.append(f"{r} already allowed")
+            elif d.reason.startswith("no write.push.allow"):
+                add.append(r)
+            else:
+                skip.append(f"{r} {d.reason}")
+        if not add:
+            return "no policy change needed (" + "; ".join(skip) + ")"
+        owner, name = self._policy_repo.split("/", 1)
+        tok = None
+        try:
+            if await self._w.installed_on(user, owner, name) is False:
+                if not pol.write.push.auto_install:
+                    return f"policy PR not opened: the Admin App is not installed on {self._policy_repo}"
+                await self._admin_install(rid, self._policy_repo, user)
+            tok = await self._w.scoped(user, owner, name, {"contents": "write", "pull_requests": "write"})
+            req, repo = self._w.requester(tok), self._policy_repo
+            info = await req("GET", f"/repos/{repo}")
+            base = str(info.json()["default_branch"])
+            f = await req("GET", f"/repos/{repo}/contents/{self._policy_file}?ref={base}")
+            doc = f.json()
+            edited = policy_edit.add_allow(base64.b64decode(doc["content"]).decode(), add)
+            if edited is None:
+                return f"policy PR not opened: {self._policy_file} has no editable write.push.allow list; add {', '.join(add)}"
+            sha = (await req("GET", f"/repos/{repo}/git/ref/heads/{base}")).json()["object"]["sha"]
+            branch = f"onboard/{add[0].replace('/', '-')}-{rid}" if len(add) == 1 else f"onboard/bulk-{rid}"
+            if (await req("POST", f"/repos/{repo}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": sha})).status_code != 201:
+                raise GitHubError("github-refused")
+            put = await req("PUT", f"/repos/{repo}/contents/{self._policy_file}", json={
+                "message": f"Onboard {len(add)} repo(s) for agent pushes", "branch": branch, "sha": doc["sha"],
+                "content": base64.b64encode(edited.encode()).decode()})
+            body = "Adds to `write.push.allow` (merging is the approval):\n\n" + "\n".join(f"- {r}" for r in add)
+            pr = await req("POST", f"/repos/{repo}/pulls", json={
+                "title": f"Onboard for agent pushes: {', '.join(add[:3])}" + (" ..." if len(add) > 3 else ""),
+                "head": branch, "base": base, "body": body})
+            if put.status_code not in (200, 201) or pr.status_code != 201:
+                raise GitHubError("github-refused")
+            url = f"https://github.com/{repo}/pull/{int(pr.json()['number'])}"  # built here, not taken from the answer
+            self._state[rid]["pr"] = url
+            self._audit.write("harden", request=rid, repo=add[0], state="policy-pr", reason=url[:200])
+            return f"policy PR: {url} (merge it to allow pushes)"
+        except (GitHubError, KeyError, ValueError, TypeError):
+            return f"policy PR not opened: add {', '.join(add)} to write.push.allow yourself"
+        finally:
+            if tok is not None:
+                with contextlib.suppress(GitHubError):
+                    await self._w.revoke_user(tok)
 
     async def _admin_install(self, rid: str, repo: str, user: str) -> None:
         """Add the repo to the Admin installation (before narrowing: the exchange needs it installed)."""
@@ -141,9 +255,9 @@ class Hardens:
         self._audit.write("harden", request=rid, repo=repo, state="installed", reason="pusher")
         return "added to the Pusher App"
 
-    def _fail(self, rid: str, repo: str, reason: str) -> None:
+    def _fail(self, rid: str, repos: list[str], reason: str) -> None:
         self._state[rid].update(state="failed", reason=reason)
-        self._audit.write("harden", request=rid, repo=repo, state="failed", reason=reason)
+        self._audit.write("harden", request=rid, repo=repos[0], state="failed", reason=reason)
 
     async def cancel_all(self) -> None:
         for t in list(self._flows.values()):
@@ -152,4 +266,4 @@ class Hardens:
             await asyncio.gather(*self._flows.values(), return_exceptions=True)
         for rid, v in self._state.items():  # a flow cancelled before it ran never reports itself
             if v["state"] == "pending":
-                self._fail(rid, v["repo"], "cancelled")
+                self._fail(rid, v["repos"], "cancelled")

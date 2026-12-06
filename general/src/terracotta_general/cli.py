@@ -20,9 +20,9 @@ app = typer.Typer(no_args_is_help=True, add_completion=False, help="terracotta-g
 grant = typer.Typer(no_args_is_help=True, help="Request time-boxed repo access")
 policy = typer.Typer(no_args_is_help=True, help="Show and activate policy changes")
 keys = typer.Typer(no_args_is_help=True, help="Operator SSH keys from GitHub")
-harden = typer.Typer(no_args_is_help=True, help="Make a repo safe for unattended pushes to ta/**")
+onboard = typer.Typer(no_args_is_help=True, help="Onboard repos for unattended agent pushes to ta/**")
 app.add_typer(grant, name="grant")
-app.add_typer(harden, name="harden")
+app.add_typer(onboard, name="onboard")
 app.add_typer(policy, name="policy")
 app.add_typer(keys, name="keys")
 
@@ -35,6 +35,7 @@ def repo_arg(value: str) -> str:
 
 
 Repo = Annotated[str, typer.Argument(parser=repo_arg, metavar="OWNER/REPO")]
+Repos = Annotated[list[str], typer.Argument(parser=repo_arg, metavar="OWNER/REPO...")]
 Ttl = Annotated[str, typer.Argument(help="Duration such as 30m or 2h; policy default and cap apply")]
 
 
@@ -87,7 +88,7 @@ def status() -> None:
         typer.echo("implied by installation: " + ", ".join(k for k in ("read", "write") if imp.get(k)))
     push = out.get("push", {})
     if push.get("enabled"):
-        typer.echo(f"push tier: on ({len(push['tokens'])} live token(s)); harden {'available' if push.get('harden') else 'needs the Admin App'}")
+        typer.echo(f"push tier: on ({len(push['tokens'])} live token(s)); onboard {'available' if push.get('onboard') else 'needs the Admin App'}")
         for t in push["tokens"]:
             typer.echo(f"  {t['repo']}  {max(0, int(t['expires'] - time.time())) // 60}m left")
     else:
@@ -148,46 +149,66 @@ def grant_write(repo: Repo, ttl: Ttl = "") -> None:
     write_flow(repo, ttl)
 
 
-@harden.command("list")
+@onboard.command("list")
 def harden_list() -> None:
-    """Every repo the Pusher App is installed on, and whether it may receive push tokens."""
-    for r in call("GET", "/admin/harden/list")["repos"]:
+    """Every repo the Pusher App is installed on, and whether it is confined."""
+    for r in call("GET", "/admin/onboard/list")["repos"]:
         typer.echo(f"{r['repo']:40} {r['state']}")
 
 
-@harden.command("check")
-def harden_check(repo: Repo) -> None:
-    """Dry run: what `harden apply` would change (no login)."""
-    out = call("POST", "/admin/harden", json={"repo": repo, "apply": False})
-    typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT push-eligible: ' + out['why']}")
-    typer.echo(f"rulesets now: {', '.join(out['have']) or 'none'}; apply writes: {', '.join(out['will_write'])}")
-    typer.echo("confined: " + ("yes" if out["confined"] is None else f"no, {out['confined']}"))
-    typer.echo("installs: " + (f"apply also adds {repo} to the Admin App (if missing) and, once the rulesets are confined, "
-                               f"to the Pusher App ({'already there' if out['pusher_installed'] else 'not there yet'})"
-                               if out["auto_install"] else "off (write.push.auto_install: false); install both Apps on the repo yourself"))
-    if out["branches"]:
-        typer.echo(f"branches that become admin-only: {', '.join(out['branches'][:20])}")
-    for f in out["ci"]:
-        typer.echo(f"CI exposure: {f}" + ("  (accepted by policy)" if out["ci_accepted"] else ""))
-    if out["ci"] and not out["ci_accepted"]:
-        typer.echo("  harden cannot fix this: add `branches-ignore: ['ta/**']` to those workflows, or accept it in ta-policy")
+@onboard.command("check")
+def harden_check(repos: Repos) -> None:
+    """Dry run: what `onboard apply` would change for these repos (no login)."""
+    for out in call("POST", "/admin/onboard", json={"repos": repos, "apply": False})["repos"]:
+        repo = out["repo"]
+        typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT yet in write.push.allow: ' + out['why']}")
+        typer.echo(f"  rulesets now: {', '.join(out['have']) or 'none'}; apply writes: {', '.join(out['will_write'])}")
+        typer.echo("  confined: " + ("yes" if out["confined"] is None else f"no, {out['confined']}"))
+        typer.echo("  Apps: " + (f"apply adds the Admin App if missing, and the Pusher App once confined "
+                                 f"({'Pusher already installed' if out['pusher_installed'] else 'Pusher not installed yet'})"
+                                 if out["auto_install"] else "auto_install is off: install the Admin and Pusher Apps yourself"))
+        if out["branches"]:
+            typer.echo(f"  branches that become admin-only: {', '.join(out['branches'][:20])}")
+        for f in out["ci"]:
+            typer.echo(f"  CI exposure: {f}" + ("  (accepted by policy)" if out["ci_accepted"] else ""))
+        if out["ci"] and not out["ci_accepted"]:
+            typer.echo("    onboard cannot fix this: add `branches-ignore: ['ta/**']` to those workflows, or accept it in ta-policy")
 
 
-@harden.command("apply")
-def harden_apply(repo: Repo) -> None:
-    """Apply the confinement rulesets through the Admin App (a device-flow login on your phone)."""
-    out = call("POST", "/admin/harden", json={"repo": repo, "apply": True})
+@onboard.command("apply")
+def harden_apply(repos: Repos) -> None:
+    """Onboard repos for unattended agent pushes: one phone login for the whole list."""
+    out = call("POST", "/admin/onboard", json={"repos": repos, "apply": True})
+    typer.echo(f"Onboarding {len(out['repos'])} repo(s) for unattended agent pushes to ta/**:")
+    for r in out["repos"]:
+        typer.echo(f"  - {r}")
+    typer.echo("Approving the login lets the broker, for each repo:")
+    typer.echo("  - install the Admin App (and, once the rulesets are confined, the Pusher App) on it if missing")
+    typer.echo("  - write the rulesets ta-confinement and ta-confinement-tags: agents may then push only ta/**;")
+    typer.echo("    main, tags and every other branch stay admin-only")
+    pr = out.get("policy_repo")
+    typer.echo(f"and once: open ONE pull request on {pr} adding them to write.push.allow (merging it turns pushes on)" if pr
+               else "(no policy repo is configured, so no policy PR: add the repos to write.push.allow yourself)")
     typer.echo(f"On your phone open {out['verification_uri']} and enter {out['user_code']}")
-    typer.echo(f"(check that GitHub names the Admin App; it may also add {repo} to the Admin and Pusher Apps; waiting up to {out['expires_in'] // 60} min)")
+    typer.echo(f"(check that GitHub names the Admin App; waiting up to {out['expires_in'] // 60} min)")
     end = time.time() + out["expires_in"] + 15
     while time.time() < end:
-        st = call("GET", f"/admin/harden/{out['id']}")
+        st = call("GET", f"/admin/onboard/{out['id']}")
         if st["state"] != "pending":
-            typer.echo(st["reason"] if st["state"] == "done" else f"not hardened: {st['reason']}", err=st["state"] != "done")
-            raise typer.Exit(0 if st["state"] == "done" and st["reason"] == "hardened" else 1)
+            for r, text in st["results"].items():
+                typer.echo(f"  {r}: {text}")
+            typer.echo(("done: " if st["state"] == "done" else "not onboarded: ") + st["reason"], err=st["state"] != "done")
+            good = st["state"] == "done" and all(t.startswith("hardened") for t in st["results"].values())
+            raise typer.Exit(0 if good else 1)
         time.sleep(POLL)
-    typer.echo("not hardened: timed out waiting for the daemon", err=True)
+    typer.echo("not onboarded: timed out waiting for the daemon", err=True)
     raise typer.Exit(EXIT_EXPIRED)
+
+
+@onboard.command("template")
+def harden_template() -> None:
+    """The ruleset JSON `onboard` writes, from the live policy profile (for scripts/onboard.sh)."""
+    typer.echo(json.dumps(call("GET", "/admin/onboard/template")["rulesets"], indent=2))
 
 
 @app.command()

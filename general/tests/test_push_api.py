@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 
 import pytest
 from fake_github import FakeGitHub, new_keypair
@@ -106,7 +107,7 @@ def test_pending_feed_carries_the_notices_for_the_controller(rig):
     out = sb.get("/c/v1/pending", headers=H)
     assert out.status_code == 403  # the sandbox is not the controller
     notes = b.pushes.feed()
-    assert "harden apply octo/a" in notes[0]["text"]
+    assert "onboard apply octo/a" in notes[0]["text"]
 
 
 def test_stop_revokes_push_tokens(rig):
@@ -129,30 +130,30 @@ def test_status_and_check_show_the_push_tier(rig):
     assert "critical repo" in runner.invoke(cli.app, ["check", "octo/crit"]).output
 
 
-def test_cli_harden_check_list_apply(rig):
+def test_cli_onboard_check_list_apply(rig):
     _b, fake, sb = rig
     fake.branches["octo/a"] = ["main", "release/1"]
-    out = runner.invoke(cli.app, ["harden", "check", "octo/a"]).output
+    out = runner.invoke(cli.app, ["onboard", "check", "octo/a"]).output
     assert "confined: no" in out and "release/1" in out
-    listed = runner.invoke(cli.app, ["harden", "list"]).output
+    listed = runner.invoke(cli.app, ["onboard", "list"]).output
     assert "octo/a" in listed and "not confined" in listed and "octo/crit" in listed
-    r = runner.invoke(cli.app, ["harden", "apply", "octo/a"])
-    assert r.exit_code == 0 and "On your phone open" in r.output and "hardened" in r.output
+    r = runner.invoke(cli.app, ["onboard", "apply", "octo/a"])
+    assert r.exit_code == 0 and "On your phone open" in r.output and "hardened" in r.output and "Onboarding 1 repo(s)" in r.output
     assert cred(sb, "octo/a").status_code == 200  # now served with no prompt
     assert "eligible and confined" in runner.invoke(cli.app, ["check", "octo/a"]).output
 
 
 def test_harden_is_not_reachable_from_the_sandbox(rig):
     _b, _f, sb = rig
-    assert sb.post("/admin/harden", headers=H, json={"repo": "octo/a", "apply": True}).status_code == 404
+    assert sb.post("/admin/onboard", headers=H, json={"repos": ["octo/a"], "apply": True}).status_code == 404
 
 
 def test_harden_bad_inputs(rig):
     _b, _f, _ = rig
     with TestClient(admin_app(rig[0])) as admin:
-        assert admin.post("/admin/harden", json={"repo": "nope"}).status_code == 400
-        assert admin.post("/admin/harden", json={"repo": "octo/a", "apply": "yes"}).status_code == 400
-        assert admin.get("/admin/harden/zzzz").status_code == 404
+        assert admin.post("/admin/onboard", json={"repos": ["nope"]}).status_code == 400
+        assert admin.post("/admin/onboard", json={"repos": ["octo/a"], "apply": "yes"}).status_code == 400
+        assert admin.get("/admin/onboard/zzzz").status_code == 404
 
 
 def notify(sb, **body):
@@ -177,3 +178,15 @@ def test_notify_is_off_during_a_stop(rig):
     fake.pulls.append({"repo": "octo/a", "head": "ta/x", "base": "main", "title": "t"})
     b.life.set_stopped(True)
     assert notify(sb).status_code == 403 and not b.pushes.feed()
+
+
+def test_onboard_template_matches_the_profile(rig):
+    out = json.loads(runner.invoke(cli.app, ["onboard", "template"]).output)
+    assert out == ruleset.build(Profile())
+
+
+def test_onboard_takes_at_most_twenty_repos(rig):
+    with TestClient(admin_app(rig[0])) as admin:
+        too_many = [f"octo/r{i}" for i in range(21)]
+        assert admin.post("/admin/onboard", json={"repos": too_many}).status_code == 400
+        assert admin.post("/admin/onboard", json={"repos": []}).status_code == 400

@@ -15,7 +15,7 @@ from collections.abc import Callable
 import click
 import typer
 
-ALLOWED = {"status", "check", "grant", "revoke", "log", "setup", "policy", "keys", "stop", "resume", "harden"}
+ALLOWED = {"status", "check", "grant", "revoke", "log", "setup", "policy", "keys", "stop", "resume", "onboard"}
 HELP = "commands: " + ", ".join(sorted(ALLOWED)) + "  (help, exit)"
 
 
