@@ -89,6 +89,7 @@ class Push(_Strict):
     per_repo_per_day: int = Field(default=24, ge=1)
     per_day: int = Field(default=100, ge=1)
     max_concurrent: int = Field(default=4, ge=1)
+    auto_install: bool = True  # `harden` may add the Admin and Pusher Apps to a repo it hardens (else: manual installs)
     profile: Profile = Field(default_factory=Profile)
 
 

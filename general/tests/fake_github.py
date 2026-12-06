@@ -24,6 +24,9 @@ def new_keypair() -> tuple[str, str]:
     return priv, pub
 
 
+AID = 1000  # the Admin App's installation ids are the shared ones plus this
+
+
 class FakeGitHub:
     """installations: {id: (login, [repo names])}. `broaden` makes token answers lie (too broad)."""
 
@@ -53,7 +56,14 @@ class FakeGitHub:
         self.workflows: dict[str, dict[str, str]] = {}  # 'owner/repo' -> {file name: text}
         self.branches: dict[str, list[str]] = {}  # 'owner/repo' -> branch names (default: main)
         self.ruleset_status: int | None = None  # make ruleset reads answer this status
+        self.hidden: dict[str, set[str]] = {"admin": set(), "pusher": set()}  # 'owner/repo' an App is not installed on yet
+        self.selection: dict[int, str] = {}  # installation id -> 'all' (default 'selected')
+        self.put_status: int | None = None  # make installation PUTs answer this status
+        self.puts: list[tuple[str, str]] = []  # ('admin'|'pusher', 'owner/repo') in order
         self.hide_bypass = False  # ruleset detail omits bypass_actors, as for a token that may not see them
+
+    def repo_id(self, full: str) -> int:
+        return 5000 + sum(map(ord, full.lower()))
 
     def client(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(transport=httpx.MockTransport(self.handle))
@@ -121,14 +131,31 @@ class FakeGitHub:
                 return httpx.Response(401)
             wi = [i for i in self.inst if self.writer_inst is None or i in self.writer_inst]
             return httpx.Response(200, json={"total_count": len(wi), "installations": [
-                {"id": i, "account": {"login": self.inst[i][0]}, "repository_selection": "selected"} for i in wi]})
+                {"id": i + AID, "account": {"login": self.inst[i][0]},
+                 "repository_selection": self.selection.get(i, "selected")} for i in wi]})
+        m = re.fullmatch(r"/user/installations/(\d+)/repositories/(\d+)", path)
+        if m and req.method == "PUT":
+            u = self.users.get(req.headers.get("authorization", "").removeprefix("Bearer "))
+            if not u or u["revoked"]:
+                return httpx.Response(401)
+            if self.put_status:
+                return httpx.Response(self.put_status)
+            app, iid = ("admin", int(m[1]) - AID) if int(m[1]) >= AID else ("pusher", int(m[1]))
+            repo = next((f"{self.inst[iid][0]}/{n}".lower() for n in self.inst.get(iid, ("", []))[1]
+                         if self.repo_id(f"{self.inst[iid][0]}/{n}") == int(m[2])), None)
+            if repo is None:
+                return httpx.Response(404)
+            self.hidden[app].discard(repo)
+            self.puts.append((app, repo))
+            return httpx.Response(204)
         m = re.fullmatch(r"/user/installations/(\d+)/repositories", path)
         if m and req.method == "GET":
-            wid = int(m.group(1))
+            wid = int(m.group(1)) - AID
             if wid not in self.inst or (self.writer_inst is not None and wid not in self.writer_inst):
                 return httpx.Response(404)
             login, names = self.inst[wid][0], self.inst[wid][1]
-            return httpx.Response(200, json={"repositories": [{"full_name": f"{login}/{n}"} for n in names]})
+            return httpx.Response(200, json={"repositories": [{"full_name": f"{login}/{n}"} for n in names
+                                                               if f"{login}/{n}".lower() not in self.hidden["admin"]]})
         if path == f"/applications/{self.client_id}/token/scoped" and req.method == "POST":
             if not self._basic_ok(req):
                 return httpx.Response(404)
@@ -141,7 +168,9 @@ class FakeGitHub:
             if iid is None or set(perms) - set(self.writer_perms):
                 return httpx.Response(403)
             repos = body.get("repositories")  # absent means the whole installation, like GitHub
-            granted = self.inst[iid][1] if repos is None else [r for r in repos if r in self.inst[iid][1]]
+            login = self.inst[iid][0]
+            visible = [r for r in self.inst[iid][1] if f"{login}/{r}".lower() not in self.hidden["admin"]]
+            granted = visible if repos is None else [r for r in repos if r in visible]
             if not granted:
                 return httpx.Response(403)
             tok = "ghu_" + secrets.token_hex(20)
@@ -239,7 +268,7 @@ class FakeGitHub:
             if not self._app(req):
                 return httpx.Response(401)
             for i, (login, repos) in self.inst.items():
-                if login.lower() == m[1].lower() and m[2] in repos:
+                if login.lower() == m[1].lower() and m[2] in repos and f"{m[1]}/{m[2]}".lower() not in self.hidden["pusher"]:
                     return httpx.Response(200, json={"id": i})
             return httpx.Response(404)
         m = re.fullmatch(r"/app/installations/(\d+)/suspended", path)
@@ -258,7 +287,7 @@ class FakeGitHub:
             if iid in self.suspended:
                 return httpx.Response(403)
             body = json.loads(req.content)
-            all_repos = self.inst[iid][1]
+            all_repos = [r for r in self.inst[iid][1] if f"{self.inst[iid][0]}/{r}".lower() not in self.hidden["pusher"]]
             repos = body.get("repositories")
             granted = all_repos if repos is None else [r for r in repos if r in all_repos]
             if repos is not None and len(granted) != len(repos):
@@ -275,12 +304,21 @@ class FakeGitHub:
             return httpx.Response(201, json=ans)
         m = re.fullmatch(r"/repos/([^/]+/[^/]+?)(?:/branches/main)?", path)
         if m and not path.endswith("/installation"):
+            bearer = req.headers.get("authorization", "").removeprefix("Bearer ")
+            u = self.users.get(bearer)
+            if u and not u["revoked"] and not path.endswith("/branches/main"):  # a parent user token sees what the Admin App covers
+                if m[1].lower() in self.hidden["admin"] or not any(
+                        m[1].lower() == f"{lg}/{n}".lower() for lg, ns in self.inst.values() for n in ns):
+                    return httpx.Response(404)
+                return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main"})
             t = self._bearer(req)
-            if not t or m[1].split("/")[1] not in t["repos"] or "contents" not in t["perms"]:
+            if not t or m[1].split("/")[1] not in t["repos"] or not ({"contents", "metadata", "administration"} & set(t["perms"])):
                 return httpx.Response(404)
+            if not path.endswith("/branches/main") and "contents" not in t["perms"]:
+                return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main"})
             if path.endswith("/branches/main"):
                 return httpx.Response(200, json={"name": "main", "protected": m[1] in self.protected})
-            return httpx.Response(200, json={"default_branch": "main"})
+            return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main"})
         if path == "/installation/repositories":
             t = self._bearer(req)
             if not t:

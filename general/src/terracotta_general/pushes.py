@@ -90,6 +90,21 @@ class PushGrants:
             return f"ci-exposed: {s['ci'][0]}" + (f" (+{len(s['ci']) - 1} more)" if len(s["ci"]) > 1 else "")
         return None
 
+    async def installation(self, owner: str):
+        """The Pusher App's installation on `owner` (None: none, or suspended)."""
+        return next((i for i in await self._app.installations()
+                     if i.login.lower() == owner.lower() and not i.suspended), None)
+
+    async def covers(self, repo: str) -> bool:
+        """Is the Pusher App installed on this repo right now?"""
+        try:
+            await self._app.installation_for_repo(repo)
+            return True
+        except GitHubError as e:
+            if str(e) == "github-not-installed":
+                return False
+            raise
+
     async def installed_repos(self) -> list[str]:
         """owner/name of every repo the Pusher App is installed on (the candidates for `harden`)."""
         out: list[str] = []
