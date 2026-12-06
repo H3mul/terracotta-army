@@ -311,7 +311,9 @@ class Hardens:
         inst = await self._pushes.installation(owner)
         rep = await self._w.repo_id(tok.value, repo)
         if inst is None or rep is None or (inst.selection != "all" and not await self._w.add_repo(user, inst.id, rep)):
-            self._audit.write("harden", request=rid, repo=repo, state="install-refused", reason="pusher")
+            why = ("Pusher not installed on the account" if inst is None else "repo id not found" if rep is None
+                   else getattr(self._w, "last_add", ""))
+            self._audit.write("harden", request=rid, repo=repo, state="install-refused", reason=f"pusher: {why}")
             return f"Pusher not installed: {hint}"
         self._audit.write("harden", request=rid, repo=repo, state="installed", reason="pusher")
         return "added to the Pusher App"
