@@ -653,17 +653,22 @@ def test_30_a_workspace_onboard_request_posts_a_card_and_the_login_applies_it(h)
     seen = h.state()["devices"]
     r = h.sh("ws onboard request octo/work octo/nowhere")  # the second is not in write.push.allow: the whole request is refused
     assert r.returncode != 0 and "not requested" in r.stderr and "octo/nowhere" not in r.stderr, r.stdout + r.stderr
-    assert h.state()["devices"] == seen and len(mattermost(h)) == before
+    assert h.state()["devices"] == seen and not any("Allow unattended" in v["message"] for v in mattermost(h).values())
     r = h.sh("ws onboard request octo/work")
     m = __import__("re").search(r"\(([0-9a-f]{8})\)", r.stdout)
     assert r.returncode == 0 and m, r.stdout + r.stderr
-    wait_for(lambda: len(list(mattermost(h).values())[before:]) == 2, "the card and the code")
-    card, code = list(mattermost(h).values())[before:]
-    assert "octo/work" in card["message"] and "No Apps are installed" in card["message"] and code["message"] == "ABCD-1234"
+    def find(text):  # late notices from earlier scenarios may land in between, so find posts by content
+        return next((k for k, v in mattermost(h).items() if (v["message"] == text or text in v["message"] and len(text) > 12)
+                     and not v["deleted"]
+                     and int(k.removeprefix("post")) > before), None)
+    wait_for(lambda: find("Allow unattended") and find("ABCD-1234"), "the card and the code")
+    ckey, kkey = find("Allow unattended"), find("ABCD-1234")
+    card = mattermost(h)[ckey]["message"]
+    assert "octo/work" in card and "No Apps are installed" in card
     assert "pending" in h.sh(f"ws onboard status {m[1]}").stdout
     phone(h)
     wait_for(lambda: "done" in h.sh(f"ws onboard status {m[1]}").stdout, "the onboarding to finish")
     assert "octo/work: hardened" in h.sh(f"ws onboard status {m[1]}").stdout
-    wait_for(lambda: list(mattermost(h).values())[before]["edits"] == 1, "the card to be edited")
-    wait_for(lambda: list(mattermost(h).values())[before + 1]["deleted"], "the used code to be removed")
+    wait_for(lambda: mattermost(h)[ckey]["edits"] == 1, "the card to be edited")
+    wait_for(lambda: mattermost(h)[kkey]["deleted"], "the used code to be removed")
     assert h.state()["users_live"] == 0
