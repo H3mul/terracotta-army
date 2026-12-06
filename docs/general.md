@@ -201,8 +201,7 @@ refuses a repo with a workflow that would run with secrets on a `ta/**` push, un
 policy-eligible repo falls back to the approved tier if `write.allow` admits it, and the controller posts the fix.
 `onboard list|check|apply|template` (operator only; formerly `harden`) takes up to 20 repos and one fresh login. Per repo: install the Admin
 App if missing, write the rulesets with a token narrowed to administration on that repo, install the Pusher App once confined; every token
-is revoked at once. Once per batch: a PR on the policy repo adding the repos to `write.push.allow` (merge = approval; `write.push.auto_install`
-gates the App installs) and one chat notice. `scripts/onboard.sh` is the same flow with the operator's own `gh` login. Tokens sit in `push-tokens.json` (0600) until revoked.
+is revoked at once. Once per batch: a PR on the policy repo adding the repos to `write.push.allow` (merge = approval; the Apps are installed by hand) and one chat notice. `scripts/onboard.sh` is the same flow with the operator's own `gh` login. Tokens sit in `push-tokens.json` (0600) until revoked.
 The admin can still push `main`; the bot cannot push it or merge a pull request, so the PR merge is the boundary.
 
 `ws ci` reads the HEAD commit's check runs and statuses with the push token (needs `write.push.ci_read`), prints annotations and a bounded, sanitised log tail for failures; the log is fetched from GitHub's signed URL without the token. `ws pr` pushes a `ta/*` branch, opens the PR and calls `POST /v1/notify {kind, repo, number}`; the broker reads the PR from
