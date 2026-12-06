@@ -15,6 +15,15 @@ from collections.abc import Callable
 import click
 import typer
 
+# typer >= 0.29 bundles its own click, whose errors are not click.ClickException; older typer uses click's.
+_CLICK_ERRORS: tuple[type[Exception], ...] = (click.ClickException,)
+try:
+    from typer._click.exceptions import ClickException as _TyperClickError
+
+    _CLICK_ERRORS += (_TyperClickError,)
+except ImportError:
+    pass
+
 ALLOWED = {"status", "check", "grant", "revoke", "log", "setup", "policy", "keys", "stop", "resume", "onboard"}
 HELP = "commands: " + ", ".join(sorted(ALLOWED)) + "  (help, exit)"
 
@@ -32,9 +41,12 @@ def run_argv(argv: list[str], dispatch: Callable[[list[str]], None]) -> int:
         return int(e.exit_code)
     except typer.Exit as e:
         return int(e.exit_code)
-    except click.ClickException as e:
-        e.show()
-        return e.exit_code
+    except _CLICK_ERRORS as e:
+        e.show()  # type: ignore[attr-defined]
+        return e.exit_code  # type: ignore[attr-defined]
+    except Exception as e:  # noqa: BLE001 - one bad command must not end the operator's session
+        click.echo(f"error: {type(e).__name__}: {e}", err=True)
+        return 1
     return 0
 
 

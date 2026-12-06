@@ -292,8 +292,10 @@ class Hardens:
             return
         rep = await self._w.repo_id(user, repo) or (await self._lookup(repo) if self._lookup else None)
         if rep is None or not await self._w.add_repo(user, inst[0], rep):
-            self._audit.write("harden", request=rid, repo=repo, state="install-refused", reason="admin")
-            raise GitHubError("admin-install-refused")
+            why = "repo id not found" if rep is None else getattr(self._w, "last_add", "")
+            self._audit.write("harden", request=rid, repo=repo, state="install-refused", reason=f"admin: {why}")
+            raise GitHubError(f"admin-install-refused ({why}): add {repo} to the Admin App installation by hand "
+                              "(GitHub: Settings > Applications > the Admin App > Configure), then run onboard again")
         self._audit.write("harden", request=rid, repo=repo, state="installed", reason="admin")
 
     async def _pusher_install(self, rid, repo, user, tok, req, profile, auto) -> str:
