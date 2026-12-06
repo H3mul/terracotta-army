@@ -265,11 +265,12 @@ def setup(repo: Repo, write: bool = False) -> None:
 def log(
     since: str = "1h",
     check: bool = typer.Option(False, "--verify", help="Check the hash chain of the whole file"),
-    file: str = typer.Option("", envvar="TG_AUDIT_FILE", help="Audit file (TG_AUDIT_FILE)"),
+    file: str = typer.Option("/var/lib/terracotta-shared/audit.log", envvar="TG_AUDIT_FILE",
+                           help="Audit file (TG_AUDIT_FILE; sshd gives sessions no environment, hence the default)"),
 ) -> None:
     """Recent grants, mints, uses, revokes (needs the audit file)."""
-    if not file:
-        typer.echo("no audit file: set TG_AUDIT_FILE or pass --file", err=True)
+    if not file or not os.path.exists(file):
+        typer.echo(f"no audit file at {file or '(unset)'}: set TG_AUDIT_FILE on the broker or pass --file", err=True)
         raise typer.Exit(1)
     with open(file) as f:
         lines = f.read().splitlines()
