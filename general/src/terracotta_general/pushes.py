@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import pathlib
 import re
 import time
 from collections import deque
@@ -46,13 +48,26 @@ class _Held:
 
 class PushGrants:
     def __init__(self, app: App, policy: Callable[[], Policy], audit: AuditLog, ledger: Ledger,
-                 paused: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.time):
+                 paused: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.time,
+                 attested_path: str | None = None):
         self._app, self._policy, self._audit, self._ledger = app, policy, audit, ledger
+        self._att_path = pathlib.Path(attested_path) if attested_path else None  # None: in memory only (tests)
+        try:
+            self._attested: set[str] = set(json.loads(self._att_path.read_text())) if self._att_path else set()
+        except (OSError, ValueError, TypeError):
+            self._attested = set()  # unreadable: nothing is attested, repos need onboarding again (fails closed)
         self._paused, self._clock = paused, clock
         self._held: dict[str, _Held] = {}  # repo -> live token
         self._spent: deque[tuple[float, str]] = deque()  # (when, repo) of each mint in the last day
         self._notices: dict[str, tuple[str, str]] = {}  # id -> (text, channel), newest last; the controller posts each id once
         self._unconfined: set[str] = set()  # repos with an open not-confined notice
+
+    def attest(self, repo: str, ok: bool) -> None:
+        """Record the Admin App's verdict on the repo's bypass lists (the Pusher's token cannot read them)."""
+        (self._attested.add if ok else self._attested.discard)(repo.lower())
+        if self._att_path:
+            self._att_path.write_text(json.dumps(sorted(self._attested)))
+            self._att_path.chmod(0o600)
 
     # --- looking at a repo --------------------------------------------------------------------
 
@@ -69,7 +84,7 @@ class PushGrants:
             default = (await req("GET", f"/repos/{repo}")).json().get("default_branch")
             br = await req("GET", f"/repos/{repo}/branches?per_page=100")
             names = [b["name"] for b in br.json()] if br.status_code == 200 else []
-            return {"confined": ruleset.confined(pol.write.push.profile, rulesets), "ci": found,
+            return {"confined": ruleset.confined(pol.write.push.profile, rulesets, repo.lower() in self._attested), "ci": found,
                     "rulesets": sorted(r.get("name", "") for r in rulesets),
                     "branches": [n for n in names if n != default and not _in_ns(n, ns)]}
         finally:

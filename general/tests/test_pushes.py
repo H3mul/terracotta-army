@@ -145,6 +145,16 @@ async def test_hidden_bypass_actors_fail_closed(rig):
 
 
 @sync
+async def test_hidden_bypass_actors_pass_once_the_admin_attested(rig):
+    rig.fake.hide_bypass = True
+    rig.p.attest("octo/a", True)
+    assert (await rig.p.token_for("octo/a", "s"))[0] is not None
+    rig.p.attest("octo/a", False)
+    rig.clk.t += RECHECK + 1
+    assert (await rig.p.token_for("octo/a", "s"))[0] is None
+
+
+@sync
 async def test_not_installed_on_the_pusher_app(rig):
     assert "not installed" in (await rig.p.token_for("octo/zzz", "s"))[1]
 

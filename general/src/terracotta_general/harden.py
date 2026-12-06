@@ -212,6 +212,8 @@ class Hardens:
             tok = await self._w.scoped(user, owner, name, ADMIN_PERMS)
             req = self._w.requester(tok)
             await ruleset.apply(req, repo, profile)
+            # the Admin token can read the bypass lists the Pusher's cannot: its verdict is what later checks lean on
+            self._pushes.attest(repo, ruleset.confined(profile, await ruleset.fetch(req, repo)) is None)
             if not await self._pushes.covers(repo):
                 notes.append(await self._pusher_install(rid, repo, user, tok, req, profile, auto))
             why = await self._pushes.assess(repo)

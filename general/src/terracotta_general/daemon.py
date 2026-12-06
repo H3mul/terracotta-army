@@ -92,7 +92,8 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         pusher = App(settings.pusher_client_id, pkey, http or httpx.AsyncClient(timeout=10.0),
                      base=settings.github_api, audit=audit)
         push_path = settings.push_tokens_path or str(pathlib.Path(settings.state_path).with_name("push-tokens.json"))
-        pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped)
+        pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped,
+                           attested_path=str(pathlib.Path(push_path).with_name("push-attested.json")))
         if writes:
             async def lookup(repo: str) -> int | None:
                 return await app.repo_id(repo) or await pusher.repo_id(repo)
