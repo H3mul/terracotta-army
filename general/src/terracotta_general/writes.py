@@ -15,7 +15,7 @@ import json
 import os
 import pathlib
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 
 from terracotta_general.audit import AuditLog
@@ -39,7 +39,9 @@ def write_perms(pol: Policy) -> dict[str, str]:
 class WriteGrants:
     def __init__(self, writer: Writer, store: RequestStore, policy: Callable[[], Policy], audit: AuditLog,
                  path: str, spend: Callable[[str], None], paused: Callable[[], bool] = lambda: False,
-                 clock: Callable[[], float] = time.time, approvers: tuple[str, ...] = ()):
+                 clock: Callable[[], float] = time.time, approvers: tuple[str, ...] = (),
+                 guard: Callable[[str], Awaitable[str | None]] | None = None):
+        self._guard = guard  # a reason to refuse a grant on this repo, or None
         self._w, self._store, self._policy, self._audit = writer, store, policy, audit
         self._path, self._spend, self._paused, self._clock = pathlib.Path(path), spend, paused, clock
         self._approvers = frozenset(a.lower() for a in approvers)  # empty: any GitHub login may approve
@@ -82,6 +84,8 @@ class WriteGrants:
         d = pol.decide(repo, "write")
         if not d.allowed:
             raise PermissionError(d.reason)
+        if self._guard and (why := await self._guard(repo)):
+            raise PermissionError(why)
         if any(r.repo == repo and r.level == "write" and r.state in (State.PENDING, State.APPROVED)
                for r in self._store.all()):
             raise TransitionError(f"{repo} already has a write grant or an open approval; revoke it first")
@@ -138,6 +142,8 @@ class WriteGrants:
                     raise GitHubError("policy-forbids")
                 if self._approvers and (await self._w.login(user)).lower() not in self._approvers:
                     raise GitHubError("approver-not-operator")  # someone else's login finished our code
+                if await self._w.installed_on(user, owner, name) is False:
+                    raise GitHubError("writer-not-installed")  # the writer App is not on this repo
                 tok = await self._w.scoped(user, owner, name, write_perms(self._policy()))
             finally:
                 await self._drop_parent(user)  # revoking it does not touch the scoped child

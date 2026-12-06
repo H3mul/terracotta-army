@@ -48,6 +48,28 @@ limits:                     # optional, rolling 24h, ad hoc only (defaults shown
 ```
 
 Patterns are `owner/repo` globs, case-insensitive. `deny` always wins, and also blocks ad hoc grants.
+
+### Access implied by the App installations
+
+Instead of listing every repo, let the GitHub App installations be the allowlist:
+
+```yaml
+critical: ["me/ta-policy", "me/terracotta-army"]   # never implied: only an exact name in an allow list reaches them
+read:  {implied: true, standing: {allow: ["me/ta-policy", "me/terracotta-army"], deny: ["me/dotfiles"]}}
+write: {implied: true, allow: ["me/ta-policy", "me/terracotta-army"], deny: ["me/dotfiles"]}
+```
+
+- `read.implied`: every repo the **reader** App is installed on is standing-readable (minus `deny`). A repo you
+  install it on shows up within about 2 minutes; remove it and the token is revoked at the next scan.
+- `write.implied`: a repo the reader App is installed on may ask for write approval; the **writer** App must also
+  be installed on it, which the broker checks after your login (`writer-not-installed` otherwise, and GitHub's own
+  token exchange enforces it too). The approval on your phone is still needed every time.
+- **Do first:** in GitHub, switch the reader App installation from "All repositories" to "Only select
+  repositories". With "All", every repo in the account, now and later, counts; `status` warns about this.
+- A `critical` repo needs its exact name in `allow` (a wildcard never reaches it), and a write grant on it is refused
+  unless its default branch is protected (a write token cannot be limited to a branch). Check "include
+  administrators" in the protection rule: the token acts as you.
+- Explicit `allow` patterns still work and add to the implied set.
 Over a limit, grants are refused and audited; `check` shows usage. Counts reset on restart.
 `log --verify` also lists mints or revokes that were started but never finished (a crash mid-call).
 

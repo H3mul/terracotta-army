@@ -154,7 +154,9 @@ helper per operation) and never extends. The token is revoked at the end, not le
 ### 6.2 Standing read
 
 1. At start and on each refresh, the broker lists every installation's repos with a metadata-only token (revoked
-   immediately) and keeps those that match `read.standing`.
+   immediately) and keeps those that match `read.standing`, plus every installed repo when `read.implied` is on
+   (never a `critical` repo without its own exact entry). While `implied` is on it rescans every 2 minutes and
+   reuses tokens that still cover the same repos.
 2. It mints narrowed 1 h read tokens (up to 500 repos each) and refreshes them 10 minutes before expiry;
    superseded tokens are revoked at once.
 3. On a policy change the allowlist is resolved again. If GitHub is unreachable, current tokens keep serving until
@@ -169,14 +171,15 @@ before expiry and revokes the old one.
 ### 6.4 Write
 
 1. Either the sandbox's `git push` starts the approval (the broker answers `202 pending`, the credential helper
-   waits and polls with the request id; policy-allowed, non-critical repos only, one open approval per repo,
-   daily limits apply), or the operator runs `grant write owner/repo [ttl]` over SSH. The broker's `/c/v1/pending`
+   waits and polls with the request id; repos policy allows or the reader installation implies, never a critical repo that is
+   not explicitly allowed and has an unprotected default branch; one open approval per repo, daily limits apply), or the operator runs `grant write owner/repo [ttl]` over SSH. The broker's `/c/v1/pending`
    feed (controller identity only, read-only) exposes the verification URL and code as a broker-built card for the
    controller to post to Mattermost; the sandbox is never shown the code.
 2. The operator opens the URL on their phone, signs in (2FA or passkey) and enters the code. Window: 5 minutes.
    The broker then asks GitHub which login approved and refuses (`approver-not-operator`) unless it is one of
    `TG_OPERATOR_GITHUB_USERS`, so a card leaked into a chat cannot be finished by anyone else.
-3. The broker gets a parent user token, uses it once to mint a **scoped** token (one repo, minimal permissions),
+3. The broker gets a parent user token, checks with it that the writer App is installed on the repo
+   (`writer-not-installed` otherwise), uses it once to mint a **scoped** token (one repo, minimal permissions),
    verifies the response, then revokes the parent. The refresh token is never stored or logged.
 4. The sandbox's `git push` is rewritten to the `writer` identity; the helper serves the scoped token only to
    that identity, only while the grant is approved.

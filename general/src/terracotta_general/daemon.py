@@ -23,6 +23,7 @@ from terracotta_general.grants import Grants
 from terracotta_general.keys import KeyRefresher
 from terracotta_general.ledger import Ledger
 from terracotta_general.lifecycle import Lifecycle
+from terracotta_general.policy import Installed, Policy
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import StandingRead
 from terracotta_general.writes import WriteGrants
@@ -54,7 +55,11 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         raise SystemExit(str(e)) from None
     app = App(settings.reader_client_id, key,
               http or httpx.AsyncClient(timeout=10.0), base=settings.github_api, audit=audit)
-    active = life.policy
+    installed = Installed()  # filled by the standing refresh; `implied` policy is checked against it
+
+    def active() -> Policy:
+        return life.policy().bind(installed)
+
     ledger = Ledger(str(pathlib.Path(settings.state_path).with_name("read-tokens.json")), app, audit)
     grants = Grants(app, store, active, audit, ledger=ledger)
     writes = None
@@ -64,8 +69,16 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
                         http or httpx.AsyncClient(timeout=10.0), base=settings.github_api,
                         web=settings.github_web, audit=audit)
         tokens = settings.write_tokens_path or str(pathlib.Path(settings.state_path).with_name("write-tokens.json"))
+        async def guard(repo: str) -> str | None:
+            """A critical repo is only written to while its default branch is protected: a write token cannot
+            be limited to a branch, so protection (merging needs the operator) is the backstop."""
+            if not active().is_critical(repo):
+                return None
+            return None if await app.default_branch_protected(repo) is True else \
+                "critical repo: its default branch must be protected (or protection could not be confirmed)"
+
         writes = WriteGrants(writer, store, active, audit, tokens, grants.spend, paused=lambda: life.stopped,
-                            approvers=settings.operator_github_users)
+                            approvers=settings.operator_github_users, guard=guard)
     keys = None
     if settings.operator_github_users:
         keys = KeyRefresher(http or httpx.AsyncClient(timeout=10.0), list(settings.operator_github_users),
@@ -79,7 +92,7 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
             pathlib.Path(settings.kube_token_path), pathlib.Path(settings.kube_ca_path)),
         sandbox_identity=settings.sandbox_identity,
         controller_identity=settings.controller_identity,
-        standing=StandingRead(app, active, audit, paused=lambda: life.stopped, ledger=ledger),
+        standing=StandingRead(app, active, audit, paused=lambda: life.stopped, ledger=ledger, installed=installed),
         grants=grants,
         life=life,
         app=app,

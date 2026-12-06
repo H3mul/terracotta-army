@@ -62,7 +62,7 @@ async def mm_post(request: Request) -> Response:
         return Response(status_code=401)
     body = await request.json()
     pid = f"post{len(posts) + 1}"
-    posts[pid] = {"channel": body["channel_id"], "message": body["message"], "edits": 0}
+    posts[pid] = {"channel": body["channel_id"], "message": body["message"], "edits": 0, "deleted": False}
     return JSONResponse({"id": pid}, status_code=201)
 
 
@@ -71,6 +71,13 @@ async def mm_patch(request: Request) -> Response:
         return Response(status_code=401)
     p = posts[request.path_params["pid"]]
     p["message"], p["edits"] = (await request.json())["message"], p["edits"] + 1
+    return JSONResponse({})
+
+
+async def mm_delete(request: Request) -> Response:
+    if request.headers.get("authorization") != f"Bearer {MM_TOKEN}":
+        return Response(status_code=401)
+    posts[request.path_params["pid"]]["deleted"] = True
     return JSONResponse({})
 
 
@@ -209,6 +216,7 @@ app = Starlette(routes=[
     Route("/api/v4/teams/team1/channels/name/{name}", mm_channel),
     Route("/api/v4/posts", mm_post, methods=["POST"]),
     Route("/api/v4/posts/{pid}/patch", mm_patch, methods=["PUT"]),
+    Route("/api/v4/posts/{pid}", mm_delete, methods=["DELETE"]),
     Route("/{path:path}", github, methods=["GET", "POST", "PUT", "DELETE"]),
 ])
 

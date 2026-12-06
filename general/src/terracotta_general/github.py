@@ -37,6 +37,7 @@ class Installation:
     id: int
     login: str
     suspended: bool = False
+    selection: str = ""  # "all" (every repo of the account, now and later) or "selected"
 
 
 _PEM = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY-----)(.*?)(-----END [A-Z ]*PRIVATE KEY-----)", re.DOTALL)
@@ -98,7 +99,8 @@ class App:
             if r.status_code != 200:
                 raise GitHubError("github-refused")
             items = r.json()
-            out += [Installation(i["id"], i["account"]["login"], bool(i.get("suspended_at"))) for i in items]
+            out += [Installation(i["id"], i["account"]["login"], bool(i.get("suspended_at")),
+                                  str(i.get("repository_selection", ""))) for i in items]
             if len(items) < 100:
                 return out
             page += 1
@@ -156,6 +158,21 @@ class App:
                 await self.revoke(token)
             raise GitHubError("github-token-too-broad")
         return token
+
+    async def default_branch_protected(self, repo: str) -> bool | None:
+        """Does protection or a ruleset apply to the repo's default branch? None: could not tell."""
+        try:
+            inst = await self.installation_for_repo(repo)
+            tok = await self.installation_token(inst, [repo.split("/", 1)[1]], {"contents": "read", "metadata": "read"})
+        except GitHubError:
+            return None
+        try:
+            return (await self.default_branch_protection(tok, repo))[1]
+        except GitHubError:
+            return None
+        finally:
+            with contextlib.suppress(GitHubError):
+                await self.revoke(tok)
 
     async def list_repos(self, token: Token) -> list[str]:
         names, page = [], 1
@@ -349,6 +366,45 @@ class Writer:
             await self.revoke_user(token)  # it exists at GitHub whether or not we keep it
             raise GitHubError("github-token-too-broad")
         return token
+
+    async def installed_on(self, user_token: str, owner: str, repo: str) -> bool | None:
+        """Is this App installed on owner/repo, as the user's token sees it? None: GitHub did not say.
+
+        Only a definite "no" refuses a grant; the scoped exchange that follows is what GitHub enforces.
+        """
+        auth = {"Authorization": f"Bearer {user_token}"}
+        want = f"{owner}/{repo}".lower()
+        try:
+            page = 1
+            while True:
+                r = await self._send("GET", f"{self._base}/user/installations?per_page=100&page={page}", headers=auth)
+                if r.status_code != 200:
+                    return None
+                items = r.json()["installations"]
+                for inst in items:
+                    if str(inst["account"]["login"]).lower() != owner.lower():
+                        continue
+                    sel = inst.get("repository_selection")
+                    if sel == "all":
+                        return True
+                    n = 1
+                    while True:
+                        q = await self._send(
+                            "GET", f"{self._base}/user/installations/{inst['id']}/repositories?per_page=100&page={n}",
+                            headers=auth)
+                        if q.status_code != 200:
+                            return None
+                        repos = q.json()["repositories"]
+                        if any(str(x["full_name"]).lower() == want for x in repos):
+                            return True
+                        if len(repos) < 100:
+                            return False
+                        n += 1
+                if len(items) < 100:
+                    return False  # no installation of this App on that account
+                page += 1
+        except (KeyError, ValueError, TypeError, AttributeError, GitHubError):
+            return None
 
     async def revoke_user(self, token: Token | str) -> None:
         """Revoke a user token (immediate; a revoked or unknown token counts as revoked)."""

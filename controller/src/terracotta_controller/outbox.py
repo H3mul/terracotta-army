@@ -44,7 +44,7 @@ def render(card: dict) -> str:
     c = card["card"]
     lines = "\n".join(f"- {x}" for x in c["lines"])
     return (f":lock: **{c['title']}**\n{lines}\n"
-            f"Code: `{card['user_code']}` · request `{card['request']}`")
+            f"Code in the next message · request `{card['request']}`")
 
 
 def render_done(card_text: str, outcome: str) -> str:
@@ -56,7 +56,8 @@ class Outbox:
     def __init__(self, cfg: Config, http: httpx.AsyncClient,
                  sleep: Callable[[float], Awaitable[None]] = asyncio.sleep):
         self.cfg, self._http, self._sleep = cfg, http, sleep
-        self._posts: dict[str, tuple[str, str]] = {}  # request id -> (post id, text posted)
+        # request id -> [card post id, card text, code post id]; "" once resolved / not yet posted
+        self._posts: dict[str, list[str]] = {}
         self._channel_id = cfg.channel.removeprefix("id:") if cfg.channel.startswith("id:") else ""
 
     def _read(self, path: str) -> str:
@@ -96,16 +97,24 @@ class Outbox:
     async def once(self) -> None:
         feed = await self._pending()
         for card in feed["pending"]:
-            if card["request"] not in self._posts:
+            rid = card["request"]
+            if rid not in self._posts:
                 text = render(card)
                 post = await self._mm("POST", "/posts", json={"channel_id": await self._channel(), "message": text})
-                self._posts[card["request"]] = (post["id"], text)
+                self._posts[rid] = [post["id"], text, ""]
+            if not self._posts[rid][2]:  # the code on its own, so one tap copies it (a retry fills a gap)
+                code = await self._mm("POST", "/posts",
+                                      json={"channel_id": await self._channel(), "message": card["user_code"]})
+                self._posts[rid][2] = code["id"]
         for item in feed["resolved"]:
             rid = item["request"]
             if rid in self._posts and self._posts[rid][0]:
-                pid, text = self._posts[rid]
+                pid, text, code = self._posts[rid]
                 await self._mm("PUT", f"/posts/{pid}/patch", json={"message": render_done(text, item["outcome"])})
-                self._posts[rid] = ("", text)  # edited; keep the id so it is not posted again
+                self._posts[rid][0] = ""  # edited; keep the entry so it is not posted again
+                if code:
+                    await self._mm("DELETE", f"/posts/{code}")  # a used code must not stay copyable
+                    self._posts[rid][2] = "gone"
 
     async def run(self) -> None:
         while True:

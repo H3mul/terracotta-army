@@ -571,13 +571,17 @@ def test_28_a_push_posts_one_card_to_mattermost_and_the_login_edits_it(h):
     wait_for(lambda: h.state()["devices"] > seen, "the push to start an approval")
     wait_for(lambda: len(mattermost(h)) > before, "the controller to post the card")
     posts = list(mattermost(h).values())[before:]
-    assert len(posts) == 1 and posts[0]["channel"] == "chan1"
+    wait_for(lambda: len(list(mattermost(h).values())[before:]) == 2, "the code message")
+    posts = list(mattermost(h).values())[before:]
+    assert len(posts) == 2 and posts[0]["channel"] == "chan1"
     assert "octo/other" in posts[0]["message"] and "ABCD-1234" in posts[0]["message"]
+    assert posts[1]["message"] == "ABCD-1234"  # the code alone, so one tap copies it
     assert "dev-" not in posts[0]["message"] and "ghu_" not in posts[0]["message"]  # no device code, no token
     phone(h)  # the operator logs in
     out, _ = p.communicate(timeout=60)
     assert p.returncode == 0, out
-    wait_for(lambda: list(mattermost(h).values())[-1]["edits"] == 1, "the card to be edited")
-    assert "Approved" in list(mattermost(h).values())[-1]["message"] and len(mattermost(h)) == before + 1
+    wait_for(lambda: list(mattermost(h).values())[before]["edits"] == 1, "the card to be edited")
+    wait_for(lambda: list(mattermost(h).values())[before + 1]["deleted"], "the used code to be removed")
+    assert "Approved" in list(mattermost(h).values())[before]["message"] and len(mattermost(h)) == before + 2
     assert h.cred("octo/other", username="writer", token="intruder-token")[0] == 403  # not the sandbox identity
     h.op("revoke", "octo/other", "write")

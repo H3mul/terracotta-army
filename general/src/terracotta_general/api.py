@@ -187,6 +187,8 @@ def admin_app(b: Broker) -> Starlette:
             "audit": dict(zip(("records", "last"), b.audit.head, strict=True)),
             "operators": b.keys.users if b.keys else [],
             "standing": b.standing.repos() if b.standing else [],
+            "installations": b.standing.installed.selection if b.standing else {},
+            "implied": {"read": b.policy().read.implied, "write": b.policy().write.implied},
             "grants": [
                 {"id": r.id, "repo": r.repo, "level": r.level, "ends": r.grant_ends}
                 for r in b.store.active()

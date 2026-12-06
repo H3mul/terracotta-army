@@ -76,6 +76,13 @@ def status() -> None:
         typer.echo(f"administrator: {out['operators'][0]}" + (f" (also operators: {', '.join(extra)})" if extra else ""))
     if "audit" in out:  # note these somewhere else: a truncated tail still verifies
         typer.echo(f"audit: {out['audit']['records']} records, last hash {out['audit']['last'][:16]}")
+    imp = out.get("implied", {})
+    for login, sel in sorted(out.get("installations", {}).items()):
+        broad = sel == "all" and (imp.get("read") or imp.get("write"))
+        typer.echo(f"reader App on {login}: {sel or 'unknown'} repositories"
+                   + ("  <- WARNING: every repo of the account, now and later, counts as installed" if broad else ""))
+    if imp.get("read") or imp.get("write"):
+        typer.echo("implied by installation: " + ", ".join(k for k in ("read", "write") if imp.get(k)))
     typer.echo(f"standing read: {len(out['standing'])} repos")
     for r in out["standing"]:
         typer.echo(f"  {r}")

@@ -47,6 +47,7 @@ class FakeGitHub:
         self.slow_downs = 0  # next N polls answer slow_down
         self.ssh_keys: dict[str, list[str]] = {}  # login -> public key lines served at /<login>.keys
         self.approver = "octo"  # the GitHub login that finishes a device code
+        self.writer_inst: set[int] | None = None  # installations of the writer App (None: the same as the reader's)
         self.broaden_scoped = False  # scoped answers claim more permissions than asked
 
     def client(self) -> httpx.AsyncClient:
@@ -109,6 +110,20 @@ class FakeGitHub:
             if not u or u["revoked"]:
                 return httpx.Response(401)
             return httpx.Response(200, json={"login": u["login"]})
+        if path == "/user/installations" and req.method == "GET":
+            u = self.users.get(req.headers.get("authorization", "").removeprefix("Bearer "))
+            if not u or u["revoked"]:
+                return httpx.Response(401)
+            wi = [i for i in self.inst if self.writer_inst is None or i in self.writer_inst]
+            return httpx.Response(200, json={"total_count": len(wi), "installations": [
+                {"id": i, "account": {"login": self.inst[i][0]}, "repository_selection": "selected"} for i in wi]})
+        m = re.fullmatch(r"/user/installations/(\d+)/repositories", path)
+        if m and req.method == "GET":
+            wid = int(m.group(1))
+            if wid not in self.inst or (self.writer_inst is not None and wid not in self.writer_inst):
+                return httpx.Response(404)
+            login, names = self.inst[wid][0], self.inst[wid][1]
+            return httpx.Response(200, json={"repositories": [{"full_name": f"{login}/{n}"} for n in names]})
         if path == f"/applications/{self.client_id}/token/scoped" and req.method == "POST":
             if not self._basic_ok(req):
                 return httpx.Response(404)

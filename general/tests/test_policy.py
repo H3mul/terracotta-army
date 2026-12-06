@@ -64,3 +64,52 @@ def test_unknown_keys_and_bad_ttls_rejected():
     with pytest.raises(ValueError):
         Policy.load("write: {default_ttl: 3h, max_ttl: 2h}")
     assert Policy.load("").decide("a/b", "standing").allowed is False  # empty = deny all
+
+
+IMPLIED = """
+read: {standing: {allow: ["octo/ta-policy"], deny: ["octo/secret"]}, implied: true}
+write: {allow: ["octo/ta-policy"], deny: ["octo/frozen"], implied: true}
+critical: ["octo/ta-policy", "octo/openspec", "octo/core-*"]
+"""
+
+
+def _bound(text=IMPLIED, repos=("elsewhere/x", "octo/new", "octo/secret", "octo/frozen", "octo/openspec", "octo/ta-policy", "octo/core-x")):
+    return Policy.load(text).bind(lambda r: r.lower() in repos)
+
+
+def test_installed_repo_is_implied_at_standing_and_write():
+    p = _bound()
+    assert "implied" in p.decide("octo/new", "standing").reason
+    assert p.decide("OCTO/new", "write").allowed
+    assert not p.decide("octo/other", "standing").allowed  # not installed
+
+
+def test_implied_is_off_by_default_and_needs_the_install_info():
+    assert not _bound(YAML).decide("elsewhere/x", "standing").allowed and not _bound(YAML).decide("elsewhere/x", "write").allowed
+    assert not Policy.load(IMPLIED).decide("octo/new", "standing").allowed  # not bound: nothing is known
+
+
+def test_deny_beats_implied():
+    p = _bound()
+    assert not p.decide("octo/secret", "standing").allowed
+    assert not p.decide("octo/frozen", "write").allowed
+
+
+def test_critical_repo_needs_an_exact_entry():
+    p = _bound()
+    assert not p.decide("octo/openspec", "standing").allowed       # installed, critical, no entry
+    assert "critical" in p.decide("octo/openspec", "write").reason
+    assert p.decide("octo/ta-policy", "standing").allowed and p.decide("octo/ta-policy", "write").allowed  # exact entry
+    assert not p.decide("octo/core-x", "standing").allowed         # a glob in `critical` is honoured too
+
+
+def test_a_wildcard_entry_does_not_reach_a_critical_repo():
+    p = _bound("""
+read: {standing: {allow: ["octo/*"]}, adhoc: {allow: ["octo/*"]}}
+write: {allow: ["octo/*"]}
+critical: ["octo/openspec"]
+""")
+    assert p.decide("octo/app", "standing").allowed and p.decide("octo/app", "write").allowed
+    assert not p.decide("octo/openspec", "standing").allowed
+    assert not p.decide("octo/openspec", "write").allowed
+    assert not p.decide("octo/openspec", "read").allowed and not p.adhoc_permitted("octo/openspec")

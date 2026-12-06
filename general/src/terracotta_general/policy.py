@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import fnmatch
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
 _TTL = re.compile(r"^(\d+)([smh])$")
 _UNIT = {"s": 1, "m": 60, "h": 3600}
@@ -61,6 +62,7 @@ class AdHoc(_Strict):
 class Read(_Strict):
     standing: Rule = Field(default_factory=Rule)
     adhoc: AdHoc = Field(default_factory=AdHoc)
+    implied: bool = False  # every repo the reader App is installed on is standing-readable (minus denies)
 
 
 class Write(_Strict):
@@ -69,6 +71,7 @@ class Write(_Strict):
     max_ttl: str = "2h"
     default_ttl: str = "30m"
     permissions: list[str] = Field(default_factory=lambda: ["contents", "pull_requests"])
+    implied: bool = False  # repos the reader App sees may ask for write approval (the writer App is checked at login)
 
 
 class Limits(_Strict):
@@ -93,10 +96,38 @@ def _hits(patterns: list[str], repo: str) -> list[str]:
     return [p for p in patterns if fnmatch.fnmatchcase(repo, p.lower())]
 
 
+class Installed:
+    """The repos the reader App is installed on, as of the last standing refresh (lower-case owner/name)."""
+
+    def __init__(self) -> None:
+        self.repos: set[str] = set()
+        self.selection: dict[str, str] = {}  # installation login -> "all" | "selected"
+
+    def __call__(self, repo: str) -> bool:
+        return repo.lower() in self.repos
+
+
 class Policy(_Strict):
     read: Read = Field(default_factory=Read)
     write: Write = Field(default_factory=Write)
     limits: Limits = Field(default_factory=Limits)
+    critical: list[str] = Field(default_factory=list)  # never implied: only a glob-free allow entry reaches these
+    _installed: Callable[[str], bool] | None = PrivateAttr(default=None)
+
+    def bind(self, installed: Callable[[str], bool]) -> Policy:
+        """A copy that can see which repos the Apps are installed on (what `implied` is checked against)."""
+        p = self.model_copy()
+        p._installed = installed
+        return p
+
+    def is_critical(self, repo: str) -> bool:
+        return bool(_hits(self.critical, repo.lower()))
+
+    def _allow_hits(self, patterns: list[str], repo: str) -> list[str]:
+        hits = _hits(patterns, repo)
+        if _hits(self.critical, repo):  # a critical repo needs its own name in the list, not a wildcard
+            hits = [h for h in hits if not any(c in h for c in "*?[")]
+        return hits
 
     @classmethod
     def load(cls, text: str) -> Policy:
@@ -116,32 +147,41 @@ class Policy(_Strict):
     def decide(self, repo: str, level: Level) -> Decision:
         """Is `repo` (owner/name) permitted at `level`? `reason` is a plain-words trace."""
         repo = repo.lower()
+        implied = False
         if level == "standing":
             allow, deny = self.read.standing.allow, self.read.standing.deny
+            implied = self.read.implied
         elif level == "read":
             if self.decide(repo, "standing").allowed:
                 return Decision(False, "already readable: it is on the standing allowlist")
             allow, deny = self.read.adhoc.allow, self.read.standing.deny
         else:
             allow, deny = self.write.allow, self.write.deny + self.read.standing.deny  # deny wins everywhere
+            implied = self.write.implied
         d = _hits(deny, repo)
         if d:
             return Decision(False, f"denied by pattern {d[0]!r}")
-        a = _hits(allow, repo)
+        a = self._allow_hits(allow, repo)
+        critical = bool(_hits(self.critical, repo))
+        if not a and implied and not critical and self._installed is not None and self._installed(repo):
+            a = ["implied"]
         if not a:
-            return Decision(False, f"no {level} allow pattern matches")
+            return Decision(False, f"no {level} allow pattern matches"
+                            + (" (critical repo: needs an explicit entry, not a wildcard)" if critical else ""))
+        why = ("implied by the reader App installation" + (" (the writer App is checked at login)" if level == "write" else "")
+               if a == ["implied"] else f"allowed by {a[0]!r}")
         if level == "write":
-            return Decision(True, f"allowed by {a[0]!r}", parse_ttl(self.write.default_ttl),
+            return Decision(True, why, parse_ttl(self.write.default_ttl),
                             parse_ttl(self.write.max_ttl))
         if level == "read":
             cap = parse_ttl(self.read.adhoc.max_ttl)
-            return Decision(True, f"allowed by {a[0]!r}", cap, cap)
-        return Decision(True, f"allowed by {a[0]!r}")
+            return Decision(True, why, cap, cap)
+        return Decision(True, why)
 
     def adhoc_permitted(self, repo: str) -> bool:
         """Is an existing ad hoc read grant still allowed? (`decide` refuses repos now on the standing list.)"""
         repo = repo.lower()
-        return bool(_hits(self.read.adhoc.allow, repo)) and not _hits(self.read.standing.deny, repo)
+        return bool(self._allow_hits(self.read.adhoc.allow, repo)) and not _hits(self.read.standing.deny, repo)
 
     def clamp_ttl(self, level: Literal["read", "write"], requested: str | None, repo: str) -> int:
         """TTL in seconds: the default if none requested, else capped by policy."""
