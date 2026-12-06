@@ -40,3 +40,23 @@ def test_exit_code_of_last_failing_command_is_kept_in_prompt():
         raise typer.Exit(1)
 
     assert main(bad, env={}, stdin=io.StringIO("status\n")) == 1
+
+
+def test_group_without_subcommand_shows_help_and_keeps_the_session():
+    """`policy` alone raises typer's own NoArgsIsHelpError (typer bundles click); the prompt loop must go on."""
+    import io
+
+    import typer
+
+    from terracotta_general import sshshell
+    from terracotta_general.cli import app
+
+    def dispatch(argv):
+        code = typer.main.get_command(app).main(args=argv, prog_name="terracotta-general", standalone_mode=False)
+        if isinstance(code, int) and code:
+            raise typer.Exit(code)
+
+    assert sshshell.run_argv(["policy"], dispatch) in (0, 2)
+    ran = []
+    sshshell.main(lambda argv: ran.append(argv), env={}, stdin=io.StringIO("policy\nstatus\nexit\n"))
+    assert ran == [["policy"], ["status"]]
