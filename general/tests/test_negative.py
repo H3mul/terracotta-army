@@ -105,7 +105,7 @@ def test_parse_repo_and_parse_ttl_never_raise_anything_but_valueerror():
 def test_policy_decide_is_total_and_deny_always_wins():
     rng = random.Random(7)
     pol = Policy.load('read: {standing: {allow: ["*/*"], deny: ["octo/secret*"]}, adhoc: {allow: ["*/*"]}}\n'
-                      'write: {deny: ["octo/secret*"], push: {allow: ["*/*"]}}')
+                      'write: {deny: ["octo/secret*"], push: {allow: ["octo/secret", "octo/ok"]}}')
     for _ in range(2000):
         repo = junk(rng, 8)
         for d in (pol.decide(repo, "standing"), pol.decide(repo, "read"), pol.push_eligible(repo)):
@@ -117,7 +117,7 @@ def test_policy_decide_is_total_and_deny_always_wins():
 @pytest.mark.parametrize("text", [
     "read: {nonsense: 1}", "read: 5", "write: {max_ttl: 3d}", "write: {allow: [a/b]}",
     "- a\n- b", "read: {standing: {allow: [1, 2]}}", "!!python/object/apply:os.system ['id']", "{{{{",
-    "write: {permissions: 7}", "read: {adhoc: {max_ttl: 0s}}",
+    "write: {permissions: 7}", "write: {push: {allow: ['octo/*']}}", "write: {push: {allow: ['*/*']}}", "write: {push: {allow: ['a']}}", "read: {adhoc: {max_ttl: 0s}}",
 ])
 def test_bad_policies_are_rejected_not_executed(text):
     with pytest.raises(Exception) as e:

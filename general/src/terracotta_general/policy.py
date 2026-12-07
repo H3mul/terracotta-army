@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
 _TTL = re.compile(r"^(\d+)([smh])$")
 _UNIT = {"s": 1, "m": 60, "h": 3600}
@@ -85,13 +85,20 @@ class Push(_Strict):
 
     allow: list[str] = Field(default_factory=list)
     deny: list[str] = Field(default_factory=list)
-    attested: list[str] = Field(default_factory=list)  # repos whose bypass lists the operator verified (`ta-policy` onboard); merging the PR is the attestation
     accept_ci: list[str] = Field(default_factory=list)  # repos where CI exposure on the namespace is the operator's decision
     per_repo_per_day: int = Field(default=24, ge=1)
     per_day: int = Field(default=100, ge=1)
     max_concurrent: int = Field(default=4, ge=1)
     ci_read: bool = False  # push tokens also read checks, Actions runs and statuses (the App must have those read permissions)
     profile: Profile = Field(default_factory=Profile)
+
+    @field_validator("allow")
+    @classmethod
+    def _exact_names(cls, v: list[str]) -> list[str]:
+        """Each entry is one repo, verbatim: being listed is the operator's attestation that onboarding checked it."""
+        if bad := [x for x in v if any(c in x for c in "*?[]") or x.count("/") != 1]:
+            raise ValueError(f"write.push.allow takes exact owner/repo names, not patterns: {bad[0]!r}")
+        return v
 
 
 class Write(_Strict):

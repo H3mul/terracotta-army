@@ -41,10 +41,10 @@ def build(profile: Profile) -> list[dict]:
     ]
 
 
-def _bypass_ok(rs: dict, profile: Profile, attested: bool = False) -> bool:
+def _bypass_ok(rs: dict, profile: Profile, hidden_ok: bool = False) -> bool:
     actors = rs.get("bypass_actors")
     if not isinstance(actors, list):
-        return attested  # not shown to us: only the operator's own token read at onboarding can tell
+        return hidden_ok  # not shown to the Pusher's token: accepted only for a repo the operator named in write.push.allow
     return all(profile.bypass_admin and a.get("actor_type") == "RepositoryRole" and a.get("actor_id") == ADMIN_ROLE
                for a in actors)
 
@@ -57,16 +57,16 @@ def _covers(rs: dict, target: str, needed: set[str], excluded: set[str]) -> bool
             and needed <= types)
 
 
-def confined(profile: Profile, rulesets: list[dict], attested: bool = False) -> str | None:
-    """None if the bot is kept inside the namespace; else the plain reason it is not. `attested`: the operator token
-    verified the bypass lists at onboarding, so a list the Pusher's token cannot see is accepted (a visible one is
+def confined(profile: Profile, rulesets: list[dict], hidden_ok: bool = False) -> str | None:
+    """None if the bot is kept inside the namespace; else the plain reason it is not. `hidden_ok`: the repo is named in write.push.allow (the operator
+    verified its bypass lists when onboarding it), so a list the Pusher's token cannot see is accepted (a visible one is
     still checked)."""
     ns = f"refs/heads/{profile.namespace}"
     for what, target, needed, excluded in (("branches", "branch", BRANCH_RULES, {ns}), ("tags", "tag", TAG_RULES, set())):
         hits = [r for r in rulesets if _covers(r, target, needed, excluded)]
         if not hits:
             return f"no active ruleset locks {what} outside {profile.namespace}"
-        if not any(_bypass_ok(r, profile, attested) for r in hits):
+        if not any(_bypass_ok(r, profile, hidden_ok) for r in hits):
             return f"the {what} ruleset lets something other than the admin role bypass it (or hides who can)"
     return None
 

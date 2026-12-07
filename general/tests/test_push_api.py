@@ -25,7 +25,7 @@ PRIV, PUB = new_keypair()
 SANDBOX = "system:serviceaccount:ws:sandbox"
 TEXT = """
 read: {standing: {allow: ["octo/mine"]}}
-write: {push: {allow: ["octo/*"]}}
+write: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"]}}
 critical: ["octo/crit"]
 """
 H = {"X-Contract-Version": str(CONTRACT_VERSION), "Authorization": "Bearer good"}
@@ -203,7 +203,7 @@ def test_onboard_with_the_operators_own_token(rig):
     fake.users[TOKEN] = {"revoked": False, "login": "octo", "oauth": True}
     r = runner.invoke(cli.app, ["onboard", "apply", "octo/a", "--token-stdin"], input=TOKEN)
     assert r.exit_code == 0 and "octo/a: hardened" in r.output, r.output
-    assert cred(sb, "octo/a").status_code == 200 and "octo/a" in b.pushes._attested  # attested in-band
+    assert cred(sb, "octo/a").status_code == 200
     assert TOKEN not in json.dumps(b.hardens.status(next(iter(b.hardens._state)))) and TOKEN not in fake.audit_buf.getvalue() and TOKEN not in json.dumps(b.hardens.feed())
 
 

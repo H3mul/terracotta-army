@@ -25,7 +25,7 @@ def sync(f):
 
 POLICY = Policy.load("""
 critical: ["octo/crit"]
-write: {push: {allow: ["octo/*"], deny: ["octo/c"], per_repo_per_day: 3, per_day: 4, max_concurrent: 2}}
+write: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"], deny: ["octo/c"], per_repo_per_day: 3, per_day: 4, max_concurrent: 2}}
 """)
 
 
@@ -70,7 +70,7 @@ async def test_ci_read_adds_read_only_ci_permissions_when_the_policy_says_so(tmp
     from terracotta_general.policy import Policy
     from terracotta_general.pushes import CI_READ
     r = Rig(tmp_path)
-    r.policy = Policy.load("write: {push: {allow: ['octo/*'], ci_read: true}}")
+    r.policy = Policy.load("write: {push: {allow: ['octo/a', 'octo/b', 'octo/c', 'octo/d', 'octo/e', 'octo/frozen', 'octo/nopush', 'octo/nowrite', 'octo/crit', 'octo/secret', 'octo/zzz', 'octo/x', 'octo/ok', 'octo/app'], ci_read: true}}")
     tok, _ = await r.p.token_for("octo/a", "sandbox")
     assert r.fake.tokens[tok.value]["perms"] == {**PUSH_PERMS, **CI_READ}
     assert all(v == "read" for v in CI_READ.values())  # never a write on checks, actions or statuses
@@ -127,7 +127,7 @@ async def test_ci_exposed_repo_is_refused_unless_accepted(rig):
     rig.fake.workflows["octo/a"] = {"w.yml": "on: push\njobs: {a: {runs-on: x, steps: [{run: 'echo ${{ secrets.NPM }}'}]}}"}
     tok, why = await rig.p.token_for("octo/a", "s")
     assert tok is None and why.startswith("ci-exposed")
-    rig.policy = Policy.load("write: {push: {allow: ['octo/*'], accept_ci: ['octo/a']}}")
+    rig.policy = Policy.load("write: {push: {allow: ['octo/a', 'octo/b', 'octo/c', 'octo/d', 'octo/e', 'octo/frozen', 'octo/nopush', 'octo/nowrite', 'octo/crit', 'octo/secret', 'octo/zzz', 'octo/x', 'octo/ok', 'octo/app'], accept_ci: ['octo/a']}}")
     assert (await rig.p.token_for("octo/a", "s"))[0]
 
 
@@ -139,27 +139,12 @@ async def test_unreadable_rulesets_fail_closed(rig):
 
 
 @sync
-async def test_hidden_bypass_actors_fail_closed(rig):
+async def test_hidden_bypass_actors_pass_only_for_a_repo_named_in_allow(rig):
     rig.fake.hide_bypass = True
-    assert (await rig.p.token_for("octo/a", "s"))[0] is None
-
-
-@sync
-async def test_hidden_bypass_actors_pass_once_the_admin_attested(rig):
-    rig.fake.hide_bypass = True
-    rig.p.attest("octo/a", True)
     assert (await rig.p.token_for("octo/a", "s"))[0] is not None
-    rig.p.attest("octo/a", False)
+    rig.policy = Policy.load("write: {push: {allow: ['octo/b']}}")
     rig.clk.t += RECHECK + 1
-    assert (await rig.p.token_for("octo/a", "s"))[0] is None
-
-
-@sync
-async def test_the_policy_attests_a_repo_the_operator_verified(rig):
-    rig.fake.hide_bypass = True
-    rig.policy = Policy.load('write: {push: {allow: ["octo/*"], attested: ["octo/a"]}}')
-    assert (await rig.p.token_for("octo/a", "s"))[0] is not None
-    assert (await rig.p.token_for("octo/b", "s"))[0] is None  # not named: still unattested
+    assert (await rig.p.token_for("octo/a", "s"))[0] is None  # no longer named: no one vouches for the hidden list
 
 
 @sync
@@ -256,7 +241,7 @@ def pr(rig, head="ta/feat", title="Add a thing", repo="octo/a", state="open"):
 @sync
 async def test_pr_notice_is_read_from_github_and_routed_by_project(tmp_path):
     rig = Rig(tmp_path, Policy.load("""
-write: {push: {allow: ["octo/*"]}}
+write: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"]}}
 notify: {routes: [{repos: ["octo/a"], channel: work-prs}]}
 """))
     n = pr(rig, title="Fix <b>@channel</b> [click](http://evil)")

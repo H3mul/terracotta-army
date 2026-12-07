@@ -80,8 +80,7 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         pusher = App(client_id("pusher", settings.pusher_client_id), pkey, http or httpx.AsyncClient(timeout=10.0),
                      base=settings.github_api, audit=audit)
         push_path = settings.push_tokens_path or str(pathlib.Path(settings.state_path).with_name("push-tokens.json"))
-        pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped,
-                           attested_path=str(pathlib.Path(push_path).with_name("push-attested.json")))
+        pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped)
         async def reader_installation(owner: str):
             return next((i for i in await app.installations() if i.login.lower() == owner.lower() and not i.suspended), None)
 

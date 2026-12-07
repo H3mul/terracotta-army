@@ -115,7 +115,7 @@ def test_push_eligibility_order():
     p = Policy.load("""
 critical: ["octo/crit"]
 read: {standing: {deny: ["octo/secret"]}}
-write: {deny: ["octo/nowrite"], push: {allow: ["octo/*"], deny: ["octo/nopush"]}}
+write: {deny: ["octo/nowrite"], push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"], deny: ["octo/nopush"]}}
 """)
     assert p.push_eligible("octo/x").allowed
     for repo, word in (("octo/nopush", "denied"), ("octo/nowrite", "denied"), ("octo/secret", "denied"),

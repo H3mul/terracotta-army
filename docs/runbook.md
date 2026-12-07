@@ -61,7 +61,7 @@ Instead of listing every repo, let the GitHub App installations be the allowlist
 ```yaml
 critical: ["me/ta-policy", "me/terracotta-army"]   # never implied: only an exact name in an allow list reaches them
 read:  {implied: true, standing: {allow: ["me/ta-policy", "me/terracotta-army"], deny: ["me/dotfiles"]}}
-write: {deny: ["me/dotfiles"], push: {allow: ["me/*"]}}
+write: {deny: ["me/dotfiles"], push: {allow: ["me/app"]}}   # push.allow: exact owner/repo names only (patterns are refused)
 ```
 
 - `read.implied`: every repo the **reader** App is installed on is standing-readable (minus `deny`). A repo you
@@ -76,7 +76,7 @@ Over a limit, grants are refused and audited; `check` shows usage. Counts reset 
 
 ### Unattended pushes (the push tier)
 
-For a repo you list under `write.push.allow`, the agent gets a 1-hour write token **with no approval**, to push
+`write.push.allow` takes exact names only, and listing a repo is also what vouches for its ruleset bypass lists, which the Pusher's own token cannot read: onboarding checks them with your token, and the PR that lists the repo is the record. The agent gets a 1-hour write token **with no approval**, to push
 `ta/<topic>` branches and open pull requests. Your merge is the review. The broker hands the token out only while
 GitHub itself keeps the bot inside `ta/**`: it reads the repo's rulesets before every mint, at each renewal and
 every 15 minutes, and refuses (fails closed) if it cannot confirm. A repo it refuses gets a 403 whose hint tells the

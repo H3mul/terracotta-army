@@ -65,8 +65,7 @@ class Hardens:
     async def apply_token(self, repos: list[str], token: str, caller: str = "operator") -> dict:
         """D21: onboard with the operator's own OAuth token (`gh auth token`, piped over the operator SSH).
 
-        Rulesets, read-back (an OAuth `repo` token sees the bypass lists the Pusher's cannot, so the verdict is
-        attested here), the Pusher and Reader installs (only an OAuth token may make that call), one policy PR. The token lives in this call: it is never
+        Rulesets, read-back (an OAuth `repo` token sees the bypass lists the Pusher's cannot), the Pusher and Reader installs (only an OAuth token may make that call), one policy PR. The token lives in this call: it is never
         logged, audited, stored or put in an exception; it is the operator's own `gh` login, so it is not revoked.
         Seam: the broker's own OAuth flow calls this with its ephemeral token (and runs its flow-end after).
         """
@@ -98,14 +97,13 @@ class Hardens:
         return {"id": rid, **st}
 
     async def _one_token(self, rid: str, repo: str, token: str) -> tuple[bool, str]:
-        """One repo with an operator token: rulesets, read-back and attestation, installs. Never raises GitHubError."""
+        """One repo with an operator token: rulesets, read-back, installs. Never raises GitHubError."""
         owner = repo.split("/", 1)[0]
         try:
             profile = self._policy().write.push.profile
             req = self._w.requester(Token(token, 0.0, frozenset()))
             await ruleset.apply(req, repo, profile)
             why = ruleset.confined(profile, await ruleset.fetch(req, repo))
-            self._pushes.attest(repo, why is None)
             notes = []
             if why:
                 notes.append(f"Apps not installed: rulesets are not confined ({why})")

@@ -15,7 +15,7 @@ from terracotta_general.pushes import PushGrants
 
 PRIV, PUB = new_keypair()
 POLICY_FILE = "# the broker's policy\nwrite:\n  push:\n    allow:\n      - octo/old  # kept\n    max_concurrent: 4\n"
-POLICY = Policy.load("write: {push: {allow: ['octo/*']}}")
+POLICY = Policy.load("write: {push: {allow: ['octo/a', 'octo/b', 'octo/c', 'octo/d', 'octo/e', 'octo/frozen', 'octo/nopush', 'octo/nowrite', 'octo/crit', 'octo/secret', 'octo/zzz', 'octo/x', 'octo/ok', 'octo/app']}}")
 
 
 def sync(f):
@@ -76,7 +76,7 @@ async def test_apply_writes_the_rulesets_and_the_repo_becomes_eligible(tmp_path)
     assert st["state"] == "done" and st["results"]["octo/a"].startswith("hardened")
     assert [x["name"] for x in r.fake.rulesets["octo/a"]] == ["ta-confinement", "ta-confinement-tags"]
     assert r.live() == [] and not r.fake.devices  # nothing minted, no device flow
-    assert (await r.pushes.token_for("octo/a", "s"))[0] and "octo/a" in r.pushes._attested  # verdict recorded in-band
+    assert (await r.pushes.token_for("octo/a", "s"))[0]
     assert TOKEN not in r.buf.getvalue() and TOKEN not in json.dumps(st) and TOKEN not in json.dumps(r.h.feed())
     assert r.fake.users[TOKEN]["revoked"] is False  # the operator's own login is never revoked
 
@@ -188,7 +188,7 @@ async def test_one_failing_repo_does_not_stop_the_rest(tmp_path):
 
 @sync
 async def test_policy_pr_skips_repos_already_allowed_and_critical_ones(tmp_path):
-    pol = Policy.load("critical: ['octo/b']\nwrite: {push: {allow: ['octo/*']}}")
+    pol = Policy.load("critical: ['octo/b']\nwrite: {push: {allow: ['octo/a', 'octo/b', 'octo/c', 'octo/d', 'octo/e', 'octo/frozen', 'octo/nopush', 'octo/nowrite', 'octo/crit', 'octo/secret', 'octo/zzz', 'octo/x', 'octo/ok', 'octo/app']}}")
     r = Rig(tmp_path, policy=pol, policy_repo="octo/ta-policy")
     st = await r.apply(["octo/a", "octo/b"])
     assert r.fake.commits == [] and "no policy change needed" in st["reason"]

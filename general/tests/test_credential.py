@@ -21,7 +21,7 @@ POLICY = Policy.load("""
 read:
   standing: {allow: ["octo/mine"], deny: ["octo/secret"]}
   adhoc: {allow: ["octo/*"], max_ttl: 2h}
-write: {deny: ["octo/frozen"], push: {allow: ["octo/*"]}}
+write: {deny: ["octo/frozen"], push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"]}}
 """)
 H = {"X-Contract-Version": str(CONTRACT_VERSION), "Authorization": "Bearer good"}
 

@@ -160,7 +160,7 @@ def test_bad_policy_text_is_a_value_error(text):
 
 
 def test_a_read_deny_also_blocks_push():
-    pol = Policy.load('read: {standing: {deny: ["octo/secret"]}}\nwrite: {push: {allow: ["octo/*"]}}')
+    pol = Policy.load('read: {standing: {deny: ["octo/secret"]}}\nwrite: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"]}}')
     assert not pol.push_eligible("octo/secret").allowed and pol.push_eligible("octo/ok").allowed
 
 
