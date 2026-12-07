@@ -292,3 +292,7 @@ Still open, by decision:
 ## Writing to a repo
 
 A public clone is free. To write, the user forks the repo (if they do not admin it), repo-onboards the fork (`repo-onboard.sh <fork> [--fork]`), and asks you to adopt it: `ws remote adopt-fork OWNER/FORK` (refused unless the broker reports the fork push-eligible). Push `ta/**` branches; the push credential is automatic. Pull requests to the upstream are the user's to open.
+
+## Critical repos and the policy remote in the push tier
+
+`write.push.critical` (exact names; also in the top-level `critical:` list, enforced by the loader) puts a repo on the critical profile (D20): the admin bypass must be `pull_request` mode, and every workflow that fires for `ta/**` must be named in `write.push.static_workflows` (`always` and `accept_ci` never apply). `write.push.policy: {repo, paths}` admits the policy remote only for the listed paths (floor: never `deploy/broker.yaml`, `.github/`, `tools/`, `hardening/`, `tests/`, `docs/`, `risk.yaml`, `routes/`); `confined()` then also requires the `agent-paths` check on its default branch. A critical repo without its own entry gets the push-yourself hint. Onboard with `scripts/repo-onboard.sh <repo> --critical`; the policy remote is onboarded by running it from the `ta-policy` checkout.
