@@ -46,6 +46,23 @@ paths:
                   hint: { type: string, example: "terracotta: this repo is not repo-onboarded for agent pushes. Stop and tell the user" }
         "426":
           description: Caller's contract version is below the broker's minimum
+  /c/v1/push-eligible:
+    get:
+      summary: Controller only, read-only. Could a push token be minted for this repo now? (ta-v1-scope-reset A2)
+      parameters:
+        - { name: repo, in: query, required: true, schema: { type: string, example: "owner/name" } }
+      responses:
+        "200":
+          description: "`reason` is a fixed word: ok, stopped, not_listed, denied, not_confined, push_tier_off"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [eligible, reason]
+                properties:
+                  eligible: { type: boolean }
+                  reason: { type: string }
+        "403": { description: Caller is not the controller identity }
   /v1/status:
     get:
       summary: Grants visible to this caller

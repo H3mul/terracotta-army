@@ -34,7 +34,7 @@ runner = CliRunner()
 
 class Auth:
     async def identify(self, t):
-        return SANDBOX if t == "good" else None
+        return SANDBOX if t == "good" else "ctrl" if t == "ctl" else None
 
 
 @pytest.fixture
@@ -214,3 +214,18 @@ def test_onboard_token_must_be_an_operator_and_well_formed(rig):
     r = runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a", "--token-stdin"], input=TOKEN)
     assert r.exit_code == 1 and "not an operator" in r.output
     assert runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a", "--token-stdin"], input="short").exit_code == 1
+
+
+def test_push_eligible_is_a_read_only_controller_route_with_fixed_word_reasons(rig):
+    b, fake, sb = rig
+    b.controller_identity = "ctrl"
+    C = {**H, "Authorization": "Bearer ctl"}
+    ask = lambda repo: sb.get("/c/v1/push-eligible", headers=C, params={"repo": repo})
+    assert sb.get("/c/v1/push-eligible", headers=H, params={"repo": "octo/a"}).status_code == 403  # the sandbox may not ask
+    assert ask("octo/a").json() == {"eligible": False, "reason": "not_confined"}
+    harden(fake, "octo/a")
+    assert ask("octo/a").json() == {"eligible": True, "reason": "ok"}
+    assert ask("octo/unlisted").json() == {"eligible": False, "reason": "not_listed"}
+    assert ask("octo/crit").json()["reason"] in {"denied", "not_listed", "not_confined"}
+    assert ask("not a repo").status_code == 400
+    assert not b.pushes._held  # nothing was handed out or kept for the answer

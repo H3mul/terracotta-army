@@ -127,6 +127,16 @@ class PushGrants:
             return f"not eligible: {d.reason}"
         return "eligible and confined" if (why := await self.assess(repo)) is None else f"eligible, but not confined: {why}"
 
+    async def eligibility(self, repo: str) -> tuple[bool, str]:
+        """The mint's own checks without a token (`ta-v1-scope-reset` A2): (ok, reason). Reasons are fixed words, never GitHub text."""
+        repo = repo.lower()
+        if self._paused():
+            return False, "stopped"
+        d = self._policy().push_eligible(repo)
+        if not d.allowed:
+            return False, "not_listed" if d.reason.startswith("no write.push.allow") else "denied"
+        return (True, "ok") if await self.assess(repo) is None else (False, "not_confined")
+
     # --- serving ------------------------------------------------------------------------------
 
     def _recent(self, repo: str | None = None) -> int:

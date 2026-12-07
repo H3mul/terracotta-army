@@ -175,6 +175,17 @@ def sandbox_app(b: Broker) -> Starlette:
         return JSONResponse({"pending": [], "resolved": [], "notices": (b.pushes.feed() if b.pushes else []) + (b.hardens.feed() if b.hardens else [])
                             + (b.watch.feed() if b.watch else [])})
 
+    async def push_eligible(request: Request) -> JSONResponse:
+        """Controller only, read-only: could a push token be minted for this repo right now? Fixed-word reasons."""
+        who = await authenticate(b, request, "controller")
+        if isinstance(who, JSONResponse):
+            return who
+        repo = _valid_repo(request.query_params.get("repo"))
+        if repo is None:
+            return _refuse(b, 400, "query must carry repo=owner/name", caller=who)
+        ok, why = await b.pushes.eligibility(repo) if b.pushes is not None else (False, "push_tier_off")
+        return JSONResponse({"eligible": ok, "reason": why})
+
     async def notify(request: Request) -> JSONResponse:
         """The agent says a pull request is ready; the broker checks it and has the controller post the link."""
         who = await authenticate(b, request)
@@ -200,6 +211,7 @@ def sandbox_app(b: Broker) -> Starlette:
         Route("/v1/notify", notify, methods=["POST"]),
         Route("/v1/status", status),
         Route("/c/v1/pending", pending),
+        Route("/c/v1/push-eligible", push_eligible),
     ])
 
 
