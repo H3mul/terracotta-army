@@ -223,6 +223,8 @@ def test_push_eligible_is_a_read_only_controller_route_with_fixed_word_reasons(r
     ask = lambda repo: sb.get("/c/v1/push-eligible", headers=C, params={"repo": repo})
     assert sb.get("/c/v1/push-eligible", headers=H, params={"repo": "octo/a"}).status_code == 403  # the sandbox may not ask
     assert ask("octo/a").json() == {"eligible": False, "reason": "not_confined"}
+    assert sb.get("/v1/push-eligible", headers=H, params={"repo": "octo/a"}).json()["reason"] == "not_confined"  # the workspace may ask too (adopt-fork)
+    assert sb.get("/v1/push-eligible", headers=C, params={"repo": "octo/a"}).status_code == 403  # the controller identity is not the sandbox
     harden(fake, "octo/a")
     assert ask("octo/a").json() == {"eligible": True, "reason": "ok"}
     assert ask("octo/unlisted").json() == {"eligible": False, "reason": "not_listed"}
