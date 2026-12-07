@@ -155,6 +155,14 @@ async def test_hidden_bypass_actors_pass_once_the_admin_attested(rig):
 
 
 @sync
+async def test_the_policy_attests_a_repo_the_operator_verified(rig):
+    rig.fake.hide_bypass = True
+    rig.policy = Policy.load('write: {push: {allow: ["octo/*"], attested: ["octo/a"]}}')
+    assert (await rig.p.token_for("octo/a", "s"))[0] is not None
+    assert (await rig.p.token_for("octo/b", "s"))[0] is None  # not named: still unattested
+
+
+@sync
 async def test_not_installed_on_the_pusher_app(rig):
     assert "not installed" in (await rig.p.token_for("octo/zzz", "s"))[1]
 

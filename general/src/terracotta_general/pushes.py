@@ -84,7 +84,7 @@ class PushGrants:
             default = (await req("GET", f"/repos/{repo}")).json().get("default_branch")
             br = await req("GET", f"/repos/{repo}/branches?per_page=100")
             names = [b["name"] for b in br.json()] if br.status_code == 200 else []
-            return {"confined": ruleset.confined(pol.write.push.profile, rulesets, repo.lower() in self._attested), "ci": found,
+            return {"confined": ruleset.confined(pol.write.push.profile, rulesets, repo.lower() in self._attested or repo.lower() in {r.lower() for r in pol.write.push.attested}), "ci": found,
                     "rulesets": sorted(r.get("name", "") for r in rulesets),
                     "branches": [n for n in names if n != default and not _in_ns(n, ns)]}
         finally:

@@ -85,6 +85,7 @@ class Push(_Strict):
 
     allow: list[str] = Field(default_factory=list)
     deny: list[str] = Field(default_factory=list)
+    attested: list[str] = Field(default_factory=list)  # repos whose bypass lists the operator verified (`ta-policy` onboard); merging the PR is the attestation
     accept_ci: list[str] = Field(default_factory=list)  # repos where CI exposure on the namespace is the operator's decision
     per_repo_per_day: int = Field(default=24, ge=1)
     per_day: int = Field(default=100, ge=1)
