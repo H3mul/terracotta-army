@@ -8,7 +8,7 @@ from dataclasses import dataclass
 class Settings:
     policy_path: str
     sandbox_identity: str
-    reader_client_id: str | None  # fallback: the policy's `apps.reader.client_id` wins
+    reader_client_id: str | None  # fallback: the policy's `github_apps.reader.client_id` wins
     reader_key_path: str
     audience: str = "terracotta-general"
     admin_socket: str = "/run/terracotta/admin.sock"
@@ -18,7 +18,7 @@ class Settings:
     pusher_client_id: str | None = None  # the Pusher App: the push tier is off unless both are set
     pusher_key_path: str | None = None
     push_tokens_path: str | None = None  # default: next to the state file
-    policy_repo: str | None = None  # owner/name of ta-policy: `onboard` opens its policy PR there (off when unset)
+    policy_repo: str | None = None  # owner/name of ta-policy: `repo-onboard` opens its policy PR there (off when unset)
     policy_file: str = "deploy/broker.yaml"
     controller_identity: str | None = None  # the one ServiceAccount allowed to call /c/v1 (read-only)
     operator_github_users: tuple[str, ...] = ()  # their GitHub keys become operator SSH keys

@@ -154,11 +154,19 @@ def test_auto_install_is_no_longer_a_policy_key():
 
 
 def test_apps_are_public_ids_in_the_policy():
-    p = Policy.load("apps: {reader: {client_id: Iv1.r, slug: ta-reader}, pusher: {client_id: Iv1.p, slug: ta-pusher}}")
-    assert (p.apps.reader.client_id, p.apps.pusher.slug) == ("Iv1.r", "ta-pusher")
-    assert Policy.load("{}").apps.reader.client_id == ""  # unset: the deployment's value is the fallback
+    p = Policy.load("github_apps: {reader: {client_id: Iv1.r, slug: ta-reader}, pusher: {client_id: Iv1.p, slug: ta-pusher}}")
+    assert (p.github_apps.reader.client_id, p.github_apps.pusher.slug) == ("Iv1.r", "ta-pusher")
+    assert Policy.load("{}").github_apps.reader.client_id == ""  # unset: the deployment's value is the fallback
 
 
 def test_an_app_secret_cannot_be_put_in_the_policy():
     with pytest.raises(ValueError):
-        Policy.load("apps: {reader: {client_id: x, private_key: y}}")
+        Policy.load("github_apps: {reader: {client_id: x, private_key: y}}")
+
+
+def test_old_apps_key_is_accepted_with_a_warning_and_not_alongside_the_new():
+    with pytest.warns(UserWarning, match="github_apps"):
+        p = Policy.load("apps: {reader: {client_id: Iv1.r}}")
+    assert p.github_apps.reader.client_id == "Iv1.r"
+    with pytest.raises(ValueError):
+        Policy.load("apps: {}\ngithub_apps: {}")

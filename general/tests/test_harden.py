@@ -167,21 +167,21 @@ async def test_apps_are_not_installed_when_the_rulesets_do_not_confine(tmp_path,
 async def test_bulk_results_and_one_policy_pr(tmp_path):
     r = Rig(tmp_path, policy=Policy.load(POLICY_FILE), policy_repo="octo/ta-policy")
     st = await r.apply(["octo/a", "octo/b"])
-    assert st["state"] == "done" and st["reason"].startswith("2 of 2 onboarded; policy PR: ")
+    assert st["state"] == "done" and st["reason"].startswith("2 of 2 repo-onboarded; policy PR: ")
     assert set(st["results"]) == {"octo/a", "octo/b"} and all(v.startswith("hardened") for v in st["results"].values())
     assert len(r.fake.rulesets["octo/a"]) == 2 and len(r.fake.rulesets["octo/b"]) == 2
     [c] = r.fake.commits  # ONE policy commit and ONE pull request for the batch
-    assert c["branch"].startswith("onboard/bulk-") and "- octo/old  # kept" in c["text"]
+    assert c["branch"].startswith("repo-onboard/bulk-") and "- octo/old  # kept" in c["text"]
     assert "- octo/a\n" in c["text"] and "- octo/b\n" in c["text"] and c["sha"] == "f" * 40
     assert [p["repo"] for p in r.fake.pulls] == ["octo/ta-policy"] and st["pr"].endswith("/octo/ta-policy/pull/1")
-    assert next(n["text"] for n in r.h.feed()).startswith("Onboarded for agent pushes: octo/a, octo/b.")
+    assert next(n["text"] for n in r.h.feed()).startswith("Repo-onboarded for agent pushes: octo/a, octo/b.")
 
 
 @sync
 async def test_one_failing_repo_does_not_stop_the_rest(tmp_path):
     r = Rig(tmp_path, policy=Policy.load(POLICY_FILE), policy_repo="octo/ta-policy")
     st = await r.apply(["octo/a", "octo/nope"])
-    assert st["state"] == "done" and st["reason"].startswith("1 of 2 onboarded")
+    assert st["state"] == "done" and st["reason"].startswith("1 of 2 repo-onboarded")
     assert st["results"]["octo/a"].startswith("hardened") and st["results"]["octo/nope"].startswith("failed:")
     assert "octo/nope" not in r.fake.commits[0]["text"] and "octo/a" in r.fake.commits[0]["text"]
 

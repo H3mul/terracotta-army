@@ -36,14 +36,14 @@ paths:
                   password: { type: string }
                   expires_at: { type: integer, description: "Unix seconds, UTC (git's password_expiry_utc)" }
         "403":
-          description: Denied; `hint` names the operator command to run, or says the repo is not onboarded and the user pushes it themselves (D22)
+          description: Denied; `hint` names the operator command to run, or says the repo is not repo-onboarded and the user pushes it themselves (D22)
           content:
             application/json:
               schema:
                 type: object
                 required: [hint]
                 properties:
-                  hint: { type: string, example: "terracotta: this repo is not onboarded for agent pushes. Stop and tell the user" }
+                  hint: { type: string, example: "terracotta: this repo is not repo-onboarded for agent pushes. Stop and tell the user" }
         "426":
           description: Caller's contract version is below the broker's minimum
   /v1/status:

@@ -93,6 +93,6 @@ def test_ws_clone_refuses_odd_repo_names(arg, tmp_path):
 
 def test_a_repo_that_is_not_onboarded_prints_the_hint_and_does_not_wait(broker):
     _, env = broker
-    ANSWERS["next"] = (403, {"hint": "terracotta: this repo is not onboarded for agent pushes. Stop and tell the user"})
+    ANSWERS["next"] = (403, {"hint": "terracotta: this repo is not repo-onboarded for agent pushes. Stop and tell the user"})
     r = helper(env, GET)
-    assert r.stdout == "" and "not onboarded" in r.stderr and len(SEEN) == 1  # one ask, no polling (D22)
+    assert r.stdout == "" and "not repo-onboarded" in r.stderr and len(SEEN) == 1  # one ask, no polling (D22)

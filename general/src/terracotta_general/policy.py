@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
@@ -163,7 +164,7 @@ class Apps(_Strict):
 
 
 class Policy(_Strict):
-    apps: Apps = Field(default_factory=Apps)
+    github_apps: Apps = Field(default_factory=Apps)  # GitHub App identities (was `apps:`, which collides with apps/<app>.yaml)
     read: Read = Field(default_factory=Read)
     write: Write = Field(default_factory=Write)
     limits: Limits = Field(default_factory=Limits)
@@ -196,6 +197,11 @@ class Policy(_Strict):
         if gone:
             raise ValueError(f"{', '.join(gone)} removed (D22: the approved write tier is gone; writes are the push tier "
                              "or the operator's own push): delete them from the policy")
+        if "apps" in data:  # ponytail: one-release alias for the old key; delete after the next broker release
+            if "github_apps" in data:
+                raise ValueError("both `apps:` and `github_apps:` are set: delete `apps:`")
+            warnings.warn("policy key `apps:` is renamed `github_apps:`; rename it (accepted for one release)", stacklevel=2)
+            data["github_apps"] = data.pop("apps")
         pol = cls.model_validate(data)
         if not NAMESPACE.fullmatch(pol.write.push.profile.namespace):
             raise ValueError("write.push.profile.namespace must be a directory prefix such as ta/** (below the floor)")

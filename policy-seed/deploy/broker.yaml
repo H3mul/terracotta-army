@@ -5,8 +5,8 @@
 # installed on is readable. Writes are only the push tier below (D22: no approval-based write, no Admin App). Deny lists win. Repos under `critical` are never implied: they need
 # their own exact name in an allow list (no wildcard). Switch the reader App installation to "selected
 # repositories" in GitHub BEFORE turning `implied` on; `status` warns while an installation is "all".
-# The GitHub Apps by their public identifiers (the keys stay in the deployment). `ta-policy`'s onboard.py reads the slugs.
-apps:
+# The GitHub Apps by their public identifiers (the keys stay in the deployment). `ta-policy`'s repo_onboard.py reads the slugs.
+github_apps:
   reader: {client_id: "", slug: ""}
   pusher: {client_id: "", slug: ""}
 critical: ["${TA_ADMIN,,}/ta-policy", "${TA_ADMIN,,}/terracotta-army"]
@@ -18,8 +18,8 @@ read:
     allow: ["${TA_ADMIN,,}/*"]
     max_ttl: 4h
 write:
-  # Unattended pushes to ta/** (ta-branch-confined-write): off until a repo is listed AND onboarded
-  # (`scripts/onboard.sh OWNER/REPO` on your machine). Any other repo: you push it yourself over SSH. The bot may only write ta/** there; your merge is the review.
+  # Unattended pushes to ta/** (ta-branch-confined-write): off until a repo is listed AND repo-onboarded
+  # (`scripts/repo-onboard.sh OWNER/REPO` on your machine). Any other repo: you push it yourself over SSH. The bot may only write ta/** there; your merge is the review.
   push:
     allow: []
     ci_read: false           # true: the agent can read checks, Actions runs and statuses on its PRs (needs the Pusher App permissions)

@@ -108,7 +108,7 @@ class PushGrants:
             raise
 
     async def installed_repos(self) -> list[str]:
-        """owner/name of every repo the Pusher App is installed on (the candidates for `onboard`)."""
+        """owner/name of every repo the Pusher App is installed on (the candidates for `repo-onboard`)."""
         out: list[str] = []
         for inst in await self._app.installations():
             if inst.suspended:
@@ -203,7 +203,7 @@ class PushGrants:
             self._audit.write("denied", repo=repo, level="push", caller=caller, reason=why[:200])
             if repo not in self._unconfined:
                 self._unconfined.add(repo)
-                self._notice(f"nc-{repo}", f"Push to {repo} was refused: {why}. Fix: scripts/onboard.sh {repo}")
+                self._notice(f"nc-{repo}", f"Push to {repo} was refused: {why}. Fix: scripts/repo-onboard.sh {repo}")
             return None, why
         self._unconfined.discard(repo)
         self._notices.pop(f"nc-{repo}", None)
@@ -235,7 +235,7 @@ class PushGrants:
         self._audit.write("ruleset-drift", repo=repo, level="push", reason=why[:200])
         if repo not in self._unconfined:
             self._unconfined.add(repo)
-            self._notice(f"nc-{repo}", f"Push token for {repo} revoked: {why}. Fix: scripts/onboard.sh {repo}")
+            self._notice(f"nc-{repo}", f"Push token for {repo} revoked: {why}. Fix: scripts/repo-onboard.sh {repo}")
 
     async def revoke(self, repo: str, caller: str = "operator") -> int:
         h = self._held.pop(repo.lower(), None)

@@ -20,9 +20,9 @@ app = typer.Typer(no_args_is_help=True, add_completion=False, help="terracotta-g
 grant = typer.Typer(no_args_is_help=True, help="Request time-boxed repo access")
 policy = typer.Typer(no_args_is_help=True, help="Show and activate policy changes")
 keys = typer.Typer(no_args_is_help=True, help="Operator SSH keys from GitHub")
-onboard = typer.Typer(no_args_is_help=True, help="Onboard repos for unattended agent pushes to ta/**")
+onboard = typer.Typer(no_args_is_help=True, help="Repo-onboard repos for unattended agent pushes to ta/**")
 app.add_typer(grant, name="grant")
-app.add_typer(onboard, name="onboard")
+app.add_typer(onboard, name="repo-onboard")
 app.add_typer(policy, name="policy")
 app.add_typer(keys, name="keys")
 
@@ -90,7 +90,7 @@ def status() -> None:
         typer.echo(f"APP SETUP: {w}")
     push = out.get("push", {})
     if push.get("enabled"):
-        typer.echo(f"push tier: on ({len(push['tokens'])} live token(s)); onboard: local gh (scripts/onboard.sh)")
+        typer.echo(f"push tier: on ({len(push['tokens'])} live token(s)); repo-onboard: local gh (scripts/repo-onboard.sh)")
         for t in push["tokens"]:
             typer.echo(f"  {t['repo']}  {max(0, int(t['expires'] - time.time())) // 60}m left")
     else:
@@ -119,14 +119,14 @@ def grant_read(repo: Repo, ttl: Ttl = "") -> None:
 @onboard.command("list")
 def harden_list() -> None:
     """Every repo the Pusher App is installed on, and whether it is confined."""
-    for r in call("GET", "/admin/onboard/list")["repos"]:
+    for r in call("GET", "/admin/repo-onboard/list")["repos"]:
         typer.echo(f"{r['repo']:40} {r['state']}")
 
 
 @onboard.command("check")
 def harden_check(repos: Repos) -> None:
-    """Dry run: what `onboard apply` would change for these repos (no token)."""
-    for out in call("POST", "/admin/onboard", json={"repos": repos, "apply": False})["repos"]:
+    """Dry run: what `repo-onboard apply` would change for these repos (no token)."""
+    for out in call("POST", "/admin/repo-onboard", json={"repos": repos, "apply": False})["repos"]:
         repo = out["repo"]
         typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT yet in write.push.allow: ' + out['why']}")
         typer.echo(f"  rulesets now: {', '.join(out['have']) or 'none'}; apply writes: {', '.join(out['will_write'])}")
@@ -137,26 +137,26 @@ def harden_check(repos: Repos) -> None:
         for f in out["ci"]:
             typer.echo(f"  CI exposure: {f}" + ("  (accepted by policy)" if out["ci_accepted"] else ""))
         if out["ci"] and not out["ci_accepted"]:
-            typer.echo("    onboard cannot fix this: add `branches-ignore: ['ta/**']` to those workflows, or accept it in ta-policy")
+            typer.echo("    repo-onboard cannot fix this: add `branches-ignore: ['ta/**']` to those workflows, or accept it in ta-policy")
 
 
 @onboard.command("apply")
 def harden_apply(repos: Repos, token_stdin: bool = typer.Option(False, "--token-stdin", help="read your own GitHub OAuth token (gh auth token) from stdin")) -> None:
-    """Onboard repos for unattended agent pushes with your own gh token on stdin (use scripts/onboard.sh)."""
+    """Repo-onboard repos for unattended agent pushes with your own gh token on stdin (use scripts/repo-onboard.sh)."""
     if not token_stdin:
-        typer.echo("onboard apply takes your own gh token on stdin: run scripts/onboard.sh OWNER/REPO (D21, D22)", err=True)
+        typer.echo("repo-onboard apply takes your own gh token on stdin: run scripts/repo-onboard.sh OWNER/REPO (D21, D22)", err=True)
         raise typer.Exit(2)
-    res = call("POST", "/admin/onboard", json={"repos": repos, "apply": True, "token": sys.stdin.read().strip()})
+    res = call("POST", "/admin/repo-onboard", json={"repos": repos, "apply": True, "token": sys.stdin.read().strip()})
     for r, text in res["results"].items():
         typer.echo(f"  {r}: {text}")
-    typer.echo(("done: " if res["state"] == "done" else "not onboarded: ") + res["reason"], err=res["state"] != "done")
+    typer.echo(("done: " if res["state"] == "done" else "not repo-onboarded: ") + res["reason"], err=res["state"] != "done")
     raise typer.Exit(0 if res["state"] == "done" and all(t.startswith("hardened") for t in res["results"].values()) else 1)
 
 
 @onboard.command("template")
 def harden_template() -> None:
-    """The ruleset JSON `onboard` writes, from the live policy profile (for scripts/onboard.sh)."""
-    typer.echo(json.dumps(call("GET", "/admin/onboard/template")["rulesets"], indent=2))
+    """The ruleset JSON `repo-onboard` writes, from the live policy profile (for scripts/repo-onboard.sh)."""
+    typer.echo(json.dumps(call("GET", "/admin/repo-onboard/template")["rulesets"], indent=2))
 
 
 @app.command()
@@ -183,7 +183,7 @@ def check(repo: Repo) -> None:
 
 @app.command()
 def setup(repo: Repo) -> None:
-    """Grant read if needed, then print the sandbox clone command (writes: onboard the repo, or push it yourself)."""
+    """Grant read if needed, then print the sandbox clone command (writes: repo-onboard the repo, or push it yourself)."""
     out = call("GET", "/admin/check", params={"repo": repo})
     ok, active = out["allowed"], {a["level"] for a in out["active"]}
     if ok["standing"]:

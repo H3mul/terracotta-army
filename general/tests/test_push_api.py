@@ -105,7 +105,7 @@ def test_pending_feed_carries_the_notices_for_the_controller(rig):
     out = sb.get("/c/v1/pending", headers=H)
     assert out.status_code == 403  # the sandbox is not the controller
     notes = b.pushes.feed()
-    assert "scripts/onboard.sh octo/a" in notes[0]["text"]
+    assert "scripts/repo-onboard.sh octo/a" in notes[0]["text"]
 
 
 def test_stop_revokes_push_tokens(rig):
@@ -131,27 +131,27 @@ def test_status_and_check_show_the_push_tier(rig):
 def test_cli_onboard_check_list_and_apply_needs_a_token(rig):
     _b, fake, sb = rig
     fake.branches["octo/a"] = ["main", "release/1"]
-    out = runner.invoke(cli.app, ["onboard", "check", "octo/a"]).output
+    out = runner.invoke(cli.app, ["repo-onboard", "check", "octo/a"]).output
     assert "confined: no" in out and "release/1" in out
-    listed = runner.invoke(cli.app, ["onboard", "list"]).output
+    listed = runner.invoke(cli.app, ["repo-onboard", "list"]).output
     assert "octo/a" in listed and "not confined" in listed and "octo/crit" in listed
-    r = runner.invoke(cli.app, ["onboard", "apply", "octo/a"])  # no token on stdin: the Admin device flow is gone (D22)
-    assert r.exit_code == 2 and "scripts/onboard.sh" in r.output
+    r = runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a"])  # no token on stdin: the Admin device flow is gone (D22)
+    assert r.exit_code == 2 and "scripts/repo-onboard.sh" in r.output
     assert cred(sb, "octo/a").status_code == 403
 
 
 def test_harden_is_not_reachable_from_the_sandbox(rig):
     _b, _f, sb = rig
-    assert sb.post("/admin/onboard", headers=H, json={"repos": ["octo/a"], "apply": True}).status_code == 404
+    assert sb.post("/admin/repo-onboard", headers=H, json={"repos": ["octo/a"], "apply": True}).status_code == 404
 
 
 def test_harden_bad_inputs(rig):
     _b, _f, _ = rig
     with TestClient(admin_app(rig[0])) as admin:
-        assert admin.post("/admin/onboard", json={"repos": ["nope"]}).status_code == 400
-        assert admin.post("/admin/onboard", json={"repos": ["octo/a"], "apply": "yes"}).status_code == 400
-        assert admin.post("/admin/onboard", json={"repos": ["octo/a"], "apply": True}).status_code == 400  # no token
-        assert admin.get("/admin/onboard/zzzz").status_code == 404
+        assert admin.post("/admin/repo-onboard", json={"repos": ["nope"]}).status_code == 400
+        assert admin.post("/admin/repo-onboard", json={"repos": ["octo/a"], "apply": "yes"}).status_code == 400
+        assert admin.post("/admin/repo-onboard", json={"repos": ["octo/a"], "apply": True}).status_code == 400  # no token
+        assert admin.get("/admin/repo-onboard/zzzz").status_code == 404
 
 
 def notify(sb, **body):
@@ -179,15 +179,15 @@ def test_notify_is_off_during_a_stop(rig):
 
 
 def test_onboard_template_matches_the_profile(rig):
-    out = json.loads(runner.invoke(cli.app, ["onboard", "template"]).output)
+    out = json.loads(runner.invoke(cli.app, ["repo-onboard", "template"]).output)
     assert out == ruleset.build(Profile())
 
 
 def test_onboard_takes_at_most_twenty_repos(rig):
     with TestClient(admin_app(rig[0])) as admin:
         too_many = [f"octo/r{i}" for i in range(21)]
-        assert admin.post("/admin/onboard", json={"repos": too_many}).status_code == 400
-        assert admin.post("/admin/onboard", json={"repos": []}).status_code == 400
+        assert admin.post("/admin/repo-onboard", json={"repos": too_many}).status_code == 400
+        assert admin.post("/admin/repo-onboard", json={"repos": []}).status_code == 400
 
 
 def test_the_workspace_has_no_onboarding_request_route(rig):
@@ -201,7 +201,7 @@ TOKEN = "gho_" + "a" * 36
 def test_onboard_with_the_operators_own_token(rig):
     b, fake, sb = rig
     fake.users[TOKEN] = {"revoked": False, "login": "octo", "oauth": True}
-    r = runner.invoke(cli.app, ["onboard", "apply", "octo/a", "--token-stdin"], input=TOKEN)
+    r = runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a", "--token-stdin"], input=TOKEN)
     assert r.exit_code == 0 and "octo/a: hardened" in r.output, r.output
     assert cred(sb, "octo/a").status_code == 200
     assert TOKEN not in json.dumps(b.hardens.status(next(iter(b.hardens._state)))) and TOKEN not in fake.audit_buf.getvalue() and TOKEN not in json.dumps(b.hardens.feed())
@@ -211,6 +211,6 @@ def test_onboard_token_must_be_an_operator_and_well_formed(rig):
     b, fake, _sb = rig
     fake.users[TOKEN] = {"revoked": False, "login": "octo", "oauth": True}
     b.hardens._approvers = frozenset({"someone-else"})
-    r = runner.invoke(cli.app, ["onboard", "apply", "octo/a", "--token-stdin"], input=TOKEN)
+    r = runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a", "--token-stdin"], input=TOKEN)
     assert r.exit_code == 1 and "not an operator" in r.output
-    assert runner.invoke(cli.app, ["onboard", "apply", "octo/a", "--token-stdin"], input="short").exit_code == 1
+    assert runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a", "--token-stdin"], input="short").exit_code == 1

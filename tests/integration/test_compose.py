@@ -451,22 +451,22 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     # an unhardened repo gets no write token and no approval; the controller says how to fix it
     code, body = h.cred("octo/work", username="writer")
     assert code == 403 and "push it themselves" in body["hint"]
-    wait_for(lambda: any("scripts/onboard.sh octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
+    wait_for(lambda: any("scripts/repo-onboard.sh octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
     assert write_tokens(h) == []  # a read-only look, never a write token
 
-    rc, out = h.op("onboard", "check", "octo/work")
+    rc, out = h.op("repo-onboard", "check", "octo/work")
     assert rc == 0 and "confined: no" in out, out
 
     # onboard with the operator's own gh token on stdin (D21): rulesets, no token minted, nothing revoked
     r = run([*h.compose, "exec", "-T", "operator", "ssh", "-i", "/key", "-o", "StrictHostKeyChecking=no",
              "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-p", "2222", "tg@sshd",
-             "onboard", "apply", "octo/work", "--token-stdin"], env=h.e, input="gho_" + "a" * 36)
+             "repo-onboard", "apply", "octo/work", "--token-stdin"], env=h.e, input="gho_" + "a" * 36)
     out = r.stdout + r.stderr
     assert r.returncode == 0 and "hardened" in out and "gho_" not in out, out
     st = h.state()
     assert st["rulesets"]["octo/work"] == ["ta-confinement", "ta-confinement-tags"]
     assert not any(t["perms"].get("administration") for t in st["tokens"])  # no Administration token anywhere
-    assert "octo/work" in h.op("onboard", "list")[1] and "confined" in h.op("check", "octo/work")[1]
+    assert "octo/work" in h.op("repo-onboard", "list")[1] and "confined" in h.op("check", "octo/work")[1]
     seen = h.state()["devices"]
 
     # now the agent gets a token with no card, pushes to ta/**, and the repo refuses anything else

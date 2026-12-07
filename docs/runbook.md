@@ -17,7 +17,7 @@ On the GitHub account or organisation that owns the repositories:
 
 ### No Admin App
 
-There is no third App (D22). A write is either a push-tier token for an onboarded repo (the Pusher, below) or the
+There is no third App (D22). A write is either a push-tier token for an repo-onboarded repo (the Pusher, below) or the
 operator's own push, over SSH into the workspace with your own credentials; there is no phone approval, no device
 flow and no App installed on all repositories. If you ran an earlier release, delete the old Admin App in GitHub
 (Settings > Developer settings > GitHub Apps) after the broker release that drops it is running, and remove
@@ -97,7 +97,7 @@ notify:
   routes: [{repos: ["myname/web*"], channel: web-prs}]   # PR links go to this channel; no route: the controller's default
 ```
 
-Onboard repos with `scripts/onboard.sh OWNER/REPO...` on your own computer (set `BROKER_SSH='ssh -p 2222 ta@host'`; up to 20 repos). It is only the OAuth provider: after a confirmation it pipes `gh auth token` to `onboard apply --token-stdin` on the broker, which does the work in one call. After the policy PR merges, the agent's pushes to `ta/**` are served with no approval; a repo that is not onboarded still goes through the approved tier (card, phone login, one grant). The broker, per repo:
+Onboard repos with `scripts/repo-onboard.sh OWNER/REPO...` on your own computer (set `BROKER_SSH='ssh -p 2222 ta@host'`; up to 20 repos). It is only the OAuth provider: after a confirmation it pipes `gh auth token` to `repo-onboard apply --token-stdin` on the broker, which does the work in one call. After the policy PR merges, the agent's pushes to `ta/**` are served with no approval; a repo that is not repo-onboarded still goes through the approved tier (card, phone login, one grant). The broker, per repo:
 
 1. writes `ta-confinement` and `ta-confinement-tags`, reads them back, and records whether the bypass lists match the profile (an OAuth `repo` token can read them; the Pusher's cannot);
 2. if confined, adds the repo to the Pusher and Reader installations (`PUT /user/installations/ID/repositories/REPO_ID`: only an OAuth token may make this call; an App token gets 403). An installation set to all repositories needs nothing;
@@ -105,14 +105,14 @@ Onboard repos with `scripts/onboard.sh OWNER/REPO...` on your own computer (set 
 
 The token is your own `gh` login: the broker checks it belongs to an operator (`TG_OPERATOR_GITHUB_USERS`), holds it in memory for the call, and never logs, audits, stores or revokes it. The script prints what it will do before it sends anything; read it first.
 
-Other commands over SSH (no login): `onboard list` (every Pusher repo, confined or why not), `onboard check OWNER/REPO...` (dry run: rulesets it would write, branches outside `ta/**` that become admin-only, workflows that would run with secrets on `ta/**`), `onboard template`. `onboard apply` without `--token-stdin` is refused (the Admin device flow is gone, D22), and there is no `ws onboard request`: onboarding is yours. A `notify.routes` entry is added by hand.
+Other commands over SSH (no login): `repo-onboard list` (every Pusher repo, confined or why not), `repo-onboard check OWNER/REPO...` (dry run: rulesets it would write, branches outside `ta/**` that become admin-only, workflows that would run with secrets on `ta/**`), `repo-onboard template`. `repo-onboard apply` without `--token-stdin` is refused (the Admin device flow is gone, D22), and there is no `ws onboard request`: onboarding is yours. A `notify.routes` entry is added by hand.
 
 The rulesets lock every branch and tag outside `ta/**` (create, update, delete, force-push) for everyone except the
 repository admin role, which is you: you can still push to `main` and override. The bot is not an admin, so it can neither push
-the default branch nor merge a pull request. `onboard` cannot fix a workflow that would run with secrets on a `ta/**`
+the default branch nor merge a pull request. `repo-onboard` cannot fix a workflow that would run with secrets on a `ta/**`
 **App setup feedback.** The broker compares the Reader's and the Pusher's real permissions (`GET /app`) and what each installation has accepted with what it will ask for, at start, hourly, and at once (once a minute at most) after a refused token mint. A mismatch shows as `APP SETUP:` lines in `status`, an `app-warning` audit record, and a chat notice, each saying what to change by hand and where: a missing permission (for example Checks, Actions or Commit statuses when `ci_read` is on), a permission the Pusher must never hold (Administration, Workflows, Secrets) or the Reader holding write, an installation owner who has not accepted new permissions, or a key GitHub rejects. The Admin App has no key to inspect, so a refused narrowing raises a warning listing what to check, cleared by the next success. The sandbox only ever sees the generic refusal.
 
-**Installing the Apps.** By hand, in GitHub (Settings > Applications > the App > Configure): the Pusher App on each repo you onboard (and on `ta-policy`), and `scripts/onboard.sh` does this for you. The broker tried to do this itself with your phone login, but GitHub answers 403 to that call for an App user token (probe 1.8, `ta-branch-confined-write` D19), so the code is switched off and `auto_install` is not a policy key any more. An install the broker cannot see is reported as `admin-install-refused (HTTP 403)` or `Pusher not installed`, with the settings link.
+**Installing the Apps.** By hand, in GitHub (Settings > Applications > the App > Configure): the Pusher App on each repo you onboard (and on `ta-policy`), and `scripts/repo-onboard.sh` does this for you. The broker tried to do this itself with your phone login, but GitHub answers 403 to that call for an App user token (probe 1.8, `ta-branch-confined-write` D19), so the code is switched off and `auto_install` is not a policy key any more. An install the broker cannot see is reported as `admin-install-refused (HTTP 403)` or `Pusher not installed`, with the settings link.
 
 push: add `branches-ignore: ['ta/**']` to it, or list the repo under `accept_ci`. `status` and `check` show push tokens and why a repo is
 refused; `stop` revokes them and suspends the Pusher installations too.
@@ -128,9 +128,9 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 |---|---|
 | `TG_POLICY_PATH` | path to the mounted policy file (`broker.yaml` from `ta-policy`); polled and applied on change |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
-| `TG_GITHUB_APP_READER_KEY_PATH` | the path to the Reader App's PEM. Its Client ID is `apps.reader.client_id` in the policy (the env `TG_GITHUB_APP_READER_CLIENT_ID` is only a fallback while the policy has none) |
-| `TG_GITHUB_APP_PUSHER_KEY_PATH` | the path to the Pusher App's PEM; with it and `apps.pusher.client_id` in the policy (or the env fallback `TG_GITHUB_APP_PUSHER_CLIENT_ID`) the push tier is on, else off. Its tokens are kept in `push-tokens.json` beside the state file (`TG_PUSH_TOKENS_PATH`) and revoked at start |
-| `TG_POLICY_REPO`, `TG_POLICY_FILE` | optional: `owner/ta-policy` and the file in it (default `deploy/broker.yaml`); `onboard apply` opens its policy PR there (off when unset: add the repos to `write.push.allow` yourself) |
+| `TG_GITHUB_APP_READER_KEY_PATH` | the path to the Reader App's PEM. Its Client ID is `github_apps.reader.client_id` in the policy (the env `TG_GITHUB_APP_READER_CLIENT_ID` is only a fallback while the policy has none) |
+| `TG_GITHUB_APP_PUSHER_KEY_PATH` | the path to the Pusher App's PEM; with it and `github_apps.pusher.client_id` in the policy (or the env fallback `TG_GITHUB_APP_PUSHER_CLIENT_ID`) the push tier is on, else off. Its tokens are kept in `push-tokens.json` beside the state file (`TG_PUSH_TOKENS_PATH`) and revoked at start |
+| `TG_POLICY_REPO`, `TG_POLICY_FILE` | optional: `owner/ta-policy` and the file in it (default `deploy/broker.yaml`); `repo-onboard apply` opens its policy PR there (off when unset: add the repos to `write.push.allow` yourself) |
 | `TG_CONTROLLER_IDENTITY` | the one ServiceAccount (`system:serviceaccount:<ns>:<name>`) allowed to read `/c/v1/pending`; unset, that route refuses everyone |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`): the default owner of every critical repo, so those need no CODEOWNERS file |
 | `TG_STATE_PATH` | where the last applied policy and stop flag persist; mount a small volume (default `/var/lib/terracotta/state.json`) |
@@ -185,7 +185,7 @@ log --since 1h                # recent events (needs the audit file)
 log --verify                  # check the audit hash chain
 ```
 
-**Writes.** An onboarded repo needs nothing from you. For any other repo the agent's push is refused with a hint and the agent tells you; push the branch yourself from an SSH session into the workspace (`ssh agent@workspace`), with your own credentials. Nothing is approved on a phone and no write token is held by the broker for it.
+**Writes.** An repo-onboarded repo needs nothing from you. For any other repo the agent's push is refused with a hint and the agent tells you; push the branch yourself from an SSH session into the workspace (`ssh agent@workspace`), with your own credentials. Nothing is approved on a phone and no write token is held by the broker for it.
 
 When a workspace git command fails, its message begins `terracotta:` and says why. Show it to the agent's user; a new push asks again.
 

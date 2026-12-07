@@ -1,7 +1,7 @@
-"""`onboard` (module name kept from `harden`): confine repos, install the Apps, propose the policy change.
+"""`repo-onboard` (module name kept from `harden`): confine repos, install the Apps, propose the policy change.
 
 Operator-initiated only (the admin socket; the sandbox API has no route here). The one path is `apply_token`
-(D21, D22): the operator's own OAuth token, piped from `scripts/onboard.sh`, is used for one call and never kept.
+(D21, D22): the operator's own OAuth token, piped from `scripts/repo-onboard.sh`, is used for one call and never kept.
 There is no Admin App and no device flow.
 """
 
@@ -89,11 +89,11 @@ class Hardens:
         pr = await self._policy_pr(rid, token, ok) if ok else ""
         state = "done" if ok else "failed"
         reason = (st["results"][repos[0]].removeprefix("failed: ") if len(repos) == 1 and not ok
-                  else f"{len(ok)} of {len(repos)} onboarded") + (f"; {pr}" if pr else "")
+                  else f"{len(ok)} of {len(repos)} repo-onboarded") + (f"; {pr}" if pr else "")
         st.update(state=state, reason=reason)
         self._audit.write("harden", request=rid, repo=repos[0], state=state, reason=reason[:200])
         if ok:
-            self._notice(rid, f"Onboarded for agent pushes: {', '.join(ok[:8])}" + (f" (+{len(ok) - 8} more)" if len(ok) > 8 else "") + f". {pr}")
+            self._notice(rid, f"Repo-onboarded for agent pushes: {', '.join(ok[:8])}" + (f" (+{len(ok) - 8} more)" if len(ok) > 8 else "") + f". {pr}")
         return {"id": rid, **st}
 
     async def _one_token(self, rid: str, repo: str, token: str) -> tuple[bool, str]:
@@ -156,15 +156,15 @@ class Hardens:
             if edited is None:
                 return f"policy PR not opened: {self._policy_file} has no editable write.push.allow list; add {', '.join(add)}"
             sha = (await req("GET", f"/repos/{repo}/git/ref/heads/{base}")).json()["object"]["sha"]
-            branch = f"onboard/{add[0].replace('/', '-')}-{rid}" if len(add) == 1 else f"onboard/bulk-{rid}"
+            branch = f"repo-onboard/{add[0].replace('/', '-')}-{rid}" if len(add) == 1 else f"repo-onboard/bulk-{rid}"
             if (await req("POST", f"/repos/{repo}/git/refs", json={"ref": f"refs/heads/{branch}", "sha": sha})).status_code != 201:
                 raise GitHubError("github-refused")
             put = await req("PUT", f"/repos/{repo}/contents/{self._policy_file}", json={
-                "message": f"Onboard {len(add)} repo(s) for agent pushes", "branch": branch, "sha": doc["sha"],
+                "message": f"Repo-onboard {len(add)} repo(s) for agent pushes", "branch": branch, "sha": doc["sha"],
                 "content": base64.b64encode(edited.encode()).decode()})
             body = "Adds to `write.push.allow` (merging is the approval):\n\n" + "\n".join(f"- {r}" for r in add)
             pr = await req("POST", f"/repos/{repo}/pulls", json={
-                "title": f"Onboard for agent pushes: {', '.join(add[:3])}" + (" ..." if len(add) > 3 else ""),
+                "title": f"Repo-onboard for agent pushes: {', '.join(add[:3])}" + (" ..." if len(add) > 3 else ""),
                 "head": branch, "base": base, "body": body})
             if put.status_code not in (200, 201) or pr.status_code != 201:
                 raise GitHubError("github-refused")

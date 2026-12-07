@@ -14,7 +14,7 @@ def _split(path: str) -> str:
     return parse_repo(p).lower()
 
 
-PUSH_YOURSELF = ("this repo is not onboarded for agent pushes. Stop and tell the user: they push it themselves, "
+PUSH_YOURSELF = ("this repo is not repo-onboarded for agent pushes. Stop and tell the user: they push it themselves, "
                  "from their own SSH session into the workspace. Do not retry")
 
 
@@ -24,7 +24,7 @@ def _write_refused(b: Broker, repo: str, caller: str) -> tuple[int, dict]:
     if d is None:
         reason = "push tier off"
     elif d.allowed:
-        reason = "not onboarded, not installed or not confined (see `ta onboard check`)"
+        reason = "not repo-onboarded, not installed or not confined (see `ta repo-onboard check`)"
     else:
         reason = d.reason
     b.audit.write("denied", repo=repo, level="write", caller=caller, reason=reason)

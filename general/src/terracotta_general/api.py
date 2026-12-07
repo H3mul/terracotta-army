@@ -215,7 +215,7 @@ def admin_app(b: Broker) -> Starlette:
             "installations": b.standing.installed.selection if b.standing else {},
             "app_warnings": b.watch.lines() if b.watch else [],
             "implied": {"read": b.policy().read.implied},
-            "push": {"enabled": b.pushes is not None, "onboard": b.hardens is not None,
+            "push": {"enabled": b.pushes is not None, "repo-onboard": b.hardens is not None,
                      "tokens": b.pushes.status() if b.pushes else []},
             "grants": [
                 {"id": r.id, "repo": r.repo, "level": r.level, "ends": r.grant_ends}
@@ -314,7 +314,7 @@ def admin_app(b: Broker) -> Starlette:
             if not d.get("apply"):
                 return JSONResponse({"repos": [await b.hardens.dry_run(r) for r in repos]})
             if not token:
-                return _bad("apply needs the operator's gh token (scripts/onboard.sh pipes it): the Admin device flow is gone (D22)")
+                return _bad("apply needs the operator's gh token (scripts/repo-onboard.sh pipes it): the Admin device flow is gone (D22)")
             return JSONResponse(await b.hardens.apply_token(repos, token))  # D21: used for this call only; never logged
         except PermissionError as e:
             return JSONResponse({"error": str(e)}, status_code=409)
@@ -322,7 +322,7 @@ def admin_app(b: Broker) -> Starlette:
             return JSONResponse({"error": str(e)}, status_code=502)
 
     async def harden_template(_: Request) -> JSONResponse:
-        """The ruleset bodies `onboard` would write, from the live profile (for the manual `gh api` path)."""
+        """The ruleset bodies `repo-onboard` would write, from the live profile (for the manual `gh api` path)."""
         return JSONResponse({"rulesets": ruleset.build(b.policy().write.push.profile)})
 
     async def harden_status(request: Request) -> JSONResponse:
@@ -421,9 +421,9 @@ def admin_app(b: Broker) -> Starlette:
         Route("/admin/check", check),
         Route("/admin/grant", grant, methods=["POST"]),
         Route("/admin/revoke", revoke, methods=["POST"]),
-        Route("/admin/onboard", harden, methods=["POST"]),
-        Route("/admin/onboard/template", harden_template),
-        Route("/admin/onboard/list", harden_list),
-        Route("/admin/onboard/{rid}", harden_status),
+        Route("/admin/repo-onboard", harden, methods=["POST"]),
+        Route("/admin/repo-onboard/template", harden_template),
+        Route("/admin/repo-onboard/list", harden_list),
+        Route("/admin/repo-onboard/{rid}", harden_status),
         Route("/admin/keys/refresh", keys_refresh, methods=["POST"]),
     ])

@@ -57,10 +57,10 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         raise SystemExit(str(e)) from None
     def client_id(role: str, env: str | None):
         """The policy's App id wins over the deployment's (a policy change is picked up without a restart)."""
-        return lambda: getattr(life.policy().apps, role).client_id or env or ""
+        return lambda: getattr(life.policy().github_apps, role).client_id or env or ""
 
     if not client_id("reader", settings.reader_client_id)():
-        raise SystemExit("the reader App's client id is not set: put apps.reader.client_id in the policy")
+        raise SystemExit("the reader App's client id is not set: put github_apps.reader.client_id in the policy")
     app = App(client_id("reader", settings.reader_client_id), key,
               http or httpx.AsyncClient(timeout=10.0), base=settings.github_api, audit=audit)
     installed = Installed()  # filled by the standing refresh; `implied` policy is checked against it
@@ -87,7 +87,7 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         hardens = Hardens(OperatorClient(http or httpx.AsyncClient(timeout=10.0), base=settings.github_api), pushes, active, audit,
                           paused=lambda: life.stopped, approvers=settings.operator_github_users,
                           policy_repo=settings.policy_repo or "", policy_file=settings.policy_file,
-                          reader_installation=reader_installation)  # onboarding is scripts/onboard.sh on the operator's gh (D21, D22)
+                          reader_installation=reader_installation)  # onboarding is scripts/repo-onboard.sh on the operator's gh (D21, D22)
     apps = {"reader": app, **({"pusher": pusher} if pusher else {})}
 
     def expect(name: str) -> dict[str, str]:

@@ -24,7 +24,7 @@ try:
 except ImportError:
     pass
 
-ALLOWED = {"status", "check", "grant", "revoke", "log", "setup", "policy", "keys", "stop", "resume", "onboard"}
+ALLOWED = {"status", "check", "grant", "revoke", "log", "setup", "policy", "keys", "stop", "resume", "repo-onboard"}
 HELP = "commands: " + ", ".join(sorted(ALLOWED)) + "  (help, exit)"
 
 
