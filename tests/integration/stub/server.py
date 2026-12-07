@@ -25,7 +25,6 @@ fake = FakeGitHub(pathlib.Path(os.environ["PUBKEY"]).read_text(),
                   {1: ("octo", ["mine", "other", "secret", "specs", "ta-policy", "work"])})
 fake.client_id = os.environ["CLIENT_ID"]
 fake.writer_secret = os.environ["WRITER_SECRET"]
-fake.users["gho_" + "a" * 36] = {"revoked": False, "login": "octo", "oauth": True}  # the operator's own gh token (D21)
 fake.device_interval = 1  # real GitHub says 5; the harness has no reason to wait that long
 BROKER_TOKEN = "broker-token"
 IDENTITIES = {"sandbox-token": "system:serviceaccount:ws:sandbox",
@@ -65,6 +64,15 @@ async def state(_: Request) -> Response:
         "users_live": sum(1 for t in fake.users.values() if not t["revoked"]),
         "rulesets": {r: [x["name"] for x in v] for r, v in fake.rulesets.items() if v},
     })
+
+
+async def onboard(request: Request) -> Response:
+    """Stands in for the operator running ta-policy/tools/repo_onboard.py (A14): the broker has no writer."""
+    from terracotta_general import ruleset
+    from terracotta_general.policy import Policy
+    repo = (await request.json())["repo"]
+    fake.rulesets[repo] = [{**b, "id": i + 1} for i, b in enumerate(ruleset.build(Policy.load("{}").write.push.profile))]
+    return JSONResponse({"ok": True})
 
 
 async def mm_post(request: Request) -> Response:
@@ -235,6 +243,7 @@ app = Starlette(routes=[
     Route("/apis/authentication.k8s.io/v1/tokenreviews", tokenreview, methods=["POST"]),
     Route("/_state", state),
     Route("/_protect", protect, methods=["POST"]),
+    Route("/_onboard", onboard, methods=["POST"]),
     Route("/_approve", approve, methods=["POST"]),
     Route("/_keys", set_keys, methods=["POST"]),
     Route("/_ci", set_ci, methods=["POST"]),

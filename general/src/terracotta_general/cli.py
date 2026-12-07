@@ -125,37 +125,25 @@ def harden_list() -> None:
 
 @onboard.command("check")
 def harden_check(repos: Repos) -> None:
-    """Dry run: what `repo-onboard apply` would change for these repos (no token)."""
+    """Read-only: where these repos stand and what scripts/repo-onboard.sh would change."""
     for out in call("POST", "/admin/repo-onboard", json={"repos": repos, "apply": False})["repos"]:
         repo = out["repo"]
         typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT yet in write.push.allow: ' + out['why']}")
-        typer.echo(f"  rulesets now: {', '.join(out['have']) or 'none'}; apply writes: {', '.join(out['will_write'])}")
+        typer.echo("  to onboard or repair: scripts/repo-onboard.sh " + repo + " (your own gh login; the broker only checks)")
+        typer.echo(f"  rulesets now: {', '.join(out['have']) or 'none'}; the script writes: {', '.join(out['will_write'])}")
         typer.echo("  confined: " + ("yes" if out["confined"] is None else f"no, {out['confined']}"))
-        typer.echo("  Pusher App: " + ("installed" if out["pusher_installed"] else "not installed yet (apply adds it once confined)"))
+        typer.echo("  Pusher App: " + ("installed" if out["pusher_installed"] else "not installed yet (the script adds it once confined)"))
         if out["branches"]:
             typer.echo(f"  branches that become admin-only: {', '.join(out['branches'][:20])}")
         for f in out["ci"]:
             typer.echo(f"  CI exposure: {f}" + ("  (accepted by policy)" if out["ci_accepted"] else ""))
         if out["ci"] and not out["ci_accepted"]:
-            typer.echo("    repo-onboard cannot fix this: add `branches-ignore: ['ta/**']` to those workflows, or accept it in ta-policy")
-
-
-@onboard.command("apply")
-def harden_apply(repos: Repos, token_stdin: bool = typer.Option(False, "--token-stdin", help="read your own GitHub OAuth token (gh auth token) from stdin")) -> None:
-    """Repo-onboard repos for unattended agent pushes with your own gh token on stdin (use scripts/repo-onboard.sh)."""
-    if not token_stdin:
-        typer.echo("repo-onboard apply takes your own gh token on stdin: run scripts/repo-onboard.sh OWNER/REPO (D21, D22)", err=True)
-        raise typer.Exit(2)
-    res = call("POST", "/admin/repo-onboard", json={"repos": repos, "apply": True, "token": sys.stdin.read().strip()})
-    for r, text in res["results"].items():
-        typer.echo(f"  {r}: {text}")
-    typer.echo(("done: " if res["state"] == "done" else "not repo-onboarded: ") + res["reason"], err=res["state"] != "done")
-    raise typer.Exit(0 if res["state"] == "done" and all(t.startswith("hardened") for t in res["results"].values()) else 1)
+            typer.echo("    onboarding does not fix this: add `branches-ignore: ['ta/**']` to those workflows, or accept it in ta-policy")
 
 
 @onboard.command("template")
 def harden_template() -> None:
-    """The ruleset JSON `repo-onboard` writes, from the live policy profile (for scripts/repo-onboard.sh)."""
+    """The ruleset JSON `repo-onboard` writes, from the live policy profile (what scripts/repo-onboard.sh writes)."""
     typer.echo(json.dumps(call("GET", "/admin/repo-onboard/template")["rulesets"], indent=2))
 
 

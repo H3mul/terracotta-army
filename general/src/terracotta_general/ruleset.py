@@ -86,16 +86,6 @@ async def fetch(request: Request, repo: str) -> list[dict]:
     return out
 
 
-async def apply(request: Request, repo: str, profile: Profile) -> None:
-    """Create or update the two rulesets by name (needs an administration token)."""
-    have = {s["name"]: int(s["id"]) for s in await fetch_names(request, repo)}
-    for body in build(profile):
-        rid = have.get(body["name"])
-        r = await request("PUT" if rid else "POST", f"/repos/{repo}/rulesets" + (f"/{rid}" if rid else ""), json=body)
-        if r.status_code not in (200, 201):
-            raise GitHubError("github-refused")
-
-
 async def fetch_names(request: Request, repo: str) -> list[dict]:
     r = await request("GET", f"/repos/{repo}/rulesets?per_page=100&includes_parents=false")
     if r.status_code != 200 or not isinstance(r.json(), list):

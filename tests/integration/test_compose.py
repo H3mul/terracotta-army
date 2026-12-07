@@ -442,12 +442,8 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     rc, out = h.op("repo-onboard", "check", "octo/work")
     assert rc == 0 and "confined: no" in out, out
 
-    # onboard with the operator's own gh token on stdin (D21): rulesets, no token minted, nothing revoked
-    r = run([*h.compose, "exec", "-T", "operator", "ssh", "-i", "/key", "-o", "StrictHostKeyChecking=no",
-             "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR", "-p", "2222", "tg@sshd",
-             "repo-onboard", "apply", "octo/work", "--token-stdin"], env=h.e, input="gho_" + "a" * 36)
-    out = r.stdout + r.stderr
-    assert r.returncode == 0 and "hardened" in out and "gho_" not in out, out
+    # the operator onboards from their own machine (A14: the broker has no writer); the stub plays that script
+    h.exec("sandbox", "curl", "-s", "-X", "POST", "-d", json.dumps({"repo": "octo/work"}), "http://stub:8000/_onboard")
     st = h.state()
     assert st["rulesets"]["octo/work"] == ["ta-confinement", "ta-confinement-tags"]
     assert not any(t["perms"].get("administration") for t in st["tokens"])  # no Administration token anywhere

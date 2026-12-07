@@ -19,7 +19,7 @@ from terracotta_general.audit import GENESIS, AuditError, AuditLog, repair_tail,
 from terracotta_general.auth import TokenReview
 from terracotta_general.broker import Broker
 from terracotta_general.config import Settings
-from terracotta_general.github import App, OperatorClient, check_key, normalize_pem
+from terracotta_general.github import App, check_key, normalize_pem
 from terracotta_general.grants import Grants
 from terracotta_general.harden import Hardens
 from terracotta_general.keys import KeyRefresher
@@ -81,13 +81,7 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
                      base=settings.github_api, audit=audit)
         push_path = settings.push_tokens_path or str(pathlib.Path(settings.state_path).with_name("push-tokens.json"))
         pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped)
-        async def reader_installation(owner: str):
-            return next((i for i in await app.installations() if i.login.lower() == owner.lower() and not i.suspended), None)
-
-        hardens = Hardens(OperatorClient(http or httpx.AsyncClient(timeout=10.0), base=settings.github_api), pushes, active, audit,
-                          paused=lambda: life.stopped, approvers=settings.operator_github_users,
-                          policy_repo=settings.policy_repo or "", policy_file=settings.policy_file,
-                          reader_installation=reader_installation)  # onboarding is scripts/repo-onboard.sh on the operator's gh (D21, D22)
+        hardens = Hardens(pushes, active)  # read-only; onboarding is ta-policy/tools/repo_onboard.py (A14)
     apps = {"reader": app, **({"pusher": pusher} if pusher else {})}
 
     def expect(name: str) -> dict[str, str]:

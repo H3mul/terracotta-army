@@ -65,7 +65,6 @@ def _bad(msg: str) -> JSONResponse:
     return JSONResponse({"error": msg}, status_code=400)
 
 
-_TOKEN = re.compile(r"[A-Za-z0-9_]{20,255}")  # gho_..., ghp_..., github_pat_...: shape only, GitHub is the judge
 
 
 def _valid_repo(v: object) -> str | None:
@@ -172,7 +171,7 @@ def sandbox_app(b: Broker) -> Starlette:
         who = await authenticate(b, request, "controller")
         if isinstance(who, JSONResponse):
             return who
-        return JSONResponse({"pending": [], "resolved": [], "notices": (b.pushes.feed() if b.pushes else []) + (b.hardens.feed() if b.hardens else [])
+        return JSONResponse({"pending": [], "resolved": [], "notices": (b.pushes.feed() if b.pushes else [])
                             + (b.watch.feed() if b.watch else [])})
 
     def push_eligible(role: str):
@@ -318,32 +317,18 @@ def admin_app(b: Broker) -> Starlette:
         raw = d.get("repos") if d is not None else None
         checked = [_valid_repo(x) for x in raw] if isinstance(raw, list) and 1 <= len(raw) <= MAX_REPOS else []
         repos = [r for r in checked if r]
-        token = d.get("token") if d is not None else None
-        if d is None or not repos or len(repos) != len(checked) or not isinstance(d.get("apply", False), bool) \
-                or not (token is None or (isinstance(token, str) and _TOKEN.fullmatch(token))):
-            return _bad(f"body must be JSON with repos (1 to {MAX_REPOS} owner/name), an optional boolean apply and an optional token")
+        if d is None or not repos or len(repos) != len(checked):
+            return _bad(f"body must be JSON with repos (1 to {MAX_REPOS} owner/name)")
         if b.hardens is None:
-            return JSONResponse({"error": "onboard needs the Pusher App"}, status_code=501)
-        if b.life and b.life.stopped:
-            return JSONResponse({"error": "emergency stop is active; run resume first"}, status_code=409)
+            return JSONResponse({"error": "check needs the Pusher App"}, status_code=501)
         try:
-            if not d.get("apply"):
-                return JSONResponse({"repos": [await b.hardens.dry_run(r) for r in repos]})
-            if not token:
-                return _bad("apply needs the operator's gh token (scripts/repo-onboard.sh pipes it): the Admin device flow is gone (D22)")
-            return JSONResponse(await b.hardens.apply_token(repos, token))  # D21: used for this call only; never logged
-        except PermissionError as e:
-            return JSONResponse({"error": str(e)}, status_code=409)
+            return JSONResponse({"repos": [await b.hardens.dry_run(r) for r in repos]})
         except GitHubError as e:
             return JSONResponse({"error": str(e)}, status_code=502)
 
     async def harden_template(_: Request) -> JSONResponse:
         """The ruleset bodies `repo-onboard` would write, from the live profile (for the manual `gh api` path)."""
         return JSONResponse({"rulesets": ruleset.build(b.policy().write.push.profile)})
-
-    async def harden_status(request: Request) -> JSONResponse:
-        st = _need(b.hardens, "onboarding").status(request.path_params["rid"])
-        return JSONResponse(st or {"error": "unknown request"}, status_code=200 if st else 404)
 
     async def keys_refresh(_: Request) -> JSONResponse:
         if b.keys is None:
@@ -437,9 +422,8 @@ def admin_app(b: Broker) -> Starlette:
         Route("/admin/check", check),
         Route("/admin/grant", grant, methods=["POST"]),
         Route("/admin/revoke", revoke, methods=["POST"]),
-        Route("/admin/repo-onboard", harden, methods=["POST"]),
+        Route("/admin/repo-onboard", harden, methods=["POST"]),  # check only (A14)
         Route("/admin/repo-onboard/template", harden_template),
         Route("/admin/repo-onboard/list", harden_list),
-        Route("/admin/repo-onboard/{rid}", harden_status),
         Route("/admin/keys/refresh", keys_refresh, methods=["POST"]),
     ])

@@ -11,7 +11,7 @@ from terracotta_general import CONTRACT_VERSION, cli, ruleset
 from terracotta_general.api import admin_app, sandbox_app
 from terracotta_general.audit import AuditLog
 from terracotta_general.broker import Broker
-from terracotta_general.github import App, OperatorClient
+from terracotta_general.github import App
 from terracotta_general.grants import Grants
 from terracotta_general.harden import Hardens
 from terracotta_general.ledger import Ledger
@@ -53,7 +53,7 @@ def rig(monkeypatch, tmp_path):
 
     pushes = PushGrants(pusher, life.policy, audit, Ledger(str(tmp_path / "pt.json"), pusher, audit),
                         paused=lambda: life.stopped)
-    hardens = Hardens(OperatorClient(fake.client()), pushes, life.policy, audit, paused=lambda: life.stopped, approvers=("octo",))
+    hardens = Hardens(pushes, life.policy)
     b = Broker(life.policy, store, audit, Auth(), SANDBOX, StandingRead(app, life.policy, audit), grants, life, app,
                None, None, pusher, pushes, hardens)
     asyncio.run(b.standing.refresh())
@@ -128,15 +128,15 @@ def test_status_and_check_show_the_push_tier(rig):
     assert "critical repo" in runner.invoke(cli.app, ["check", "octo/crit"]).output
 
 
-def test_cli_onboard_check_list_and_apply_needs_a_token(rig):
+def test_cli_onboard_check_list_and_apply_is_gone(rig):
     _b, fake, sb = rig
     fake.branches["octo/a"] = ["main", "release/1"]
     out = runner.invoke(cli.app, ["repo-onboard", "check", "octo/a"]).output
     assert "confined: no" in out and "release/1" in out
     listed = runner.invoke(cli.app, ["repo-onboard", "list"]).output
     assert "octo/a" in listed and "not confined" in listed and "octo/crit" in listed
-    r = runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a"])  # no token on stdin: the Admin device flow is gone (D22)
-    assert r.exit_code == 2 and "scripts/repo-onboard.sh" in r.output
+    assert "scripts/repo-onboard.sh" in out  # A14: the check says where onboarding happens
+    assert runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a"]).exit_code == 2  # no such command any more
     assert cred(sb, "octo/a").status_code == 403
 
 
@@ -149,8 +149,7 @@ def test_harden_bad_inputs(rig):
     _b, _f, _ = rig
     with TestClient(admin_app(rig[0])) as admin:
         assert admin.post("/admin/repo-onboard", json={"repos": ["nope"]}).status_code == 400
-        assert admin.post("/admin/repo-onboard", json={"repos": ["octo/a"], "apply": "yes"}).status_code == 400
-        assert admin.post("/admin/repo-onboard", json={"repos": ["octo/a"], "apply": True}).status_code == 400  # no token
+        assert admin.post("/admin/repo-onboard", json={"repos": ["octo/a"], "apply": True, "token": "x"}).status_code == 200  # ignored: check only
         assert admin.get("/admin/repo-onboard/zzzz").status_code == 404
 
 
@@ -193,27 +192,6 @@ def test_onboard_takes_at_most_twenty_repos(rig):
 def test_the_workspace_has_no_onboarding_request_route(rig):
     _b, _f, sb = rig
     assert sb.post("/v1/onboard", headers=H, json={"repos": ["octo/a"]}).status_code == 404  # D22: onboarding is the operator's
-
-
-TOKEN = "gho_" + "a" * 36
-
-
-def test_onboard_with_the_operators_own_token(rig):
-    b, fake, sb = rig
-    fake.users[TOKEN] = {"revoked": False, "login": "octo", "oauth": True}
-    r = runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a", "--token-stdin"], input=TOKEN)
-    assert r.exit_code == 0 and "octo/a: hardened" in r.output, r.output
-    assert cred(sb, "octo/a").status_code == 200
-    assert TOKEN not in json.dumps(b.hardens.status(next(iter(b.hardens._state)))) and TOKEN not in fake.audit_buf.getvalue() and TOKEN not in json.dumps(b.hardens.feed())
-
-
-def test_onboard_token_must_be_an_operator_and_well_formed(rig):
-    b, fake, _sb = rig
-    fake.users[TOKEN] = {"revoked": False, "login": "octo", "oauth": True}
-    b.hardens._approvers = frozenset({"someone-else"})
-    r = runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a", "--token-stdin"], input=TOKEN)
-    assert r.exit_code == 1 and "not an operator" in r.output
-    assert runner.invoke(cli.app, ["repo-onboard", "apply", "octo/a", "--token-stdin"], input="short").exit_code == 1
 
 
 def test_push_eligible_is_a_read_only_controller_route_with_fixed_word_reasons(rig):

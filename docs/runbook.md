@@ -97,15 +97,9 @@ notify:
   routes: [{repos: ["myname/web*"], channel: web-prs}]   # PR links go to this channel; no route: the controller's default
 ```
 
-Onboard repos with `scripts/repo-onboard.sh OWNER/REPO...` on your own computer (set `BROKER_SSH='ssh -p 2222 ta@host'`; up to 20 repos). It is only the OAuth provider: after a confirmation it pipes `gh auth token` to `repo-onboard apply --token-stdin` on the broker, which does the work in one call. After the policy PR merges, the agent's pushes to `ta/**` are served with no approval; a repo that is not repo-onboarded still goes through the approved tier (card, phone login, one grant). The broker, per repo:
+Onboard repos with `scripts/repo-onboard.sh OWNER/REPO...` on your own computer (needs your `ta-policy` checkout, `TA_POLICY=path`, and `gh auth login`). It wraps `ta-policy/tools/repo_onboard.py`: a dry run by default; `--apply` writes the rulesets `ta-confinement` and `ta-confinement-tags`, reads them back, adds the repo to the Pusher and Reader installations, and commits one `write.push.allow` edit on a branch (`--pr` opens the pull request). Merging it turns pushes on (about 30 seconds after the broker sees the file). Re-running on an onboarded repo is safe. Your `gh` token never leaves your machine and the broker has no onboarding writer (A14).
 
-1. writes `ta-confinement` and `ta-confinement-tags`, reads them back, and records whether the bypass lists match the profile (an OAuth `repo` token can read them; the Pusher's cannot);
-2. if confined, adds the repo to the Pusher and Reader installations (`PUT /user/installations/ID/repositories/REPO_ID`: only an OAuth token may make this call; an App token gets 403). An installation set to all repositories needs nothing;
-3. once for the batch, opens one pull request on the policy repo (`TG_POLICY_REPO`, `TG_POLICY_FILE`) adding the repos to `write.push.allow`. Merging it turns pushes on (about 30 seconds after the broker sees the file), and the chat gets one notice.
-
-The token is your own `gh` login: the broker checks it belongs to an operator (`TG_OPERATOR_GITHUB_USERS`), holds it in memory for the call, and never logs, audits, stores or revokes it. The script prints what it will do before it sends anything; read it first.
-
-Other commands over SSH (no login): `repo-onboard list` (every Pusher repo, confined or why not), `repo-onboard check OWNER/REPO...` (dry run: rulesets it would write, branches outside `ta/**` that become admin-only, workflows that would run with secrets on `ta/**`), `repo-onboard template`. `repo-onboard apply` without `--token-stdin` is refused (the Admin device flow is gone, D22), and there is no `ws onboard request`: onboarding is yours. A `notify.routes` entry is added by hand.
+Read-only commands over SSH: `repo-onboard list` (every Pusher repo, confined or why not), `repo-onboard check OWNER/REPO...` (rulesets the script would write, branches outside `ta/**` that become admin-only, workflows that would run with secrets on `ta/**`), `repo-onboard template`. There is no `ws onboard request`: onboarding is yours. A `notify.routes` entry is added by hand.
 
 The rulesets lock every branch and tag outside `ta/**` (create, update, delete, force-push) for everyone except the
 repository admin role, which is you: you can still push to `main` and override. The bot is not an admin, so it can neither push

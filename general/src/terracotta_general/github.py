@@ -271,60 +271,6 @@ class App:
             raise GitHubError("github-revoke-failed")
 
 
-class OperatorClient:
-    """Calls made with the operator's own OAuth token (`gh auth token`, D21): no App, no secret.
-
-    The token is passed per call and never stored, logged or put in an error. Only an OAuth token
-    may add a repo to an App installation, and only it sees the ruleset bypass lists.
-    """
-
-    def __init__(self, http: httpx.AsyncClient, base: str = API):
-        self._http, self._base = http, base
-        self.last_add = ""  # the status of the last `add_repo`, for the operator's note
-
-    async def _send(self, method: str, url: str, headers: dict[str, str] | None = None, **kw) -> httpx.Response:
-        try:
-            return await self._http.request(method, url, headers={**HEADERS, **(headers or {})}, **kw)
-        except httpx.HTTPError:
-            raise GitHubError("github-unreachable") from None
-
-    def requester(self, token: Token):
-        """A request function with `token` bound, for the ruleset module."""
-        async def request(method: str, path: str, **kw) -> httpx.Response:
-            return await self._send(method, self._base + path, headers={"Authorization": f"Bearer {token.value}",
-                                                                          **kw.pop("headers", {})}, **kw)
-        return request
-
-    async def login(self, user_token: str) -> str:
-        """The GitHub login the token belongs to."""
-        r = await self._send("GET", f"{self._base}/user", headers={"Authorization": f"Bearer {user_token}"})
-        try:
-            if r.status_code != 200:
-                raise GitHubError("github-refused")
-            return str(r.json()["login"])
-        except (KeyError, ValueError, TypeError, AttributeError):
-            raise GitHubError("github-bad-answer") from None
-
-    async def repo_id(self, bearer: str, repo: str) -> int | None:
-        """The numeric id of owner/name as `bearer` sees it (None if it cannot see it)."""
-        try:
-            r = await self._send("GET", f"{self._base}/repos/{repo}", headers={"Authorization": f"Bearer {bearer}"})
-            return int(r.json()["id"]) if r.status_code == 200 else None
-        except (KeyError, ValueError, TypeError, AttributeError, GitHubError):
-            return None
-
-    async def add_repo(self, user_token: str, installation_id: int, repo_id: int) -> bool:
-        """Add a repo to an App installation with the operator's own authority (they need admin on the repo)."""
-        self.last_add = "no response"
-        try:
-            r = await self._send("PUT", f"{self._base}/user/installations/{installation_id}/repositories/{repo_id}",
-                                 headers={"Authorization": f"Bearer {user_token}"})
-        except GitHubError:
-            return False
-        self.last_add = f"HTTP {r.status_code}"  # the status only: GitHub's body is never copied out
-        return r.status_code in (204, 304)
-
-
 _RANK = {"read": 1, "write": 2, "admin": 3}
 _IMPLICIT = {"metadata": "read"}  # GitHub adds this to every installation token
 
