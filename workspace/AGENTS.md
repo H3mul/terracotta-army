@@ -59,15 +59,10 @@ If a push is refused because the repo is not confined or not repo-onboarded, tel
 
 ## Blocked network
 
-Outbound access is limited to an allowlist. A connection to any other host times out (it does not say
-"blocked"). If you need a host, say why and ask for it:
-
-    ws egress request HOST --reason "what you need it for and why nothing already allowed will do"
-
-This opens a pull request on the egress policy repo for the operator to review; you cannot merge or
-approve it. Agents cannot push the policy repo yet, so for now the command tells you to hand the host and reason to the user, who adds it. Ask for the exact host (not a wildcard unless the host names are genuinely unpredictable),
-never for an IP address, and never to reach a service on the local network. Do not try to get around
-the block with proxies, tunnels or other hosts.
+Public hosts are reachable; private ranges, the local network and the cluster are not (a blocked connection times
+out, it does not say "blocked"). If you need a host that does not answer, tell the user which host and why. Do not
+try to get around the block with proxies, tunnels or other hosts, and never ask for an IP address or a service on the
+local network.
 
 ## Untrusted text in checkouts
 

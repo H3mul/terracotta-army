@@ -109,7 +109,7 @@ Out of scope: a compromised cluster admin or node, a compromised GitHub.
 | I3 | A write token exists only for an repo-onboarded, confined repo: one repo, 1 h, bot confined to `ta/**`. Everything else is the operator's own push. | `PushGrants` mints only after `confined()`; drift revokes; refusals carry the hand-push hint. |
 | I4 | Sandbox read is exactly the policy allowlist plus active ad hoc grants. | Narrowed installation tokens; policy decision before every mint. |
 | I5 | Every token GitHub returns is checked against the request and revoked if broader. | Response verification after each mint. |
-| I6 | Egress is default-deny with an allowlist; no private ranges, other namespaces or API server. | Network policy (deployment) and the egress policy repo. |
+| I6 | Network scope is owned by Flux, static: no private ranges, other namespaces, node metadata or API server. | Cilium policies in the Flux repo (deployment). |
 | I8 | Policy from the policy repo applies automatically; an invalid file is rejected and the last good one kept; grants the new policy forbids are revoked, retried until done, and not served meanwhile. | `Lifecycle.reload` / `apply_policy`, serve-time checks; unit tests. |
 | I9 | Secrets never appear in logs. | Audit field allowlist, type checks, credential-shaped values refused. |
 | I10 | A restart leaves no extra access. | Grants and parent tokens are memory-only; the only live tokens kept on disk are scoped read and write tokens in 0600 files, revoked at startup. |
@@ -117,7 +117,7 @@ Out of scope: a compromised cluster admin or node, a compromised GitHub.
 ### Accepted and residual risks
 
 - **R1 Reader exposure.** The agent can read every allowlisted private repo and leak it through any allowed
-  egress (the LLM API at minimum). The control is a narrow allowlist.
+  public hosts (the LLM API at minimum). The control is a narrow allowlist.
 - **R2 (retired, D22).** Device-flow approval no longer exists, so there is no approval to phish or spoof. The remaining human acts are the policy PR merge and onboarding with the operator's own `gh` token (R35).
 - **R3 No branch scoping.** A write token can push any branch of its repo. Each writable repo needs
   branch protection on its default branch; repos that cannot have it (private, free plan) stay read-only.
@@ -129,7 +129,7 @@ Out of scope: a compromised cluster admin or node, a compromised GitHub.
   GitHub approval. Operator keys come from the operator's GitHub account, which already gates write.
 - **R7 LLM egress is a data path** and is always allowed.
 - **R16 Live policy.** A compromised merge to the policy repo changes authority at once. The control is that
-  repo's hardening: protected `main`, signed commits, permission diff, a human-gated environment for widening egress,
+  repo's hardening: protected `main`, signed commits, permission diff, 
   and a daily sweep.
 
 Full register, including the other services, is in the project's threat-model spec.
@@ -242,8 +242,8 @@ The sandbox image (`workspace/`) is built to be useless to an attacker who owns 
   `terracotta:` that says why; a write with no grant makes the helper wait (up to about 5 minutes) while the operator approves.
 - **System git config**: reads use the helper; `pushInsteadOf` sends pushes to the `writer` identity so write is
   served or refused by the broker, never by a stored token. Commits get an `Agent-authored:` trailer from a hook.
-- **`ws`**: `ws clone`, `ws status`, `ws pr`, `ws ci`, and `ws egress request HOST --reason ...` (checks the request, then, since agents cannot push the policy repo yet, tells the agent to hand the host to the user; D22b will make it a path-restricted PR).
-- **Egress**: outbound is limited by an allowlist kept in the policy repo; other hosts time out.
+- **`ws`**: `ws clone`, `ws status`, `ws pr`, `ws ci`.
+- **Network**: public hosts are reachable; private ranges and the cluster are not (Flux Cilium policies; TA has no egress policy).
 - **Rules file** (`AGENTS.md`): tell the agent never to look for credentials, to relay `terracotta:` lines word for
   word and stop, and never to bypass the hooks. These are guidance, not a boundary: the boundary is that the
   credentials are not there.
@@ -251,8 +251,8 @@ The sandbox image (`workspace/`) is built to be useless to an attacker who owns 
   to start with no authorized keys, and renders the SSH session environment explicitly.
 
 What the agent can still do, by design: read every allowlisted repo, read raw tokens the helper returns (a
-token is only as good as its scope and TTL), and send any of it over allowed egress. That is why the allowlist
-and the egress list are the controls that matter most.
+token is only as good as its scope and TTL), and send any of it to public hosts. That is why the allowlist
+is the control that matters most.
 
 ## 8. Hardening state and known gaps
 

@@ -139,7 +139,7 @@ EXTRA_FILES = {  # beyond README.md: a project that names its spec store, and th
 
 
 def seed_tree(name: str) -> dict[str, str]:
-    """ta-policy starts as the policy-seed template (the egress allowlist and its tools)."""
+    """ta-policy starts as the policy-seed template (the broker policy file and its tools)."""
     if name != "ta-policy":
         return {}
     root = pathlib.Path("/seed")

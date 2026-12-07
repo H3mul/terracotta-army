@@ -430,21 +430,6 @@ def test_26_ssh_keys_follow_the_github_account_for_operator_and_workspace(h, env
     assert h.ws_ssh("ws keys refresh")[0] != 0 and h.ws_ssh("true")[0] == 0
 
 
-def test_27_egress_request_validates_then_hands_the_push_to_the_user(h):
-    r = h.sh("ws egress request crates.io --reason 'Rust crates'")
-    assert r.returncode != 0 and "grant read octo/ta-policy" in r.stderr, r.stderr  # cannot even read the repo
-    assert h.op("grant", "read", "octo/ta-policy")[0] == 0
-    r = h.sh("ws egress request 192.0.2.1 --reason 'the router'")
-    assert r.returncode == 1 and "IP addresses are not allowed" in r.stderr, r.stderr
-    r = h.sh("ws egress request printer.local --reason 'x'")
-    assert r.returncode == 1 and "internal names" in r.stderr
-    r = h.sh("ws egress request pypi.org --reason 'x'")  # already allowed: no push needed
-    assert r.returncode == 0 and "already allowed" in r.stdout
-    # the policy repo is not in write.push.allow, and there is no approval any more (D22; D22b is the later route)
-    r = h.sh("ws egress request example.org --reason 'x'")
-    assert r.returncode != 0 and "ask them to add it to egress/workspace.toml" in r.stderr, r.stderr
-    assert h.state()["pulls"] == [] and h.op("revoke", "octo/ta-policy", "read")[0] == 0
-
 
 def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     before = len(mattermost(h))

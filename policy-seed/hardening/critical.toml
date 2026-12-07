@@ -29,8 +29,7 @@
 [[repo]]
 name = "H3mul/ta-policy"
 visibility = "public"
-checks = ["check", "approve"]
-environments = ["egress-approval"]
+checks = ["check"]
 
 [[repo]]
 name = "H3mul/terracotta-army"

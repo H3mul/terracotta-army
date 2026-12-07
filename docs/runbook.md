@@ -219,10 +219,10 @@ Your SSH key can start read grants and onboard repos (with a `gh` token you hold
 
 ## 10. Things to know
 
-- The egress policy repo (`ta-policy`) widens the workspace's own reach, so its `main` must be protected exactly as its README says: pull request required, status checks `check` and `approve`, administrators included, and the `egress-approval` environment with you as the reviewer. Agents cannot push it yet (path-restricted pushes are D22b, not built); keep it in `write.deny` and add hosts yourself.
-- Egress is closed. The workspace reaches only the hosts in `ta-policy`'s `egress/workspace.toml`; the agent asks for more with `ws egress request`, which for now hands you the host to add to `egress/workspace.toml` yourself (D22b will make it a PR).
+- The policy repo (`ta-policy`) holds the broker policy, so its `main` must be protected as its README says: pull request required, the status check `check`, administrators included (admin-role bypass in pull-request mode only). Agents push `ta/**` there only under the path-restricted entry (D22b, not built yet); until then keep it in `write.deny` and make policy changes yourself.
+- Network scope is owned by the Flux Cilium policies for the workspace and fetcher pods (public hosts reachable; LAN, cluster ranges, link-local, metadata and the API server not). TA keeps no egress policy, request route or approval environment.
 - Tokens cannot be limited to a branch. Protect the default branch of every repository the sandbox can write to. `check` reports it.
-- Standing read lets the agent read every allowlisted repository and send it to anything the egress policy allows, at least the LLM API. Keep the allowlist narrow.
+- Standing read lets the agent read every allowlisted repository and send it to any public host, at least the LLM API. Keep the allowlist narrow.
 - A broker restart ends all grants (push tokens still held are revoked at startup). Standing read comes back within a minute.
 - Live scoped tokens, push and read (`push-tokens.json`, `read-tokens.json`, 0600, on the broker's own volume) are the one thing the broker writes to disk, so that a crash cannot leave one unrevocable. The sshd container runs as a different uid, in group `tgadmin` (which owns the 0660 admin socket), and mounts only the socket and the shared directory (audit file and operator keys, read-only); it must never mount the state volume.
 - Audit tail truncation is not detectable by the chain alone: ship the stdout stream to durable storage, and now and then note the record count and last hash that `status` prints (a shorter log or a different hash at that count means tampering).
