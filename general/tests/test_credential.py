@@ -21,7 +21,7 @@ POLICY = Policy.load("""
 read:
   standing: {allow: ["octo/mine"], deny: ["octo/secret"]}
   adhoc: {allow: ["octo/*"], max_ttl: 2h}
-write: {allow: ["octo/mine"]}
+write: {deny: ["octo/frozen"], push: {allow: ["octo/*"]}}
 """)
 H = {"X-Contract-Version": str(CONTRACT_VERSION), "Authorization": "Bearer good"}
 
@@ -59,8 +59,10 @@ def test_denial_hints_name_the_operator_command(env):
     assert "terracotta-general grant read octo/other" in cred(c, "/octo/other").json()["hint"]
     assert "not readable" in cred(c, "octo/secret").json()["hint"]
     assert "not readable" in cred(c, "stranger/x").json()["hint"]
-    assert "write refused" in cred(c, "octo/mine", username="writer").json()["hint"]  # no write tier here
-    assert "write refused" in cred(c, "octo/other", username="writer").json()["hint"]
+    # no push tier is configured here: a write is the operator's own push (D22), never an approval
+    for repo in ("octo/mine", "octo/other"):
+        r = cred(c, repo, username="writer")
+        assert r.status_code == 403 and "push it themselves" in r.json()["hint"] and r.status_code != 202
 
 
 def test_adhoc_grant_then_credential_then_revoke(env):
@@ -77,7 +79,7 @@ def test_adhoc_grant_then_credential_then_revoke(env):
 def test_admin_grant_errors(env):
     _, _, admin, _, _ = env
     assert admin.post("/admin/grant", json={"repo": "octo/secret", "level": "read"}).status_code == 403
-    assert admin.post("/admin/grant", json={"repo": "octo/mine", "level": "write"}).status_code == 501
+    assert admin.post("/admin/grant", json={"repo": "octo/mine", "level": "write"}).status_code == 400  # D22: no write grants
     admin.post("/admin/grant", json={"repo": "octo/other", "level": "read"})
     assert admin.post("/admin/grant", json={"repo": "octo/other", "level": "read"}).status_code == 409
 

@@ -101,12 +101,3 @@ async def test_a_refused_mint_triggers_a_check_once_a_minute():
             await app.installation_token(99, ["a"], FULL)  # no such installation: GitHub refuses
     await asyncio.gather(*w._tasks)
     assert len(w.lines()) == 1 and w._last["pusher"] > 0  # one check, not three
-
-
-@sync
-async def test_admin_refusal_and_recovery():
-    _f, w, _b, _a = rig(FULL)
-    w.admin_result(False)
-    assert "Admin App: GitHub refused to narrow a user token" in w.lines()[0] and "ta-policy" in w.lines()[0]
-    w.admin_result(True)
-    assert w.lines() == []

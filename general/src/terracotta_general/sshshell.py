@@ -1,6 +1,6 @@
 """Forced-command entry for the operator's SSH session.
 
-`ssh <broker> grant write o/r 30m` runs `terracotta-general ssh-shell` with the command in
+`ssh <broker> grant read o/r 30m` runs `terracotta-general ssh-shell` with the command in
 SSH_ORIGINAL_COMMAND. It is split with shlex (never a shell) and only operator subcommands
 are dispatched; with no command, a small prompt loop (easier to type on a phone).
 """

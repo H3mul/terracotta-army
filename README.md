@@ -17,7 +17,7 @@ Both images are built here and released under one tag. Runs on
 [kubernetes-sigs/agent-sandbox](https://github.com/kubernetes-sigs/agent-sandbox).
 
 Status: read and write paths both work end to end in the Compose harness (standing and ad hoc read,
-phone-approved write via the writer App's device flow (started by the agent's own push, announced by the controller to Mattermost), policy applied on merge to `ta-policy`, emergency stop,
+unattended `ta/**` pushes to onboarded repos via the Pusher App (any other repo: you push it yourself, D22), policy applied on merge to `ta-policy`, emergency stop,
 audit chain, operator SSH, workspace image with git helper). Not yet deployed anywhere; the cluster
 manifests live in the operator's Flux repo.
 

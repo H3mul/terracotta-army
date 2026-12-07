@@ -19,7 +19,7 @@ from terracotta_general.audit import GENESIS, AuditError, AuditLog, repair_tail,
 from terracotta_general.auth import TokenReview
 from terracotta_general.broker import Broker
 from terracotta_general.config import Settings
-from terracotta_general.github import App, Writer, check_key, normalize_pem
+from terracotta_general.github import App, OperatorClient, check_key, normalize_pem
 from terracotta_general.grants import Grants
 from terracotta_general.harden import Hardens
 from terracotta_general.keys import KeyRefresher
@@ -29,7 +29,6 @@ from terracotta_general.policy import Installed, Policy
 from terracotta_general.pushes import CI_READ, PUSH_PERMS, PushGrants
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import READ_PERMS, StandingRead
-from terracotta_general.writes import WriteGrants
 
 POLICY_POLL = 30.0  # seconds between looks at the mounted policy file
 
@@ -65,23 +64,6 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
 
     ledger = Ledger(str(pathlib.Path(settings.state_path).with_name("read-tokens.json")), app, audit)
     grants = Grants(app, store, active, audit, ledger=ledger)
-    writes = None
-    if settings.writer_client_id and settings.writer_secret_path:
-        writer = Writer(settings.writer_client_id,
-                        pathlib.Path(settings.writer_secret_path).read_text().strip(),
-                        http or httpx.AsyncClient(timeout=10.0), base=settings.github_api,
-                        web=settings.github_web, audit=audit)
-        tokens = settings.write_tokens_path or str(pathlib.Path(settings.state_path).with_name("write-tokens.json"))
-        async def guard(repo: str) -> str | None:
-            """A critical repo is only written to while its default branch is protected: a write token cannot
-            be limited to a branch, so protection (merging needs the operator) is the backstop."""
-            if not active().is_critical(repo):
-                return None
-            return None if await app.default_branch_protected(repo) is True else \
-                "critical repo: its default branch must be protected (or protection could not be confirmed)"
-
-        writes = WriteGrants(writer, store, active, audit, tokens, grants.spend, paused=lambda: life.stopped,
-                            approvers=settings.operator_github_users, guard=guard)
     pusher = pushes = hardens = None
     if settings.pusher_client_id and settings.pusher_key_path:
         pkey = normalize_pem(pathlib.Path(settings.pusher_key_path).read_text())
@@ -94,17 +76,13 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         push_path = settings.push_tokens_path or str(pathlib.Path(settings.state_path).with_name("push-tokens.json"))
         pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped,
                            attested_path=str(pathlib.Path(push_path).with_name("push-attested.json")))
-        if writes:
-            async def lookup(repo: str) -> int | None:
-                return await app.repo_id(repo) or await pusher.repo_id(repo)
+        async def reader_installation(owner: str):
+            return next((i for i in await app.installations() if i.login.lower() == owner.lower() and not i.suspended), None)
 
-            async def reader_installation(owner: str):
-                return next((i for i in await app.installations() if i.login.lower() == owner.lower() and not i.suspended), None)
-
-            hardens = Hardens(writer, pushes, active, audit, paused=lambda: life.stopped,
-                              approvers=settings.operator_github_users, lookup=lookup,
-                              policy_repo=settings.policy_repo or "", policy_file=settings.policy_file,
-                              device_flow=settings.onboard_device_flow, reader_installation=reader_installation)  # D21: off, onboarding is scripts/onboard.sh on local gh
+        hardens = Hardens(OperatorClient(http or httpx.AsyncClient(timeout=10.0), base=settings.github_api), pushes, active, audit,
+                          paused=lambda: life.stopped, approvers=settings.operator_github_users,
+                          policy_repo=settings.policy_repo or "", policy_file=settings.policy_file,
+                          reader_installation=reader_installation)  # onboarding is scripts/onboard.sh on the operator's gh (D21, D22)
     apps = {"reader": app, **({"pusher": pusher} if pusher else {})}
 
     def expect(name: str) -> dict[str, str]:
@@ -113,8 +91,6 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
     watch = Watch(apps, expect, audit)
     for n, a in apps.items():
         a.on_refused = lambda n=n: watch.poke(n)
-    if writes:
-        writer.on_scoped = watch.admin_result
     keys = None
     if settings.operator_github_users:
         keys = KeyRefresher(http or httpx.AsyncClient(timeout=10.0), list(settings.operator_github_users),
@@ -132,7 +108,6 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         grants=grants,
         life=life,
         app=app,
-        writes=writes,
         pusher=pusher,
         pushes=pushes,
         hardens=hardens,
@@ -179,8 +154,6 @@ async def run(settings: Settings) -> None:
     assert b.standing and b.grants  # build() always wires both
     tasks = [asyncio.create_task(b.standing.run()), asyncio.create_task(b.grants.run()),
              asyncio.create_task(watch_policy(b))]
-    if b.writes:
-        tasks.append(asyncio.create_task(b.writes.run()))
     if b.pushes:
         tasks.append(asyncio.create_task(b.pushes.run()))
     if b.keys:

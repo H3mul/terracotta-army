@@ -14,8 +14,8 @@ When the agent meets a blocked host it asks for it:
     ws egress request HOST --reason "why"
 
 That clones this repo, adds the host with `tools/egress.py add`, pushes a branch `egress/<host>`
-and opens a PR. Pushing needs a write grant, which only you can give (phone approval):
-`terracotta-general grant write <owner>/ta-policy 15m`. The agent cannot merge: CI runs the base
+and opens a PR. Agents cannot push this repo yet (D22; a path-restricted route is planned), so for now
+the command stops and asks you to add the host yourself. The agent cannot merge: CI runs the base
 branch's tools on the PR files, comments a permission diff (wildcards, plain HTTP and domains
 anyone can publish to are flagged), and the `approve` job waits for you to press
 **Review deployments** on the `egress-approval` environment. Merge after that; Flux picks it up
@@ -30,7 +30,7 @@ within minutes.
 3. Settings, Branches, protect `main`: require a pull request (0 approvals; you cannot approve
    your own), require the status checks `check` and `approve`, and include administrators, so the
    agent's token cannot push `main` or merge before you approve.
-4. Install the writer App on this repo, and add it to the broker policy (`write.allow`).
+4. Keep this repo in `write.deny` (agents never push it, D22).
 5. Point Flux at it (`cluster/terracotta-army-egress` in the homelab repo).
 
 ## Critical repositories

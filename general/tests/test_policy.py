@@ -11,10 +11,7 @@ read:
     allow: ["octo/*", "friend/*"]
     max_ttl: 4h
 write:
-  allow: ["octo/*"]
   deny: ["octo/prod"]
-  max_ttl: 2h
-  default_ttl: 30m
 """
 
 
@@ -48,27 +45,30 @@ def test_adhoc_only_for_non_standing(pol):
     assert not pol.decide("octo/secrets-x", "read").allowed
 
 
-def test_write_rules_and_ttl(pol):
-    assert pol.decide("octo/app", "write").allowed
-    assert not pol.decide("octo/prod", "write").allowed
-    assert pol.clamp_ttl("write", None, "octo/app") == 1800
-    assert pol.clamp_ttl("write", "10h", "octo/app") == 7200
-    assert pol.clamp_ttl("write", "5m", "octo/app") == 300
+def test_read_ttl_is_clamped(pol):
+    assert pol.clamp_ttl("read", None, "friend/x") == 4 * 3600
+    assert pol.clamp_ttl("read", "10h", "friend/x") == 4 * 3600
+    assert pol.clamp_ttl("read", "5m", "friend/x") == 300
     with pytest.raises(PermissionError):
-        pol.clamp_ttl("write", "5m", "octo/prod")
+        pol.clamp_ttl("read", "5m", "nobody/x")
+
+
+@pytest.mark.parametrize("key", ["allow: [a/b]", "implied: true", "permissions: [contents]", "max_ttl: 2h", "default_ttl: 30m"])
+def test_the_approved_write_tier_keys_are_gone(key):
+    with pytest.raises(ValueError, match="D22"):
+        Policy.load("write: {" + key + "}")  # the approved tier was removed with the Admin App
 
 
 def test_unknown_keys_and_bad_ttls_rejected():
     with pytest.raises(ValueError):
         Policy.load("read: {standing: {allw: []}}")
     with pytest.raises(ValueError):
-        Policy.load("write: {default_ttl: 3h, max_ttl: 2h}")
+        Policy.load("read: {adhoc: {max_ttl: 3d}}")
     assert Policy.load("").decide("a/b", "standing").allowed is False  # empty = deny all
 
 
 IMPLIED = """
 read: {standing: {allow: ["octo/ta-policy"], deny: ["octo/secret"]}, implied: true}
-write: {allow: ["octo/ta-policy"], deny: ["octo/frozen"], implied: true}
 critical: ["octo/ta-policy", "octo/openspec", "octo/core-*"]
 """
 
@@ -77,41 +77,37 @@ def _bound(text=IMPLIED, repos=("elsewhere/x", "octo/new", "octo/secret", "octo/
     return Policy.load(text).bind(lambda r: r.lower() in repos)
 
 
-def test_installed_repo_is_implied_at_standing_and_write():
+def test_installed_repo_is_implied_at_standing():
     p = _bound()
     assert "implied" in p.decide("octo/new", "standing").reason
-    assert p.decide("OCTO/new", "write").allowed
     assert not p.decide("octo/other", "standing").allowed  # not installed
 
 
 def test_implied_is_off_by_default_and_needs_the_install_info():
-    assert not _bound(YAML).decide("elsewhere/x", "standing").allowed and not _bound(YAML).decide("elsewhere/x", "write").allowed
+    assert not _bound(YAML).decide("elsewhere/x", "standing").allowed
     assert not Policy.load(IMPLIED).decide("octo/new", "standing").allowed  # not bound: nothing is known
 
 
 def test_deny_beats_implied():
     p = _bound()
     assert not p.decide("octo/secret", "standing").allowed
-    assert not p.decide("octo/frozen", "write").allowed
 
 
 def test_critical_repo_needs_an_exact_entry():
     p = _bound()
     assert not p.decide("octo/openspec", "standing").allowed       # installed, critical, no entry
-    assert "critical" in p.decide("octo/openspec", "write").reason
-    assert p.decide("octo/ta-policy", "standing").allowed and p.decide("octo/ta-policy", "write").allowed  # exact entry
+    assert "critical" in p.decide("octo/openspec", "standing").reason
+    assert p.decide("octo/ta-policy", "standing").allowed  # exact entry
     assert not p.decide("octo/core-x", "standing").allowed         # a glob in `critical` is honoured too
 
 
 def test_a_wildcard_entry_does_not_reach_a_critical_repo():
     p = _bound("""
 read: {standing: {allow: ["octo/*"]}, adhoc: {allow: ["octo/*"]}}
-write: {allow: ["octo/*"]}
 critical: ["octo/openspec"]
 """)
-    assert p.decide("octo/app", "standing").allowed and p.decide("octo/app", "write").allowed
+    assert p.decide("octo/app", "standing").allowed
     assert not p.decide("octo/openspec", "standing").allowed
-    assert not p.decide("octo/openspec", "write").allowed
     assert not p.decide("octo/openspec", "read").allowed and not p.adhoc_permitted("octo/openspec")
 
 

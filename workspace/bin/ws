@@ -32,7 +32,7 @@ REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 USAGE = ("usage: ws clone OWNER/REPO [NAME] | ws status | ws store clone OWNER/REPO | ws store sync"
          " | ws keys refresh | ws pr [--title T] [--body B] [--base BRANCH] | ws egress request HOST --reason TEXT"
-         " | ws onboard request OWNER/REPO... | ws onboard status ID | ws ci")
+         " | ws ci")
 REGISTRY = pathlib.Path(os.environ.get("OPENSPEC_REGISTRY", pathlib.Path.home() / ".local/share/openspec/stores/registry.yaml"))
 
 
@@ -297,27 +297,6 @@ def ci() -> int:
     return 1 if failed or failed_s else 3 if verdict in ("running", "none yet") else 0
 
 
-def onboard(args: list[str]) -> int:
-    """Ask the operator to approve unattended ta/** pushes on repos already allowed in policy (a card in chat)."""
-    if args[:1] == ["status"] and len(args) == 2 and re.fullmatch("[0-9a-f]{8}", args[1]):
-        code, out = broker_post(f"/v1/onboard/{args[1]}", None)
-        print(f"{out.get('state', 'unknown')}" if code == 200 else "unknown request")
-        for r, text in (out.get("results") or {}).items():
-            print(f"  {r}: {text}")
-        return 0 if code == 200 else 1
-    repos = args[1:] if args[:1] == ["request"] else []
-    if not repos or len(repos) > 5 or not all(REPO.fullmatch(r) and ".." not in r for r in repos):
-        print("usage: ws onboard request OWNER/REPO... (at most 5) | ws onboard status ID", file=sys.stderr)
-        return 2
-    code, out = broker_post("/v1/onboard", {"repos": repos})
-    if code != 202:
-        print(f"ws: not requested ({out.get('hint', out.get('error', 'broker unreachable'))})", file=sys.stderr)
-        return 1
-    print(f"requested ({out['request']}): the operator has a card in chat; it applies only the ta/** rulesets. "
-          f"Check with `ws onboard status {out['request']}`.")
-    return 0
-
-
 def egress_request(host: str, reason: str) -> int:
     """Ask for a blocked host to be allowed: a branch and a PR on the policy repo, for the operator to approve."""
     repo = os.environ.get("WS_POLICY_REPO", "")
@@ -354,8 +333,8 @@ def egress_request(host: str, reason: str) -> int:
             print(f"ws: could not commit: {done.stderr.strip()}", file=sys.stderr)
             return 1
         if subprocess.run(["git", "-C", p, "push", "-q", "origin", branch], check=False).returncode:
-            print(f"ws: could not push {branch}. Pushing needs the operator's approval (the push asks for it "
-                  "and waits); run the command again once the operator is ready", file=sys.stderr)
+            print(f"ws: could not push {branch}: agents cannot push the policy repo yet, so tell the user the host and the "
+                  "reason and ask them to add it to egress/workspace.toml themselves (they push over SSH)", file=sys.stderr)
             return 1
         token = write_token(repo)
         body = json.dumps({"title": f"egress: allow {host}", "head": branch, "base": base, "body": (
@@ -404,8 +383,6 @@ def main(argv: list[str]) -> int:
         return egress_request(argv[3], " ".join(argv[5:]))
     if argv[1:] == ["ci"]:
         return ci()
-    if argv[1:2] == ["onboard"]:
-        return onboard(argv[2:])
     if argv[1:] == ["keys", "refresh"]:  # the SSH keys fetched from the owner's GitHub account
         return subprocess.run(["ws-supervisor", "--refresh-keys"], check=False).returncode
     print(USAGE, file=sys.stderr)

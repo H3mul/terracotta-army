@@ -58,7 +58,7 @@ def _covers(rs: dict, target: str, needed: set[str], excluded: set[str]) -> bool
 
 
 def confined(profile: Profile, rulesets: list[dict], attested: bool = False) -> str | None:
-    """None if the bot is kept inside the namespace; else the plain reason it is not. `attested`: the Admin App
+    """None if the bot is kept inside the namespace; else the plain reason it is not. `attested`: the operator token
     verified the bypass lists at onboarding, so a list the Pusher's token cannot see is accepted (a visible one is
     still checked)."""
     ns = f"refs/heads/{profile.namespace}"

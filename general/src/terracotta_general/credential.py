@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 from terracotta_general.broker import Broker
-from terracotta_general.github import GitHubError
 from terracotta_general.repo import parse_repo
-from terracotta_general.requests import TransitionError
 
 CLI = "terracotta-general"
 
@@ -16,36 +14,26 @@ def _split(path: str) -> str:
     return parse_repo(p).lower()
 
 
-RETRY_AFTER = 3  # seconds the helper waits between polls while the human decides
+PUSH_YOURSELF = ("this repo is not onboarded for agent pushes. Stop and tell the user: they push it themselves, "
+                 "from their own SSH session into the workspace. Do not retry")
 
 
-async def _write_pending(b: Broker, repo: str, rid: str, caller: str) -> tuple[int, dict]:
-    """No write grant yet: join the open approval, or start one (only when no `request` was named,
-    so a finished or refused approval is never silently restarted by the helper's own poll)."""
-    d = b.policy().decide(repo, "write")
-    if not d.allowed or not b.writes:
-        b.audit.write("denied", repo=repo, level="write", caller=caller, reason=d.reason if b.writes else "write tier off")
-        return 403, {"hint": f"write refused: ask the operator ({CLI} check {repo})"}
-    if rid:
-        why = b.writes.outcome(rid)
-        if why and why != "approved":
-            b.audit.write("denied", repo=repo, level="write", caller=caller, reason=why)
-            return 403, {"hint": f"write approval did not complete ({why}); run the push again to ask again"}
-    pend = b.writes.waiting(repo)
-    if pend is None and not rid:
-        try:
-            pend, _ = await b.writes.begin(repo, None, caller)
-        except (PermissionError, TransitionError, GitHubError) as e:
-            b.audit.write("denied", repo=repo, level="write", caller=caller, reason=str(e)[:200])
-            return 403, {"hint": f"write approval could not start: {e}"[:200]}
-    if pend is None:
-        b.audit.write("denied", repo=repo, level="write", caller=caller, reason="no active write grant")
-        return 403, {"hint": "the write approval ended; run the push again to ask again"}
-    return 202, {"state": "pending", "request": pend.id, "retry_after": RETRY_AFTER}
+def _write_refused(b: Broker, repo: str, caller: str) -> tuple[int, dict]:
+    """No push token (D22): the operator pushes it by hand. A repo that policy forbids says so instead."""
+    d = b.policy().push_eligible(repo) if b.pushes is not None else None
+    if d is None:
+        reason = "push tier off"
+    elif d.allowed:
+        reason = "not onboarded, not installed or not confined (see `ta onboard check`)"
+    else:
+        reason = d.reason
+    b.audit.write("denied", repo=repo, level="write", caller=caller, reason=reason)
+    if d is not None and not d.allowed and not reason.startswith("no write.push.allow"):
+        return 403, {"hint": f"write refused by policy: ask the operator ({CLI} check {repo})"}
+    return 403, {"hint": f"terracotta: {PUSH_YOURSELF}"}
 
 
-async def serve_credential(b: Broker, host: str, path: str, username: str, caller: str,
-                           rid: str = "") -> tuple[int, dict]:
+async def serve_credential(b: Broker, host: str, path: str, username: str, caller: str) -> tuple[int, dict]:
     """Returns (http status, json body). Denials carry a `hint` naming the operator command."""
     if b.life and b.life.stopped:
         b.audit.write("denied", caller=caller, reason="emergency stop")
@@ -63,11 +51,7 @@ async def serve_credential(b: Broker, host: str, path: str, username: str, calle
             if pt is not None:
                 b.audit.write("served", repo=repo, level="push", caller=caller)
                 return 200, {"username": "x-access-token", "password": pt.value, "expires_at": int(pt.expires_at)}
-        wt = await b.writes.token_for(repo) if b.writes else None
-        if wt is not None:
-            b.audit.write("served", repo=repo, level="write", caller=caller)
-            return 200, {"username": "x-access-token", "password": wt.value, "expires_at": int(wt.expires_at)}
-        return await _write_pending(b, repo, rid, caller)
+        return _write_refused(b, repo, caller)
 
     token = b.standing.token_for(repo) if b.standing else None
     level = "standing"

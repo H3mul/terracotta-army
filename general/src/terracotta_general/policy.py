@@ -42,7 +42,7 @@ def _no_duplicates(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool =
 
 
 _UniqueKeys.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_duplicates)
-WRITE_PERMISSIONS = frozenset({"contents", "pull_requests", "metadata"})  # a policy cannot ask for more
+REMOVED_WRITE_KEYS = ("allow", "implied", "permissions", "max_ttl", "default_ttl")  # the approved write tier (D22)
 
 
 class _Strict(BaseModel):
@@ -94,12 +94,7 @@ class Push(_Strict):
 
 
 class Write(_Strict):
-    allow: list[str] = Field(default_factory=list)
-    deny: list[str] = Field(default_factory=list)
-    max_ttl: str = "2h"
-    default_ttl: str = "30m"
-    permissions: list[str] = Field(default_factory=lambda: ["contents", "pull_requests"])
-    implied: bool = False  # repos the reader App sees may ask for write approval (the Admin App is checked at login)
+    deny: list[str] = Field(default_factory=list)  # refuses a repo for the push tier (and says so, D22)
     push: Push = Field(default_factory=Push)
 
 
@@ -121,7 +116,7 @@ class Limits(_Strict):
     mints_per_day: int = Field(default=60, ge=1)
 
 
-Level = Literal["standing", "read", "write"]
+Level = Literal["standing", "read"]
 
 
 @dataclass(frozen=True)
@@ -176,15 +171,14 @@ class Policy(_Strict):
             data = yaml.load(text, _UniqueKeys) or {}
         except yaml.YAMLError as e:
             raise ValueError(f"not valid YAML: {str(e).splitlines()[0]}") from None
+        gone = [f"write.{k}" for k in REMOVED_WRITE_KEYS if isinstance(data.get("write"), dict) and k in data["write"]]
+        if gone:
+            raise ValueError(f"{', '.join(gone)} removed (D22: the approved write tier is gone; writes are the push tier "
+                             "or the operator's own push): delete them from the policy")
         pol = cls.model_validate(data)
-        if not set(pol.write.permissions) <= WRITE_PERMISSIONS:
-            raise ValueError(f"write.permissions may only be {sorted(WRITE_PERMISSIONS)}")
         if not NAMESPACE.fullmatch(pol.write.push.profile.namespace):
             raise ValueError("write.push.profile.namespace must be a directory prefix such as ta/** (below the floor)")
         parse_ttl(pol.read.adhoc.max_ttl)
-        parse_ttl(pol.write.max_ttl)
-        if parse_ttl(pol.write.default_ttl) > parse_ttl(pol.write.max_ttl):
-            raise ValueError("write.default_ttl exceeds write.max_ttl")
         return pol
 
     def decide(self, repo: str, level: Level) -> Decision:
@@ -199,8 +193,7 @@ class Policy(_Strict):
                 return Decision(False, "already readable: it is on the standing allowlist")
             allow, deny = self.read.adhoc.allow, self.read.standing.deny
         else:
-            allow, deny = self.write.allow, self.write.deny + self.read.standing.deny  # deny wins everywhere
-            implied = self.write.implied
+            raise ValueError(f"unknown level {level!r}")
         d = _hits(deny, repo)
         if d:
             return Decision(False, f"denied by pattern {d[0]!r}")
@@ -211,11 +204,7 @@ class Policy(_Strict):
         if not a:
             return Decision(False, f"no {level} allow pattern matches"
                             + (" (critical repo: needs an explicit entry, not a wildcard)" if critical else ""))
-        why = ("implied by the reader App installation" + (" (the writer App is checked at login)" if level == "write" else "")
-               if a == ["implied"] else f"allowed by {a[0]!r}")
-        if level == "write":
-            return Decision(True, why, parse_ttl(self.write.default_ttl),
-                            parse_ttl(self.write.max_ttl))
+        why = "implied by the reader App installation" if a == ["implied"] else f"allowed by {a[0]!r}"
         if level == "read":
             cap = parse_ttl(self.read.adhoc.max_ttl)
             return Decision(True, why, cap, cap)
@@ -246,12 +235,12 @@ class Policy(_Strict):
         repo = repo.lower()
         return bool(self._allow_hits(self.read.adhoc.allow, repo)) and not _hits(self.read.standing.deny, repo)
 
-    def clamp_ttl(self, level: Literal["read", "write"], requested: str | None, repo: str) -> int:
+    def clamp_ttl(self, level: Literal["read"], requested: str | None, repo: str) -> int:
         """TTL in seconds: the default if none requested, else capped by policy."""
         d = self.decide(repo, level)
         if not d.allowed:
             raise PermissionError(d.reason)
-        assert d.ttl_default is not None and d.ttl_max is not None  # set for every allowed read/write
+        assert d.ttl_default is not None and d.ttl_max is not None  # set for every allowed read
         if not requested:
             return d.ttl_default
         return min(parse_ttl(requested), d.ttl_max)

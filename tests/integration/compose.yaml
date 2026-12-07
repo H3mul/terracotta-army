@@ -18,9 +18,6 @@ x-broker-env: &broker-env
   TG_GITHUB_API: http://stub:8000
   TG_GITHUB_WEB: http://stub:8000
   TG_OPERATOR_GITHUB_USERS: octo  # operator keys also come from this account's GitHub keys
-  TG_ONBOARD_DEVICE_FLOW: "1"  # scenarios 29 and 30 exercise the device-flow path (off in production, D21)
-  TG_GITHUB_APP_ADMIN_CLIENT_ID: Iv-it  # the stub serves every App under one client id
-  TG_GITHUB_APP_ADMIN_SECRET_PATH: /etc/terracotta/writer-secret
   TG_GITHUB_APP_PUSHER_CLIENT_ID: Iv-it
   TG_GITHUB_APP_PUSHER_KEY_PATH: /etc/terracotta/reader.pem  # the stub checks one public key for the App JWTs
   TG_KUBE_API: http://stub:8000

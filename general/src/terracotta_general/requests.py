@@ -36,7 +36,7 @@ class TransitionError(Exception):
 class Request:
     id: str
     repo: str
-    level: Literal["read", "write"]
+    level: Literal["read"]
     ttl: int
     created: float
     state: State = State.PENDING
@@ -61,7 +61,7 @@ class RequestStore:
             r.state = State.EXPIRED
         return r
 
-    def create(self, repo: str, level: Literal["read", "write"], ttl: int) -> Request:
+    def create(self, repo: str, level: Literal["read"], ttl: int) -> Request:
         r = Request(secrets.token_hex(4), repo.lower(), level, ttl, self._clock())
         self._by_id[r.id] = r
         return r

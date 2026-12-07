@@ -23,7 +23,6 @@ paths:
                 host: { type: string, example: github.com }
                 path: { type: string, example: owner/repo }
                 username: { type: string, description: "`writer` selects the write tier" }
-                request: { type: string, pattern: "^[0-9a-f]{8}$", description: "Id from an earlier 202; polls the same approval instead of starting another" }
       responses:
         "200":
           description: Token for this request
@@ -36,28 +35,15 @@ paths:
                   username: { type: string }
                   password: { type: string }
                   expires_at: { type: integer, description: "Unix seconds, UTC (git's password_expiry_utc)" }
-        "202":
-          description: |
-            Write only. No write grant yet, so the broker started (or joined) an approval that the
-            operator finishes with a GitHub login. Poll again with `request` after `retry_after` seconds.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [state, request, retry_after]
-                properties:
-                  state: { type: string, enum: [pending] }
-                  request: { type: string }
-                  retry_after: { type: integer }
         "403":
-          description: Denied; `hint` names the operator command to run
+          description: Denied; `hint` names the operator command to run, or says the repo is not onboarded and the user pushes it themselves (D22)
           content:
             application/json:
               schema:
                 type: object
                 required: [hint]
                 properties:
-                  hint: { type: string, example: "terracotta-general grant write owner/repo" }
+                  hint: { type: string, example: "terracotta: this repo is not onboarded for agent pushes. Stop and tell the user" }
         "426":
           description: Caller's contract version is below the broker's minimum
   /v1/status:

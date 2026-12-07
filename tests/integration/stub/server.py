@@ -25,6 +25,7 @@ fake = FakeGitHub(pathlib.Path(os.environ["PUBKEY"]).read_text(),
                   {1: ("octo", ["mine", "other", "secret", "specs", "ta-policy", "work"])})
 fake.client_id = os.environ["CLIENT_ID"]
 fake.writer_secret = os.environ["WRITER_SECRET"]
+fake.users["gho_" + "a" * 36] = {"revoked": False, "login": "octo", "oauth": True}  # the operator's own gh token (D21)
 fake.device_interval = 1  # real GitHub says 5; the harness has no reason to wait that long
 BROKER_TOKEN = "broker-token"
 IDENTITIES = {"sandbox-token": "system:serviceaccount:ws:sandbox",

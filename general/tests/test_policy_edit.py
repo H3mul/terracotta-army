@@ -29,7 +29,7 @@ def test_result_must_still_load_and_allow_the_repo():
 
 def test_creates_the_allow_list_when_push_has_only_other_keys():
     src = """write:
-  allow: ["octo/a"]
+  deny: ["octo/a"]
   push:
     # comment
     ci_read: true

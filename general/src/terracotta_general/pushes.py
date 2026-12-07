@@ -63,7 +63,7 @@ class PushGrants:
         self._unconfined: set[str] = set()  # repos with an open not-confined notice
 
     def attest(self, repo: str, ok: bool) -> None:
-        """Record the Admin App's verdict on the repo's bypass lists (the Pusher's token cannot read them)."""
+        """Record the verdict on the repo's bypass lists that onboarding read with the operator's own token (the Pusher's cannot read them)."""
         (self._attested.add if ok else self._attested.discard)(repo.lower())
         if self._att_path:
             self._att_path.write_text(json.dumps(sorted(self._attested)))
