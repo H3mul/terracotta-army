@@ -118,3 +118,7 @@ wait for the answer.
 - Keep generated files that are not part of the project out of git. Do not use `git add -f`.
 - Do not modify files outside `/workspace` and `/home/agent`.
 - If you are unsure whether something is allowed, ask the user instead of trying it.
+
+## Writing to a repo
+
+A public clone is free. To write, the user forks the repo (if they do not admin it), repo-onboards the fork (`repo-onboard.sh <fork> [--fork]`), and asks you to adopt it: `ws remote adopt-fork OWNER/FORK` (refused unless the broker reports the fork push-eligible). Push `ta/**` branches; the push credential is automatic. Pull requests to the upstream are the user's to open.

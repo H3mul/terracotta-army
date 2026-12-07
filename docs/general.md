@@ -288,3 +288,7 @@ Still open, by decision:
 - Audit mirroring into a database for querying (the file stays the source of truth), and real GitHub and cluster
   verification of the whole flow (the Compose harness stubs both).
 - A controller-facing API and approval through chat are specified in `ta-general-controller-api`, not built.
+
+## Writing to a repo
+
+A public clone is free. To write, the user forks the repo (if they do not admin it), repo-onboards the fork (`repo-onboard.sh <fork> [--fork]`), and asks you to adopt it: `ws remote adopt-fork OWNER/FORK` (refused unless the broker reports the fork push-eligible). Push `ta/**` branches; the push credential is automatic. Pull requests to the upstream are the user's to open.

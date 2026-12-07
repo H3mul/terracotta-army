@@ -15,7 +15,7 @@ def _split(path: str) -> str:
 
 
 PUSH_YOURSELF = ("this repo is not repo-onboarded for agent pushes. Do not retry. Stop and tell the user: "
-                 "fetch the branch from the workspace and push it from their own machine")
+                 "fetch the branch from the workspace and push it from their own machine, or fork the repo, onboard the fork, then ask me to adopt it (ws remote adopt-fork)")
 
 
 def _write_refused(b: Broker, repo: str, caller: str) -> tuple[int, dict]:
