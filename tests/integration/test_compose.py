@@ -152,7 +152,7 @@ def test_04_sandbox_identity_and_contract_are_enforced(h):
 def test_05_writer_username_is_not_served_unless_the_repo_is_onboarded(h):
     for repo in ("octo/mine", "octo/other"):  # not in write.push.allow: the user pushes it themselves (D22), no approval exists
         code, body = h.cred(repo, username="writer")
-        assert code == 403 and "push it themselves" in body["hint"], (code, body)
+        assert code == 403 and "from their own machine" in body["hint"], (code, body)
 
 
 def test_06_adhoc_grant_serves_then_revoke_kills_the_token(h):
@@ -196,7 +196,7 @@ def test_07c_denied_repo_cannot_be_cloned_and_push_is_refused_with_a_hint(h):
     assert r.returncode != 0 and "not readable" in r.stderr and "secret-" not in r.stderr
     r = h.sh("cd /workspace/dev/mine && git -c user.name=a -c user.email=a@a commit -q --allow-empty -m x "
              "&& git push origin main")
-    assert r.returncode != 0 and "push it themselves" in r.stderr, r.stderr
+    assert r.returncode != 0 and "from their own machine" in r.stderr, r.stderr
 
 
 def test_07d_no_token_is_left_on_the_workspace_disk(h):
@@ -450,7 +450,7 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     before = len(mattermost(h))
     # an unhardened repo gets no write token and no approval; the controller says how to fix it
     code, body = h.cred("octo/work", username="writer")
-    assert code == 403 and "push it themselves" in body["hint"]
+    assert code == 403 and "from their own machine" in body["hint"]
     wait_for(lambda: any("scripts/repo-onboard.sh octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
     assert write_tokens(h) == []  # a read-only look, never a write token
 

@@ -18,7 +18,7 @@ On the GitHub account or organisation that owns the repositories:
 ### No Admin App
 
 There is no third App (D22). A write is either a push-tier token for an repo-onboarded repo (the Pusher, below) or the
-operator's own push, over SSH into the workspace with your own credentials; there is no phone approval, no device
+operator's own push: fetch the branch from the workspace over SSH and push it from your own machine (no credentials, agent or keys go into the pod); there is no phone approval, no device
 flow and no App installed on all repositories. If you ran an earlier release, delete the old Admin App in GitHub
 (Settings > Developer settings > GitHub Apps) after the broker release that drops it is running, and remove
 `TG_GITHUB_APP_ADMIN_*` from the broker's environment (ignored if left).
@@ -185,7 +185,11 @@ log --since 1h                # recent events (needs the audit file)
 log --verify                  # check the audit hash chain
 ```
 
-**Writes.** An repo-onboarded repo needs nothing from you. For any other repo the agent's push is refused with a hint and the agent tells you; push the branch yourself from an SSH session into the workspace (`ssh agent@workspace`), with your own credentials. Nothing is approved on a phone and no write token is held by the broker for it.
+**Writes.** An repo-onboarded repo needs nothing from you. For any other repo the agent's push is refused with a hint and the agent tells you; fetch the branch on your own machine and push it with your own credentials:
+
+    git fetch ssh://agent@workspace/workspace/dev/<project> ta/<topic>:ta/<topic>   # then: git push origin ta/<topic>
+
+Do not forward your ssh-agent or copy keys or a `gh` token into the pod (R37). Nothing is approved on a phone and no write token is held by the broker for it.
 
 When a workspace git command fails, its message begins `terracotta:` and says why. Show it to the agent's user; a new push asks again.
 

@@ -14,8 +14,8 @@ def _split(path: str) -> str:
     return parse_repo(p).lower()
 
 
-PUSH_YOURSELF = ("this repo is not repo-onboarded for agent pushes. Stop and tell the user: they push it themselves, "
-                 "from their own SSH session into the workspace. Do not retry")
+PUSH_YOURSELF = ("this repo is not repo-onboarded for agent pushes. Do not retry. Stop and tell the user: "
+                 "fetch the branch from the workspace and push it from their own machine")
 
 
 def _write_refused(b: Broker, repo: str, caller: str) -> tuple[int, dict]:

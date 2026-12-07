@@ -36,7 +36,7 @@ paths:
                   password: { type: string }
                   expires_at: { type: integer, description: "Unix seconds, UTC (git's password_expiry_utc)" }
         "403":
-          description: Denied; `hint` names the operator command to run, or says the repo is not repo-onboarded and the user pushes it themselves (D22)
+          description: Denied; `hint` names the operator command to run, or says the repo is not repo-onboarded and the user fetches the branch from the workspace and pushes it from their own machine (D22, no credential forwarding)
           content:
             application/json:
               schema:

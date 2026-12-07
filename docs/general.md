@@ -62,7 +62,7 @@ the operator reaches it over SSH, and the sandbox can only ask.
   nothing, caches nothing, and prints the broker's hint on a denial.
 - **Two GitHub Apps** (blast radius): `reader` (contents and metadata read) and `pusher` (contents and pull
   requests write; never administration or workflows); both private keys are in the broker. There is no
-  approval-based write App: a repo that is not repo-onboarded is pushed by the operator themselves, over SSH.
+  approval-based write App: a repo that is not repo-onboarded is fetched from the workspace over SSH and pushed by the operator from their own machine.
 - **Policy repo** (`ta-policy`): the reviewed source of what is allowed. The broker applies a valid file
   as soon as it changes; a merge to the protected `main` is the approval.
 

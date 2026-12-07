@@ -82,10 +82,10 @@ def test_confined_repo_gets_a_push_token_with_no_card(rig):
 def test_unconfined_repo_is_refused_with_the_push_yourself_hint(rig):
     b, _f, sb = rig
     r = cred(sb, "octo/a")  # eligible for push, not confined: no approval exists any more (D22)
-    assert r.status_code == 403 and "push it themselves" in r.json()["hint"]  # generic: no ruleset detail leaks
+    assert r.status_code == 403 and "from their own machine" in r.json()["hint"]  # generic: no ruleset detail leaks
     assert not b.store.all()
     r = cred(sb, "other/x")  # not admitted by write.push.allow either: the same hint
-    assert r.status_code == 403 and "push it themselves" in r.json()["hint"]
+    assert r.status_code == 403 and "from their own machine" in r.json()["hint"]
 
 
 def test_a_denied_or_critical_repo_says_policy_not_push_yourself(rig):

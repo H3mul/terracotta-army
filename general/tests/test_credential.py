@@ -1,5 +1,6 @@
 import asyncio
 import io
+import re
 
 import pytest
 from fake_github import FakeGitHub, new_keypair
@@ -62,7 +63,8 @@ def test_denial_hints_name_the_operator_command(env):
     # no push tier is configured here: a write is the operator's own push (D22), never an approval
     for repo in ("octo/mine", "octo/other"):
         r = cred(c, repo, username="writer")
-        assert r.status_code == 403 and "push it themselves" in r.json()["hint"] and r.status_code != 202
+        assert r.status_code == 403 and "from their own machine" in r.json()["hint"] and r.status_code != 202
+        assert not re.search(r"credential|agent forward|ssh-agent", r.json()["hint"], re.IGNORECASE)  # A5: never advise forwarding
 
 
 def test_adhoc_grant_then_credential_then_revoke(env):
