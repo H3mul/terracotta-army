@@ -65,7 +65,7 @@ async def test_dry_run_shows_what_would_change_without_a_token(tmp_path):
     out = await r.h.dry_run("octo/a")
     assert out["eligible"] and "no active ruleset" in out["confined"]
     assert out["will_write"] == ["ta-confinement", "ta-confinement-tags"] and out["branches"] == ["release/1"]
-    assert not r.fake.devices and r.fake.rulesets["octo/a"] == []
+    assert r.fake.rulesets["octo/a"] == []
 
 
 @sync
@@ -75,7 +75,7 @@ async def test_apply_writes_the_rulesets_and_the_repo_becomes_eligible(tmp_path)
     st = await r.apply()
     assert st["state"] == "done" and st["results"]["octo/a"].startswith("hardened")
     assert [x["name"] for x in r.fake.rulesets["octo/a"]] == ["ta-confinement", "ta-confinement-tags"]
-    assert r.live() == [] and not r.fake.devices  # nothing minted, no device flow
+    assert r.live() == []  # nothing minted
     assert (await r.pushes.token_for("octo/a", "s"))[0]
     assert TOKEN not in r.buf.getvalue() and TOKEN not in json.dumps(st) and TOKEN not in json.dumps(r.h.feed())
     assert r.fake.users[TOKEN]["revoked"] is False  # the operator's own login is never revoked

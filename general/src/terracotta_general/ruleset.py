@@ -28,7 +28,7 @@ Request = Callable[..., Awaitable[httpx.Response]]  # (method, path, **kw) with 
 
 def build(profile: Profile) -> list[dict]:
     """The two rulesets (branches, tags) for a profile: everything outside the namespace is locked."""
-    bypass = ([{"actor_id": ADMIN_ROLE, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
+    bypass = ([{"actor_id": ADMIN_ROLE, "actor_type": "RepositoryRole", "bypass_mode": profile.bypass_mode}]
               if profile.bypass_admin else [])
     ns = f"refs/heads/{profile.namespace}"
     return [
@@ -41,6 +41,7 @@ def build(profile: Profile) -> list[dict]:
     ]
 
 
+# The admin role is accepted in either mode: repos onboarded before OQ1 carry `always`, and the sweep (ta-policy), not the mint, reports it.
 def _bypass_ok(rs: dict, profile: Profile, hidden_ok: bool = False) -> bool:
     actors = rs.get("bypass_actors")
     if not isinstance(actors, list):

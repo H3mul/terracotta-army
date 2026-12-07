@@ -78,6 +78,7 @@ class Profile(_Strict):
 
     namespace: str = "ta/**"
     bypass_admin: bool = True  # the repo admin role may bypass, so the operator keeps working in the repo
+    bypass_mode: Literal["pull_request", "always"] = "pull_request"  # what `onboard` writes (OQ1): PR-mode reads the same on every repo; `always` is a per-repo opt-in
     ci: Literal["require-inert", "accepted"] = "require-inert"  # accepted: workflows on the namespace may run with secrets
 
 

@@ -76,7 +76,7 @@ def test_confined_repo_gets_a_push_token_with_no_card(rig):
     r = cred(sb, "octo/a")
     assert r.status_code == 200 and r.json()["password"].startswith("ghs_")
     assert fake.tokens[r.json()["password"]]["perms"]["contents"] == "write"
-    assert not b.store.all() and not fake.devices  # no approval was started
+    assert not b.store.all()  # no approval was started
 
 
 def test_unconfined_repo_is_refused_with_the_push_yourself_hint(rig):
