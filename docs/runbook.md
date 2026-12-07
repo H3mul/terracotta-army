@@ -128,8 +128,8 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 |---|---|
 | `TG_POLICY_PATH` | path to the mounted policy file (`broker.yaml` from `ta-policy`); polled and applied on change |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
-| `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the App's Client ID, and the path to its PEM |
-| `TG_GITHUB_APP_PUSHER_CLIENT_ID`, `TG_GITHUB_APP_PUSHER_KEY_PATH` | the Pusher App's Client ID and the path to its PEM (both, or the push tier is off). Its tokens are kept in `push-tokens.json` beside the state file (`TG_PUSH_TOKENS_PATH`) and revoked at start |
+| `TG_GITHUB_APP_READER_KEY_PATH` | the path to the Reader App's PEM. Its Client ID is `apps.reader.client_id` in the policy (the env `TG_GITHUB_APP_READER_CLIENT_ID` is only a fallback while the policy has none) |
+| `TG_GITHUB_APP_PUSHER_KEY_PATH` | the path to the Pusher App's PEM; with it and `apps.pusher.client_id` in the policy (or the env fallback `TG_GITHUB_APP_PUSHER_CLIENT_ID`) the push tier is on, else off. Its tokens are kept in `push-tokens.json` beside the state file (`TG_PUSH_TOKENS_PATH`) and revoked at start |
 | `TG_POLICY_REPO`, `TG_POLICY_FILE` | optional: `owner/ta-policy` and the file in it (default `deploy/broker.yaml`); `onboard apply` opens its policy PR there (off when unset: add the repos to `write.push.allow` yourself) |
 | `TG_CONTROLLER_IDENTITY` | the one ServiceAccount (`system:serviceaccount:<ns>:<name>`) allowed to read `/c/v1/pending`; unset, that route refuses everyone |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`): the default owner of every critical repo, so those need no CODEOWNERS file |

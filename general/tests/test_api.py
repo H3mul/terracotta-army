@@ -81,3 +81,12 @@ def test_the_admin_app_settings_are_gone():
     s = Settings.from_env(base)  # old env vars are ignored, not an error: the cluster can drop them after the release (D22)
     assert not hasattr(s, "writer_client_id") and (s.pusher_client_id, s.pusher_key_path) == ("p", "/pk")
 
+
+
+def test_the_policys_app_id_wins_over_the_deployments_and_tracks_reloads(tmp_path):
+    from terracotta_general.github import App
+    ids = ["Iv.policy"]
+    app = App(lambda: ids[0] or "Iv.env", "k", None)
+    assert app.client_id == "Iv.policy"
+    ids[0] = ""
+    assert app.client_id == "Iv.env"

@@ -151,3 +151,14 @@ def test_notify_routes_pick_a_channel_by_project():
 def test_auto_install_is_no_longer_a_policy_key():
     with pytest.raises(ValueError):
         Policy.load("write: {push: {auto_install: false}}")
+
+
+def test_apps_are_public_ids_in_the_policy():
+    p = Policy.load("apps: {reader: {client_id: Iv1.r, slug: ta-reader}, pusher: {client_id: Iv1.p, slug: ta-pusher}}")
+    assert (p.apps.reader.client_id, p.apps.pusher.slug) == ("Iv1.r", "ta-pusher")
+    assert Policy.load("{}").apps.reader.client_id == ""  # unset: the deployment's value is the fallback
+
+
+def test_an_app_secret_cannot_be_put_in_the_policy():
+    with pytest.raises(ValueError):
+        Policy.load("apps: {reader: {client_id: x, private_key: y}}")

@@ -65,17 +65,21 @@ def check_key(pem: str) -> None:
 class App:
     def __init__(
         self,
-        client_id: str,
+        client_id: str | Callable[[], str],  # a callable is read at every use (the policy may change it)
         private_key_pem: str,
         http: httpx.AsyncClient,
         base: str = API,
         clock: Callable[[], float] = time.time,
         audit: AuditLog | None = None,
     ):
-        self.client_id, self._key, self._http, self._base, self._clock = (
+        self._cid, self._key, self._http, self._base, self._clock = (
             client_id, private_key_pem, http, base, clock)
         self._audit, self._ops = audit, itertools.count(1)
         self.on_refused: Callable[[], None] | None = None  # told when GitHub refuses a mint or the App's own lookup
+
+    @property
+    def client_id(self) -> str:
+        return self._cid() if callable(self._cid) else self._cid
 
     def _refused(self) -> None:
         if self.on_refused:

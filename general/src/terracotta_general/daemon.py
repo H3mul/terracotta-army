@@ -55,7 +55,13 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         check_key(key)
     except ValueError as e:
         raise SystemExit(str(e)) from None
-    app = App(settings.reader_client_id, key,
+    def client_id(role: str, env: str | None):
+        """The policy's App id wins over the deployment's (a policy change is picked up without a restart)."""
+        return lambda: getattr(life.policy().apps, role).client_id or env or ""
+
+    if not client_id("reader", settings.reader_client_id)():
+        raise SystemExit("the reader App's client id is not set: put apps.reader.client_id in the policy")
+    app = App(client_id("reader", settings.reader_client_id), key,
               http or httpx.AsyncClient(timeout=10.0), base=settings.github_api, audit=audit)
     installed = Installed()  # filled by the standing refresh; `implied` policy is checked against it
 
@@ -65,13 +71,13 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
     ledger = Ledger(str(pathlib.Path(settings.state_path).with_name("read-tokens.json")), app, audit)
     grants = Grants(app, store, active, audit, ledger=ledger)
     pusher = pushes = hardens = None
-    if settings.pusher_client_id and settings.pusher_key_path:
+    if settings.pusher_key_path and client_id("pusher", settings.pusher_client_id)():
         pkey = normalize_pem(pathlib.Path(settings.pusher_key_path).read_text())
         try:
             check_key(pkey)
         except ValueError as e:
             raise SystemExit(str(e)) from None
-        pusher = App(settings.pusher_client_id, pkey, http or httpx.AsyncClient(timeout=10.0),
+        pusher = App(client_id("pusher", settings.pusher_client_id), pkey, http or httpx.AsyncClient(timeout=10.0),
                      base=settings.github_api, audit=audit)
         push_path = settings.push_tokens_path or str(pathlib.Path(settings.state_path).with_name("push-tokens.json"))
         pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped,

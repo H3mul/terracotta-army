@@ -143,7 +143,20 @@ class Installed:
         return repo.lower() in self.repos
 
 
+class AppRef(_Strict):
+    """One GitHub App, as the policy names it: public identifiers only (the key stays in the deployment)."""
+
+    client_id: str = ""
+    slug: str = ""  # the App's URL name; `ta-policy` onboarding finds its installation by it
+
+
+class Apps(_Strict):
+    reader: AppRef = Field(default_factory=AppRef)
+    pusher: AppRef = Field(default_factory=AppRef)
+
+
 class Policy(_Strict):
+    apps: Apps = Field(default_factory=Apps)
     read: Read = Field(default_factory=Read)
     write: Write = Field(default_factory=Write)
     limits: Limits = Field(default_factory=Limits)

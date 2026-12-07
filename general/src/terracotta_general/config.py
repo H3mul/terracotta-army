@@ -8,7 +8,7 @@ from dataclasses import dataclass
 class Settings:
     policy_path: str
     sandbox_identity: str
-    reader_client_id: str
+    reader_client_id: str | None  # fallback: the policy's `apps.reader.client_id` wins
     reader_key_path: str
     audience: str = "terracotta-general"
     admin_socket: str = "/run/terracotta/admin.sock"
@@ -33,13 +33,13 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
-        missing = [k for k in ("TG_POLICY_PATH", "TG_SANDBOX_IDENTITY", "TG_GITHUB_APP_READER_CLIENT_ID", "TG_GITHUB_APP_READER_KEY_PATH") if not env.get(k)]
+        missing = [k for k in ("TG_POLICY_PATH", "TG_SANDBOX_IDENTITY", "TG_GITHUB_APP_READER_KEY_PATH") if not env.get(k)]
         if missing:
             raise SystemExit(f"missing required environment: {', '.join(missing)}")
         return cls(
             policy_path=env["TG_POLICY_PATH"],
             sandbox_identity=env["TG_SANDBOX_IDENTITY"],
-            reader_client_id=env["TG_GITHUB_APP_READER_CLIENT_ID"],
+            reader_client_id=env.get("TG_GITHUB_APP_READER_CLIENT_ID") or None,
             reader_key_path=env["TG_GITHUB_APP_READER_KEY_PATH"],
             audience=env.get("TG_AUDIENCE", cls.audience),
             admin_socket=env.get("TG_ADMIN_SOCKET", cls.admin_socket),
