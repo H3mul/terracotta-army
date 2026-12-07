@@ -25,7 +25,7 @@ PRIV, PUB = new_keypair()
 SANDBOX = "system:serviceaccount:ws:sandbox"
 TEXT = """
 read: {standing: {allow: ["octo/mine"]}}
-write: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"]}}
+write: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"], deny: ["octo/denied"]}}
 critical: ["octo/crit"]
 """
 H = {"X-Contract-Version": str(CONTRACT_VERSION), "Authorization": "Bearer good"}
@@ -88,12 +88,13 @@ def test_unconfined_repo_is_refused_with_the_push_yourself_hint(rig):
     assert r.status_code == 403 and "from their own machine" in r.json()["hint"]
 
 
-def test_a_denied_or_critical_repo_says_policy_not_push_yourself(rig):
+def test_a_denied_repo_says_policy_and_a_critical_one_without_its_entry_says_push_yourself(rig):
     _b, _f, sb = rig
-    assert "refused by policy" in cred(sb, "octo/crit").json()["hint"]
+    assert "refused by policy" in cred(sb, "octo/denied").json()["hint"]
+    assert "not repo-onboarded" in cred(sb, "octo/crit").json()["hint"]  # critical needs its own write.push.critical entry
 
 
-def test_critical_repo_is_never_pushed(rig):
+def test_critical_repo_without_its_own_entry_is_never_pushed(rig):
     _b, fake, sb = rig
     harden(fake, "octo/crit")
     assert cred(sb, "octo/crit").status_code == 403

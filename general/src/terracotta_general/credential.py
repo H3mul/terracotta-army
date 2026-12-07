@@ -28,7 +28,7 @@ def _write_refused(b: Broker, repo: str, caller: str) -> tuple[int, dict]:
     else:
         reason = d.reason
     b.audit.write("denied", repo=repo, level="write", caller=caller, reason=reason)
-    if d is not None and not d.allowed and not reason.startswith("no write.push.allow"):
+    if d is not None and not d.allowed and not reason.startswith(("no write.push.allow", "critical repo: needs")):
         return 403, {"hint": f"write refused by policy: ask the operator ({CLI} check {repo})"}
     return 403, {"hint": f"terracotta: {PUSH_YOURSELF}"}
 

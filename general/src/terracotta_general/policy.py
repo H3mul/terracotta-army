@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 _TTL = re.compile(r"^(\d+)([smh])$")
 _UNIT = {"s": 1, "m": 60, "h": 3600}
@@ -82,10 +82,47 @@ class Profile(_Strict):
     ci: Literal["require-inert", "accepted"] = "require-inert"  # accepted: workflows on the namespace may run with secrets
 
 
+POLICY_PATHS = ["workflows/**", "apps/**", "capabilities/**"]
+# What an agent PR on the policy remote may never touch (D22b). A listed path may not cover any of these.
+POLICY_DENIED = ("deploy/broker.yaml", ".github/", "tools/", "hardening/", "tests/", "docs/", "risk.yaml", "routes/")
+
+
+def _exact_repo(v: str, where: str) -> str:
+    if any(c in v for c in "*?[]") or v.count("/") != 1 or v != v.strip():
+        raise ValueError(f"{where} takes an exact owner/repo name, not a pattern: {v!r}")
+    return v.lower()
+
+
+class PolicyRemote(_Strict):
+    """The policy remote in the push tier, path-restricted (D22b, ta-v1-scope-reset A4). The repo-side `agent-paths`
+    check enforces `paths`; `confined()` requires that check on the repo."""
+
+    repo: str
+    paths: list[str] = Field(default_factory=lambda: list(POLICY_PATHS))
+
+    @field_validator("repo")
+    @classmethod
+    def _repo(cls, v: str) -> str:
+        return _exact_repo(v, "write.push.policy.repo")
+
+    @field_validator("paths")
+    @classmethod
+    def _floor(cls, v: list[str]) -> list[str]:
+        for x in v:
+            lit = re.split(r"[*?\[]", x, maxsplit=1)[0]
+            if not x or x.startswith("/") or ".." in x.split("/") or any(d.startswith(lit) or (d.endswith("/") and lit.startswith(d)) for d in POLICY_DENIED):
+                raise ValueError(f"write.push.policy.paths: {x!r} reaches a path agents may never write "
+                                 f"({', '.join(POLICY_DENIED)}) or is not a plain relative path")
+        return v
+
+
 class Push(_Strict):
     """The unattended tier: the Pusher App mints a 1h repo-scoped token, only for a confined repo."""
 
     allow: list[str] = Field(default_factory=list)
+    critical: list[str] = Field(default_factory=list)  # exact repos on the critical profile (D20): admin bypass in PR mode only, static-only CI
+    static_workflows: dict[str, list[str]] = Field(default_factory=dict)  # critical repo -> workflow files that are static (lint, schema, dry run)
+    policy: PolicyRemote | None = None
     deny: list[str] = Field(default_factory=list)
     accept_ci: list[str] = Field(default_factory=list)  # repos where CI exposure on the namespace is the operator's decision
     per_repo_per_day: int = Field(default=24, ge=1)
@@ -101,6 +138,27 @@ class Push(_Strict):
         if bad := [x for x in v if any(c in x for c in "*?[]") or x.count("/") != 1]:
             raise ValueError(f"write.push.allow takes exact owner/repo names, not patterns: {bad[0]!r}")
         return v
+
+    @field_validator("critical")
+    @classmethod
+    def _critical_exact(cls, v: list[str]) -> list[str]:
+        return [_exact_repo(x, "write.push.critical") for x in v]
+
+    @model_validator(mode="after")
+    def _critical_rules(self) -> Push:
+        crit = set(self.critical)
+        both = crit & {x.lower() for x in self.allow}
+        if both:
+            raise ValueError(f"{min(both)} is in both write.push.allow and write.push.critical: list it once, under critical")
+        if (bad := [r for r in self.accept_ci if r.lower() in crit]):
+            raise ValueError(f"write.push.accept_ci cannot name a critical repo ({bad[0]}): critical CI is static-only, no exceptions")
+        if (bad := [r for r in self.static_workflows if r.lower() not in crit]):
+            raise ValueError(f"write.push.static_workflows names {bad[0]}, which is not in write.push.critical")
+        if self.policy is not None:
+            pr = self.policy.repo
+            if pr in crit or pr in {x.lower() for x in self.allow}:
+                raise ValueError(f"the policy remote {pr} is listed in write.push.allow or critical: it has its own `policy` entry only")
+        return self
 
 
 class Write(_Strict):
@@ -204,6 +262,9 @@ class Policy(_Strict):
             warnings.warn("policy key `apps:` is renamed `github_apps:`; rename it (accepted for one release)", stacklevel=2)
             data["github_apps"] = data.pop("apps")
         pol = cls.model_validate(data)
+        if (missing := [r for r in pol.write.push.critical if r not in {c.lower() for c in pol.critical}]):
+            raise ValueError(f"write.push.critical lists {missing[0]}, which is not in the top-level `critical:` list: "
+                             "a critical repo must also be in the critical set (the read side and the daily sweep)")
         if not NAMESPACE.fullmatch(pol.write.push.profile.namespace):
             raise ValueError("write.push.profile.namespace must be a directory prefix such as ta/** (below the floor)")
         parse_ttl(pol.read.adhoc.max_ttl)
@@ -244,11 +305,20 @@ class Policy(_Strict):
         p = self.write.push
         if d := _hits(p.deny + self.write.deny + self.read.standing.deny, repo):
             return Decision(False, f"denied by pattern {d[0]!r}")
+        if p.policy is not None and repo == p.policy.repo:
+            return Decision(True, "the policy remote, path-restricted (write.push.policy)")
+        if repo in p.critical:
+            return Decision(True, "listed in write.push.critical")
         if _hits(self.critical, repo):
-            return Decision(False, "critical repo: never in the push tier")
+            return Decision(False, "critical repo: needs its own write.push.critical entry")
         if not (a := _hits(p.allow, repo)):
             return Decision(False, "no write.push.allow pattern matches")
         return Decision(True, f"allowed by {a[0]!r}")
+
+    def push_kind(self, repo: str) -> str:
+        """`standard`, `critical` or `policy`: which confinement profile `repo` must meet to get a push token."""
+        repo, p = repo.lower(), self.write.push
+        return "policy" if p.policy is not None and repo == p.policy.repo else "critical" if repo in p.critical else "standard"
 
     def notify_channel(self, repo: str) -> str:
         """The chat channel for this repo's pull-request links, or "" for the controller's default."""

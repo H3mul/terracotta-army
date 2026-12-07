@@ -64,13 +64,17 @@ class PushGrants:
         tok = await self._app.installation_token(inst, [repo.split("/", 1)[1]], CHECK_PERMS)
         try:
             req, ns = self._app.requester(tok), pol.write.push.profile.namespace
-            hidden_ok = repo.lower() in {r.lower() for r in pol.write.push.allow}  # exact names only (loader): the PR that added it is the check
+            kind = pol.push_kind(repo)
+            hidden_ok = pol.push_eligible(repo).allowed  # exact names only (loader): the PR that listed it is the check
             rulesets = await ruleset.fetch(req, repo)
-            found = ruleset.ci_findings(await ruleset.workflows(req, repo), ns)
+            files = await ruleset.workflows(req, repo)
+            found = (ruleset.ci_findings(files, ns) if kind == "standard"
+                     else ruleset.static_findings(files, pol.write.push.static_workflows.get(repo.lower(), []), ns) if kind == "critical"
+                     else ruleset.ci_findings(files, ns))
             default = (await req("GET", f"/repos/{repo}")).json().get("default_branch")
             br = await req("GET", f"/repos/{repo}/branches?per_page=100")
             names = [b["name"] for b in br.json()] if br.status_code == 200 else []
-            return {"confined": ruleset.confined(pol.write.push.profile, rulesets, hidden_ok), "ci": found,
+            return {"confined": ruleset.confined(pol.write.push.profile, rulesets, hidden_ok, kind), "ci": found,
                     "rulesets": sorted(r.get("name", "") for r in rulesets),
                     "branches": [n for n in names if n != default and not _in_ns(n, ns)]}
         finally:
@@ -88,7 +92,7 @@ class PushGrants:
             return "cannot verify: unexpected GitHub answer"
         if s["confined"]:
             return s["confined"]
-        if s["ci"] and not pol.ci_accepted(repo):
+        if s["ci"] and (pol.push_kind(repo) == "critical" or not pol.ci_accepted(repo)):  # critical CI is never accepted
             return f"ci-exposed: {s['ci'][0]}" + (f" (+{len(s['ci']) - 1} more)" if len(s["ci"]) > 1 else "")
         return None
 
@@ -134,7 +138,7 @@ class PushGrants:
             return False, "stopped"
         d = self._policy().push_eligible(repo)
         if not d.allowed:
-            return False, "not_listed" if d.reason.startswith("no write.push.allow") else "denied"
+            return False, "not_listed" if d.reason.startswith(("no write.push.allow", "critical repo: needs")) else "denied"
         return (True, "ok") if await self.assess(repo) is None else (False, "not_confined")
 
     # --- serving ------------------------------------------------------------------------------

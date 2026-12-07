@@ -129,6 +129,9 @@ def harden_check(repos: Repos) -> None:
     for out in call("POST", "/admin/repo-onboard", json={"repos": repos, "apply": False})["repos"]:
         repo = out["repo"]
         typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT yet in write.push.allow: ' + out['why']}")
+        if out.get("kind", "standard") != "standard":
+            typer.echo(f"  profile: {out['kind']} (admin bypass in pull-request mode only; "
+                       + ("static-only CI" if out["kind"] == "critical" else "agent-paths check required") + ")")
         typer.echo("  to onboard or repair: scripts/repo-onboard.sh " + repo + " (your own gh login; the broker only checks)")
         typer.echo(f"  rulesets now: {', '.join(out['have']) or 'none'}; the script writes: {', '.join(out['will_write'])}")
         typer.echo("  confined: " + ("yes" if out["confined"] is None else f"no, {out['confined']}"))

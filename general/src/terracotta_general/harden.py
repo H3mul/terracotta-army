@@ -29,5 +29,6 @@ class Hardens:
             s = await self._pushes.survey(repo)
         return {"repo": repo, "eligible": d.allowed, "why": d.reason, "confined": s["confined"], "ci": s["ci"],
                 "ci_accepted": pol.ci_accepted(repo), "have": s["rulesets"], "branches": s["branches"],
+                "kind": pol.push_kind(repo),
                 "will_write": [b["name"] for b in ruleset.build(pol.write.push.profile)],
                 "pusher_installed": await self._pushes.covers(repo)}
