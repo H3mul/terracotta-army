@@ -35,20 +35,23 @@ def build(profile: Profile) -> list[dict]:
         {"name": BRANCH_NAME, "target": "branch", "enforcement": "active", "bypass_actors": bypass,
          "conditions": {"ref_name": {"include": ["~ALL"], "exclude": [ns]}},
          "rules": [{"type": t} for t in sorted(BRANCH_RULES)]},
-        {"name": TAG_NAME, "target": "tag", "enforcement": "active", "bypass_actors": bypass,
+        # GitHub refuses pull-request mode on a tag ruleset (422: there are no PRs for tags), so tags carry `always`
+        {"name": TAG_NAME, "target": "tag", "enforcement": "active",
+         "bypass_actors": [{**a, "bypass_mode": "always"} for a in bypass],
          "conditions": {"ref_name": {"include": ["~ALL"], "exclude": []}},
          "rules": [{"type": t} for t in sorted(TAG_RULES)]},
     ]
 
 
 # The admin role is accepted in either mode: repos onboarded before OQ1 carry `always`, and the sweep (ta-policy), not the mint, reports it.
-# The critical and policy kinds (D20, D22b) accept it in pull-request mode only: a direct push to the default branch stays refused for everyone.
+# The critical and policy kinds (D20, D22b) accept it in pull-request mode only on branches: a direct push to the default branch stays refused for everyone.
+# A tag ruleset cannot have pull-request mode (GitHub's 422), so its admin bypass is `always` in every kind.
 def _bypass_ok(rs: dict, profile: Profile, hidden_ok: bool = False, kind: str = "standard") -> bool:
     actors = rs.get("bypass_actors")
     if not isinstance(actors, list):
         return hidden_ok  # not shown to the Pusher's token: accepted only for a repo the operator named in policy (the onboarding tool verified it)
     return all(profile.bypass_admin and a.get("actor_type") == "RepositoryRole" and a.get("actor_id") == ADMIN_ROLE
-               and (kind == "standard" or a.get("bypass_mode") == "pull_request") for a in actors)
+               and (kind == "standard" or rs.get("target") == "tag" or a.get("bypass_mode") == "pull_request") for a in actors)
 
 
 PATHS_CHECK = "agent-paths"
