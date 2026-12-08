@@ -151,17 +151,17 @@ def test_apply_stays_pending_until_the_refresh_works(rig):
 @pytest.mark.parametrize("text", [
     "read: [unclosed",
     'read: {standing: {allow: ["a/b"]}}\nread: {standing: {allow: []}}',
-    'write: {allow: ["a/b"], deny: ["a/c"], deny: []}',
-    "write: {permissions: [contents, administration]}",
+    'write: {deny: ["a/c"], deny: []}',
+    "write: {permissions: [contents, administration]}",  # removed with the approved tier (D22)
 ])
 def test_bad_policy_text_is_a_value_error(text):
     with pytest.raises(ValueError):
         Policy.load(text)
 
 
-def test_a_read_deny_also_blocks_write():
-    pol = Policy.load('read: {standing: {deny: ["octo/secret"]}}\nwrite: {allow: ["octo/*"]}')
-    assert not pol.decide("octo/secret", "write").allowed and pol.decide("octo/ok", "write").allowed
+def test_a_read_deny_also_blocks_push():
+    pol = Policy.load('read: {standing: {deny: ["octo/secret"]}}\nwrite: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"]}}')
+    assert not pol.push_eligible("octo/secret").allowed and pol.push_eligible("octo/ok").allowed
 
 
 def test_invalid_file_is_reannounced_hourly(tmp_path):

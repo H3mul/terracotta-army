@@ -23,7 +23,6 @@ paths:
                 host: { type: string, example: github.com }
                 path: { type: string, example: owner/repo }
                 username: { type: string, description: "`writer` selects the write tier" }
-                request: { type: string, pattern: "^[0-9a-f]{8}$", description: "Id from an earlier 202; polls the same approval instead of starting another" }
       responses:
         "200":
           description: Token for this request
@@ -36,30 +35,62 @@ paths:
                   username: { type: string }
                   password: { type: string }
                   expires_at: { type: integer, description: "Unix seconds, UTC (git's password_expiry_utc)" }
-        "202":
-          description: |
-            Write only. No write grant yet, so the broker started (or joined) an approval that the
-            operator finishes with a GitHub login. Poll again with `request` after `retry_after` seconds.
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [state, request, retry_after]
-                properties:
-                  state: { type: string, enum: [pending] }
-                  request: { type: string }
-                  retry_after: { type: integer }
         "403":
-          description: Denied; `hint` names the operator command to run
+          description: Denied; `hint` names the operator command to run, or says the repo is not repo-onboarded and the user fetches the branch from the workspace and pushes it from their own machine (D22, no credential forwarding)
           content:
             application/json:
               schema:
                 type: object
                 required: [hint]
                 properties:
-                  hint: { type: string, example: "terracotta-general grant write owner/repo" }
+                  hint: { type: string, example: "terracotta: this repo is not repo-onboarded for agent pushes. Stop and tell the user" }
         "426":
           description: Caller's contract version is below the broker's minimum
+  /c/v1/push-eligible:
+    get:
+      summary: Controller only, read-only. Could a push token be minted for this repo now? (ta-v1-scope-reset A2)
+      parameters:
+        - { name: repo, in: query, required: true, schema: { type: string, example: "owner/name" } }
+      responses:
+        "200":
+          description: "`reason` is a fixed word: ok, stopped, not_listed, denied, not_confined, push_tier_off"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [eligible, reason]
+                properties:
+                  eligible: { type: boolean }
+                  reason: { type: string }
+                  kind: { type: string, enum: [gate], description: "Present only for a repo served by the git gate (write.push.gate): pushes go to the gate, no token is minted (ta-git-gate G8)" }
+        "403": { description: Caller is not the controller identity }
+  /v1/push-eligible:
+    get:
+      summary: Sandbox, read-only. Same answer as /c/v1/push-eligible, for `ws remote adopt-fork`. (ta-v1-scope-reset 10.1)
+      parameters:
+        - { name: repo, in: query, required: true, schema: { type: string, example: "owner/name" } }
+      responses:
+        "200": { description: "Same body as the controller route" }
+        "403": { description: Caller is not a sandbox identity }
+  /v1/pr-status:
+    get:
+      summary: Sandbox, read-only. Where a ta/** pull request stands, read by the broker from GitHub (ta-spec-submissions 4.2)
+      parameters:
+        - { name: repo, in: query, required: true, schema: { type: string, example: "owner/name" } }
+        - { name: number, in: query, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: "`state` is pending, merged, needs-human, failed or closed; `rule` is the guard rule id or HTTP code when known, else empty"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, rule]
+                properties:
+                  state: { type: string, enum: [pending, merged, needs-human, failed, closed] }
+                  rule: { type: string }
+        "400": { description: Bad repo or number }
+        "403": { description: Not a ta/** pull request on an eligible repo, or the broker is stopped }
   /v1/status:
     get:
       summary: Grants visible to this caller

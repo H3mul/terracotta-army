@@ -18,8 +18,6 @@ x-broker-env: &broker-env
   TG_GITHUB_API: http://stub:8000
   TG_GITHUB_WEB: http://stub:8000
   TG_OPERATOR_GITHUB_USERS: octo  # operator keys also come from this account's GitHub keys
-  TG_GITHUB_APP_ADMIN_CLIENT_ID: Iv-it  # the stub serves every App under one client id
-  TG_GITHUB_APP_ADMIN_SECRET_PATH: /etc/terracotta/writer-secret
   TG_GITHUB_APP_PUSHER_CLIENT_ID: Iv-it
   TG_GITHUB_APP_PUSHER_KEY_PATH: /etc/terracotta/reader.pem  # the stub checks one public key for the App JWTs
   TG_KUBE_API: http://stub:8000
@@ -49,6 +47,50 @@ services:
       - admin:/run/terracotta
       - state:/var/lib/terracotta
       - shared:/var/lib/terracotta-shared
+    depends_on: [stub]
+
+  # The git gate (ta-git-gate): the same image, entrypoint `gate`, only the Pusher key. Its "GitHub" for git is a bare
+  # repo on a local volume, seeded by upstream-init; the API (tokens, visibility) is the stub.
+  upstream-init:
+    image: tg-it-broker
+    build: {context: ../.., dockerfile: general/Dockerfile}
+    user: root
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        export GIT_CONFIG_GLOBAL=/dev/null GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+        for r in spec pub; do
+          git init -q --bare -b main /upstream/gate/$$r.git
+          git init -q -b main /tmp/seed-$$r && echo hi > /tmp/seed-$$r/README && git -C /tmp/seed-$$r add -A && git -C /tmp/seed-$$r commit -qm init
+          git -C /tmp/seed-$$r push -q /upstream/gate/$$r.git main
+        done
+        chown -R 1000:2000 /upstream
+    volumes: [upstream:/upstream]
+    profiles: [init]  # a one-shot: the test fixture runs it before `up` (`up --wait` rejects containers that exit)
+
+  terracotta-gate:
+    <<: *hardened
+    image: tg-it-broker
+    build: {context: ../.., dockerfile: general/Dockerfile}
+    command: ["gate"]
+    environment:
+      TG_POLICY_PATH: /etc/terracotta/policy.yaml
+      TG_SANDBOX_IDENTITY: system:serviceaccount:ws:sandbox
+      TG_GITHUB_APP_PUSHER_CLIENT_ID: Iv-it
+      TG_GITHUB_APP_PUSHER_KEY_PATH: /etc/terracotta/reader.pem
+      TG_GITHUB_API: http://stub:8000
+      TG_KUBE_API: http://stub:8000
+      TG_KUBE_TOKEN_PATH: /etc/terracotta/broker-token
+      TG_GATE_REMOTE_BASE: /upstream
+      TG_GATE_CACHE_DIR: /var/lib/terracotta-gate
+      TG_AUDIT_FILE: /var/lib/terracotta-gate/audit.log
+    volumes:
+      - ${TG_IT_DIR}/policy.yaml:/etc/terracotta/policy.yaml:ro
+      - ${TG_IT_DIR}/reader.pem:/etc/terracotta/reader.pem:ro
+      - ${TG_IT_DIR}/broker-token:/etc/terracotta/broker-token:ro
+      - upstream:/upstream
+      - gatecache:/var/lib/terracotta-gate
     depends_on: [stub]
 
   # The controller (slice 0): reads the broker's pending-approval feed, posts cards to the stub Mattermost.
@@ -96,11 +138,11 @@ services:
     build: {context: ../.., dockerfile: workspace/Dockerfile}
     environment:
       TG_BROKER: http://broker:8080
+      TG_GATE: http://terracotta-gate:8081
       TG_WAIT_SECONDS: "25"  # a push waits this long for the (test) phone, not the production 5 minutes
       TG_TOKEN_FILE: /run/identity/token
       GIT_SSL_CAINFO: /keys/tls.crt  # trust the stub's certificate for github.com
       WS_GITHUB_USERS: octo
-      WS_POLICY_REPO: octo/ta-policy
       WS_GITHUB_API: http://stub:8000
       WS_GITHUB_WEB: http://stub:8000
     volumes:
@@ -110,4 +152,4 @@ services:
       - home:/home/agent
       - workspace:/workspace
 
-volumes: {admin: {}, state: {}, shared: {}, sshkeys: {}, home: {}, workspace: {}}
+volumes: {admin: {}, state: {}, shared: {}, sshkeys: {}, home: {}, workspace: {}, upstream: {}, gatecache: {}}

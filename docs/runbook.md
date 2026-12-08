@@ -15,25 +15,23 @@ On the GitHub account or organisation that owns the repositories:
 7. Install the App on the account and choose the repositories it may ever see (the policy narrows further, but the App's installation is the outer limit).
    "All repositories" also covers repositories and forks you create later (checked: narrowed tokens still come back as `selected`), but then a leaked key reads every private repository you own, and only the policy narrows it. "Only select repositories" keeps GitHub's own limit.
 
-### The Admin App (needed for `grant write` and `onboard`)
+### No Admin App
 
-A second App with **no private key**, used only through your own login on your phone:
-
-1. Same steps, but repository permissions **Administration: Read and write**, **Contents: Read and write** and **Pull requests: Read and write**, and tick **Enable Device Flow**.
-2. Leave **Expire user authorization tokens** enabled.
-3. Generate a **client secret**; do **not** generate a private key. The secret alone gives no access (it only narrows and revokes tokens a login already made).
-4. Install it on `ta-policy` and on every repository you will onboard (GitHub does not let `onboard` add repos to an installation for you; see "Installing the Apps"). The Admin App can be installed on *all repositories* (it has no key); keep the Pusher on selected repositories. Its tokens are one repository at a time, phone-approved, and the broker narrows each to what the job needs (`contents` and `pull_requests` for a write, `administration` alone for the rulesets; `contents` and `pull_requests` on `ta-policy` for the policy PR).
-5. Give the broker its Client ID and the client secret (`TG_GITHUB_APP_ADMIN_*`). Without both, `grant write` and `onboard` are off.
+There is no third App (D22). A write is either a push-tier token for an repo-onboarded repo (the Pusher, below) or the
+operator's own push: fetch the branch from the workspace over SSH and push it from your own machine (no credentials, agent or keys go into the pod); there is no phone approval, no device
+flow and no App installed on all repositories. If you ran an earlier release, delete the old Admin App in GitHub
+(Settings > Developer settings > GitHub Apps) after the broker release that drops it is running, and remove
+`TG_GITHUB_APP_ADMIN_*` from the broker's environment (ignored if left).
 
 ### The Pusher App (unattended pushes to `ta/**`)
 
-A third App, whose **private key the broker holds** and whose permissions stop short of administration:
+A second App, whose **private key the broker holds** and whose permissions stop short of administration:
 
 1. Repository permissions **Contents: Read and write** and **Pull requests: Read and write** only. Optionally **Checks**, **Actions** and **Statuses: Read-only** so the agent can see CI on its pull requests (turn on `write.push.ci_read`; add them to the App first, and each installation owner must accept the change, or every token mint fails). Never Administration, Workflows or Secrets; without Workflows GitHub also refuses any push that touches `.github/workflows/**`. Device flow off.
 2. Generate a **private key** (PEM). It is a standing credential: the broker mints a 1-hour, one-repo token from it with no prompt, but only for a repo whose rulesets confine the bot to `ta/**` (see "Unattended pushes"). No client secret is needed.
 3. Install it only on the repositories the agent may push to unattended. Give the broker its Client ID and key path (`TG_GITHUB_APP_PUSHER_*`); without them the push tier is off.
 
-(An older single "writer" App is the Pusher or the Admin App now: keep its key and drop device flow to make it the Pusher, or create the Admin App new. `TG_GITHUB_APP_WRITER_*` is still read as the Admin settings for one release.)
+(An older "writer" App can become the Pusher: keep its key, turn device flow off. The Admin and `WRITER_*` settings are gone.)
 
 ## 2. Write the policy
 
@@ -47,11 +45,8 @@ read:
   adhoc:                    # readable only on request, for a limited time
     allow: ["me/*"]
     max_ttl: 4h
-write:                      # phone-approved, one repo at a time
-  allow: ["me/*"]
-  deny:  ["me/dotfiles"]
-  max_ttl: 2h
-  default_ttl: 30m
+write:
+  deny:  ["me/dotfiles"]     # never in the push tier (writes: see "Unattended pushes")
 limits:                     # optional, rolling 24h, ad hoc only (defaults shown)
   grants_per_day: 20
   mints_per_day: 60
@@ -66,30 +61,27 @@ Instead of listing every repo, let the GitHub App installations be the allowlist
 ```yaml
 critical: ["me/ta-policy", "me/terracotta-army"]   # never implied: only an exact name in an allow list reaches them
 read:  {implied: true, standing: {allow: ["me/ta-policy", "me/terracotta-army"], deny: ["me/dotfiles"]}}
-write: {implied: true, allow: ["me/ta-policy", "me/terracotta-army"], deny: ["me/dotfiles"]}
+write: {deny: ["me/dotfiles"], push: {allow: ["me/app"]}}   # push.allow: exact owner/repo names only (patterns are refused)
 ```
 
 - `read.implied`: every repo the **reader** App is installed on is standing-readable (minus `deny`). A repo you
   install it on shows up within about 2 minutes; remove it and the token is revoked at the next scan.
-- `write.implied`: a repo the reader App is installed on may ask for write approval; the **Admin** App must also
-  be installed on it, which the broker checks after your login (`writer-not-installed` otherwise, and GitHub's own
-  token exchange enforces it too). The approval on your phone is still needed every time.
 - **Do first:** in GitHub, switch the reader App installation from "All repositories" to "Only select
   repositories". With "All", every repo in the account, now and later, counts; `status` warns about this.
-- A `critical` repo needs its exact name in `allow` (a wildcard never reaches it), and a write grant on it is refused
-  unless its default branch is protected (a write token cannot be limited to a branch). Check "include
-  administrators" in the protection rule: the token acts as you.
+- A `critical` repo needs its exact name in `read.standing.allow` (a wildcard never reaches it) and is never in the push tier.
 - Explicit `allow` patterns still work and add to the implied set.
+- The old approved-tier keys (`write.allow`, `write.implied`, `write.permissions`, `write.max_ttl`, `write.default_ttl`) are gone; a policy that sets one is refused with a message (D22). Remove them from `ta-policy` **before** rolling the broker release.
 Over a limit, grants are refused and audited; `check` shows usage. Counts reset on restart.
 `log --verify` also lists mints or revokes that were started but never finished (a crash mid-call).
 
 ### Unattended pushes (the push tier)
 
-For a repo you list under `write.push.allow`, the agent gets a 1-hour write token **with no approval**, to push
+`write.push.allow` takes exact names only, and listing a repo is also what vouches for its ruleset bypass lists, which the Pusher's own token cannot read: onboarding checks them with your token, and the PR that lists the repo is the record. The agent gets a 1-hour write token **with no approval**, to push
 `ta/<topic>` branches and open pull requests. Your merge is the review. The broker hands the token out only while
 GitHub itself keeps the bot inside `ta/**`: it reads the repo's rulesets before every mint, at each renewal and
-every 15 minutes, and refuses (fails closed) if it cannot confirm. A repo it refuses falls back to the approved
-tier if `write.allow` admits it, and a chat notice names the fix.
+every 15 minutes, and refuses (fails closed) if it cannot confirm. A repo it refuses gets a 403 whose hint tells the
+agent to stop and ask you to push it yourself (SSH into the workspace, your own credentials); there is no approval to
+wait for. A chat notice names the onboarding fix.
 
 ```yaml
 write:
@@ -105,31 +97,40 @@ notify:
   routes: [{repos: ["myname/web*"], channel: web-prs}]   # PR links go to this channel; no route: the controller's default
 ```
 
-Onboard repos with `onboard` over SSH (one phone login covers up to 20 repos):
+Onboard repos with `scripts/repo-onboard.sh OWNER/REPO...` on your own computer (needs your `ta-policy` checkout, `TA_POLICY=path`, and `gh auth login`). It wraps `ta-policy/tools/repo_onboard.py`: a dry run by default; `--apply` writes the rulesets `ta-confinement` and `ta-confinement-tags`, reads them back, adds the repo to the Pusher and Reader installations, and commits one `write.push.allow` edit on a branch (`--pr` opens the pull request). Merging it turns pushes on (about 30 seconds after the broker sees the file). Re-running on an onboarded repo is safe. Your `gh` token never leaves your machine and the broker has no onboarding writer (A14).
 
-- `onboard list`: every Pusher repo and whether it is confined, or why not.
-- `onboard check OWNER/REPO...`: a dry run (no login): the rulesets it would write, the Apps it would install, branches outside `ta/**` that become admin-only, and workflows that would run with secrets on `ta/**`.
-- `onboard apply OWNER/REPO...`: prints the repo list and what approving implies, then a code to enter on your phone. Per repo the broker installs the Admin App if missing, writes the rulesets `ta-confinement` (branches) and `ta-confinement-tags`, re-reads them, and only then installs the Pusher App; every token is revoked at once. Once for the whole batch it opens **one pull request** on `ta-policy` adding the repos to `write.push.allow`: merging it is what turns unattended pushes on (about 30 seconds after the broker sees the file). It also posts one chat notice with the list and the PR link. Repos already matched by `allow`, critical or denied repos get no entry, and the printout says why.
-- `onboard template`: prints the ruleset JSON from the live profile; `scripts/onboard.sh` uses it.
-
-**Requested by the agent (a chat card).** From the workspace the agent can run `ws onboard request OWNER/REPO...` (then `ws onboard status ID`). It starts the same login, but the code goes to a card in the approvals channel, not to the agent: the card names the repos and says what approving does (writes the `ta/**` rulesets; no App installs, no policy change). Only repos already allowed by `write.push.allow` (and not denied or critical) with the Pusher App installed are accepted, at most 5, one open request at a time, 10 a day; the policy is checked again after you approve. The agent sees only a generic refusal. The Admin App must already be on the repo (this path never installs). New repos still go through `onboard apply` from your SSH session.
-
-The policy PR needs `TG_POLICY_REPO` (`owner/ta-policy`) and optionally `TG_POLICY_FILE` (default `deploy/broker.yaml`); the Admin App must be installed on that repo. Without `TG_POLICY_REPO` the repos are onboarded but you add them to `write.push.allow` yourself. The edit is one inserted line (comments stay); a file whose `write.push.allow` list the broker cannot edit safely gets no PR and the printout gives the line to add. A `notify.routes` entry is added by hand.
-
-**From your own computer (no broker).** `scripts/onboard.sh OWNER/REPO [--admin-installation ID] [--pusher-installation ID]` does the same with your `gh` login (admin on the repo, write on `ta-policy`): ruleset JSON from the broker (`ssh ... onboard template`, or `TEMPLATE=file.json`), `gh api` to create or update the rulesets, `gh api -X PUT /user/installations/ID/repositories/REPO_ID` for the installs when you give the ids (GitHub's settings page shows them in the URL), and `gh pr create` for the `ta-policy` change. It is a plain script: read it before running it.
+Read-only commands over SSH: `repo-onboard list` (every Pusher repo, confined or why not), `repo-onboard check OWNER/REPO...` (rulesets the script would write, branches outside `ta/**` that become admin-only, workflows that would run with secrets on `ta/**`), `repo-onboard template`. There is no `ws onboard request`: onboarding is yours. A `notify.routes` entry is added by hand.
 
 The rulesets lock every branch and tag outside `ta/**` (create, update, delete, force-push) for everyone except the
 repository admin role, which is you: you can still push to `main` and override. The bot is not an admin, so it can neither push
-the default branch nor merge a pull request. `onboard` cannot fix a workflow that would run with secrets on a `ta/**`
+the default branch nor merge a pull request. `repo-onboard` cannot fix a workflow that would run with secrets on a `ta/**`
 **App setup feedback.** The broker compares the Reader's and the Pusher's real permissions (`GET /app`) and what each installation has accepted with what it will ask for, at start, hourly, and at once (once a minute at most) after a refused token mint. A mismatch shows as `APP SETUP:` lines in `status`, an `app-warning` audit record, and a chat notice, each saying what to change by hand and where: a missing permission (for example Checks, Actions or Commit statuses when `ci_read` is on), a permission the Pusher must never hold (Administration, Workflows, Secrets) or the Reader holding write, an installation owner who has not accepted new permissions, or a key GitHub rejects. The Admin App has no key to inspect, so a refused narrowing raises a warning listing what to check, cleared by the next success. The sandbox only ever sees the generic refusal.
 
-**Installing the Apps.** By hand, in GitHub (Settings > Applications > the App > Configure): the Admin App on all repositories once, the Pusher App on each repo you onboard (and on `ta-policy`). The broker tried to do this itself with your phone login, but GitHub answers 403 to that call for an App user token (probe 1.8, `ta-branch-confined-write` D19), so the code is switched off and `auto_install` is not a policy key any more. An install the broker cannot see is reported as `admin-install-refused (HTTP 403)` or `Pusher not installed`, with the settings link.
+**Installing the Apps.** By hand, in GitHub (Settings > Applications > the App > Configure): the Pusher App on each repo you onboard (and on `ta-policy`), and `scripts/repo-onboard.sh` does this for you. The broker tried to do this itself with your phone login, but GitHub answers 403 to that call for an App user token (probe 1.8, `ta-branch-confined-write` D19), so the code is switched off and `auto_install` is not a policy key any more. An install the broker cannot see is reported as `admin-install-refused (HTTP 403)` or `Pusher not installed`, with the settings link.
 
 push: add `branches-ignore: ['ta/**']` to it, or list the repo under `accept_ci`. `status` and `check` show push tokens and why a repo is
 refused; `stop` revokes them and suspends the Pusher installations too.
 
 With `write.push.ci_read: true` (and the Pusher App's read permissions, see above) the agent then runs `ws ci` to see its branch's checks and the log tail of failed ones, and fixes them on the same `ta/**` branch (exit codes: 0 passing, 1 failing, 3 running, 4 not readable). After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, branch under `ta/**`) and the
 controller posts its link to the project's channel, or the default one. Titles are posted as plain text only.
+
+### Private repos on a plan without rulesets (the git gate)
+
+GitHub refuses rulesets on a private repo unless the plan allows them (the API answers 403 "Upgrade to GitHub Pro or make
+this repository public"). Such a repo cannot take the push tier; it takes the git gate instead (`docs/general.md` 6.4b).
+
+1. Install the Pusher App on the repo and list it, from your machine: `scripts/repo-onboard.sh OWNER/REPO --gate` (dry run), then
+   `--apply --pr`. It installs both Apps, writes **no rulesets** (and says so) and drafts one `write.push.gate` edit. Merge the PR.
+   A public repo is refused (it takes the standard profile, which is stronger); a repo in `allow` or `critical` is refused.
+2. Run the gate: the `terracotta-gate` HelmRelease (homelab repo) runs `terracotta-general gate` with the Pusher key and the policy
+   file only. Settings: `TG_GATE_PORT` (8081), `TG_GATE_CACHE_DIR`, `TG_GATE_CACHE_MAX` (bytes, 20 GiB), `TG_GATE_REPO_MAX` (5 GiB),
+   `TG_GATE_MAX_PUSH` (256 MiB), `TG_AUDIT_FILE`. The workspace needs `TG_GATE` (default `http://terracotta-gate:8081`) and egress to it.
+3. Existing checkouts: `ws remote refresh` points their pushes at the gate (new `ws clone`s do it themselves).
+4. Check it: `ta repo-onboard check OWNER/REPO` shows the gate profile; push a `ta/<topic>` branch from the workspace and open the PR
+   with `ws pr`; a push to the default branch must come back `remote: gate: push refused by rule ns-only`.
+
+Cache: nothing to back up. Eviction is automatic (`gate-evict` in the audit log); deleting the volume costs a re-fetch per repo. The
+gate's audit log is its own hash chain; read it like the broker's.
 
 ## 3. Run the broker
 
@@ -139,11 +140,9 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 |---|---|
 | `TG_POLICY_PATH` | path to the mounted policy file (`broker.yaml` from `ta-policy`); polled and applied on change |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
-| `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the App's Client ID, and the path to its PEM |
-| `TG_GITHUB_APP_ADMIN_CLIENT_ID`, `TG_GITHUB_APP_ADMIN_SECRET_PATH` | the Admin App's Client ID, and the path to a file holding its client secret (both, or `grant write` and `onboard` are off) |
-| `TG_GITHUB_APP_PUSHER_CLIENT_ID`, `TG_GITHUB_APP_PUSHER_KEY_PATH` | the Pusher App's Client ID and the path to its PEM (both, or the push tier is off). Its tokens are kept in `push-tokens.json` beside the state file (`TG_PUSH_TOKENS_PATH`) and revoked at start |
-| `TG_POLICY_REPO`, `TG_POLICY_FILE` | optional: `owner/ta-policy` and the file in it (default `deploy/broker.yaml`); `onboard` opens its policy PR there |
-| `TG_WRITE_TOKENS_PATH` | where live write tokens are kept until revoked (default `write-tokens.json` beside `TG_STATE_PATH`; 0600, broker volume only). Read and standing tokens are kept the same way in `read-tokens.json` beside it, and everything in it is revoked at start |
+| `TG_GITHUB_APP_READER_KEY_PATH` | the path to the Reader App's PEM. Its Client ID is `github_apps.reader.client_id` in the policy (the env `TG_GITHUB_APP_READER_CLIENT_ID` is only a fallback while the policy has none) |
+| `TG_GITHUB_APP_PUSHER_KEY_PATH` | the path to the Pusher App's PEM; with it and `github_apps.pusher.client_id` in the policy (or the env fallback `TG_GITHUB_APP_PUSHER_CLIENT_ID`) the push tier is on, else off. Its tokens are kept in `push-tokens.json` beside the state file (`TG_PUSH_TOKENS_PATH`) and revoked at start |
+| `TG_POLICY_REPO`, `TG_POLICY_FILE` | optional: `owner/ta-policy` and the file in it (default `deploy/broker.yaml`); `repo-onboard apply` opens its policy PR there (off when unset: add the repos to `write.push.allow` yourself) |
 | `TG_CONTROLLER_IDENTITY` | the one ServiceAccount (`system:serviceaccount:<ns>:<name>`) allowed to read `/c/v1/pending`; unset, that route refuses everyone |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`): the default owner of every critical repo, so those need no CODEOWNERS file |
 | `TG_STATE_PATH` | where the last applied policy and stop flag persist; mount a small volume (default `/var/lib/terracotta/state.json`) |
@@ -154,7 +153,7 @@ On the homelab cluster (Flux repo `cluster/terracotta-army/`) the broker's GitHu
 
 ```
 kubectl create secret generic terracotta-general-github -n terracotta-army \
-  --from-file=reader.pem=<reader key>.pem --from-file=writer-secret=<file holding the writer client secret> \
+  --from-file=reader.pem=<reader key>.pem \
   --dry-run=client -o yaml | kubeseal --cert sealed-secrets.pem -o yaml \
   > cluster/terracotta-army/sealed-secret-terracotta-general-github.yaml
 ```
@@ -192,16 +191,17 @@ There is no approve step: review happens in the `ta-policy` PR. Revoke grants a 
 
 ```
 grant read owner/repo [30m]   # time-boxed read of a private repo outside the standing list
-grant write owner/repo [30m]  # prints a code: open github.com/login/device on your phone and enter it
-setup owner/repo --write      # read grant if needed, then write, then the `ws clone` line for the sandbox
-revoke owner/repo [write]    # take it back now (the token is revoked at GitHub too)
+setup owner/repo            # read grant if needed, then the `ws clone` line for the sandbox
+revoke owner/repo [push]     # take it back now (the token is revoked at GitHub too)
 log --since 1h                # recent events (needs the audit file)
 log --verify                  # check the audit hash chain
 ```
 
-`grant write` waits up to 5 minutes for you to approve on GitHub's page (check it names the writer App), then exits 0 (granted), 3 (denied) or 4 (expired). The broker narrows the approved token to that one repo, revokes the parent at once, and revokes the narrowed token when the grant ends. GitHub gives that token 8 hours regardless of the TTL you chose, so the revoke is what enforces it; `log --verify` and the audit show every attempt.
+**Writes.** An repo-onboarded repo needs nothing from you. For any other repo the agent's push is refused with a hint and the agent tells you; fetch the branch on your own machine and push it with your own credentials:
 
-**Approving from the phone (no SSH).** The agent's `git push` starts the approval itself: the credential helper waits (up to about 5 minutes) while the broker runs the device flow. The `terracotta-controller` posts a card to Mattermost with the code and `github.com/login/device`; open it, enter the code, approve, and the push completes. The card is edited to "Approved" or "Not granted (reason)". The broker accepts only a login listed in `TG_OPERATOR_GITHUB_USERS`. The controller needs `TC_BROKER`, `TC_TOKEN_PATH` (its projected ServiceAccount token, audience `terracotta-general`), `TC_MM_URL`, `TC_MM_TOKEN_PATH` (a Mattermost bot token) and `TC_MM_CHANNEL` (the channel's name, or `id:<channel id>`; the bot must be a member, and `TC_MM_TEAM` names the team only if several of its teams have a channel of that name); it has no inbound port. In the cluster: create a Mattermost bot (System Console, Integrations, Bot Accounts, role Member; invite it to the private approvals channel), then seal its token and the channel name (the name is not secret; it sits in the same secret for convenience): `kubectl -n terracotta-army create secret generic terracotta-controller-mattermost --from-literal=token=BOT_TOKEN --from-literal=channel=CHANNEL_NAME --dry-run=client -o yaml | kubeseal -o yaml > cluster/terracotta-army/sealed-secret-terracotta-controller-mattermost.yaml`. Then set the image digest in `deployment-terracotta-controller.yaml`. Without it, `grant write` over SSH still works.
+    git fetch ssh://agent@workspace/workspace/dev/<project> ta/<topic>:ta/<topic>   # then: git push origin ta/<topic>
+
+Do not forward your ssh-agent or copy keys or a `gh` token into the pod (R37). Nothing is approved on a phone and no write token is held by the broker for it.
 
 When a workspace git command fails, its message begins `terracotta:` and says why. Show it to the agent's user; a new push asks again.
 
@@ -220,24 +220,34 @@ resume    # lifts it; standing read refreshes
 2. Replace the secret the broker mounts and restart the broker (grants are in memory and end; standing read refreshes on start).
 3. Delete the old key in the App settings.
 
-The writer App has no key. To rotate its client secret: generate a new one in the App settings, replace the file the broker mounts, restart the broker (a restart revokes any write token still held, using the old secret first, so rotate when no write grant is open), then delete the old secret.
-
 ## 9. Lost phone or leaked operator key
 
-Your SSH key can start grants; it cannot approve write (that needs your GitHub login on the phone). Act in this order:
+Your SSH key can start read grants and onboard repos (with a `gh` token you hold). Act in this order:
 
 1. Remove the key from the authorized keys the sshd container mounts, and restart that container.
-2. Sign out the phone's sessions on GitHub (Settings, Sessions) and revoke its authorized apps.
+2. Sign out the lost device's sessions on GitHub (Settings, Sessions) and revoke its authorized apps; `gh auth logout` anywhere your `gh` token lives.
 3. Stop everything from the cluster, which needs no SSH: `kubectl exec deploy/<broker> -c broker -- terracotta-general stop`.
-4. Check `log --since 24h` for grants you did not make, then add a new key, `resume`, and rotate the writer client secret (step 8) if you saw one.
+4. Check `log --since 24h` for grants you did not make, then add a new key, `resume`, and rotate the Pusher key (step 8) if you saw one.
 
 ## 10. Things to know
 
-- Only approve a device code the broker just printed on your own SSH session, and check that GitHub's page names the writer App. A client ID is not secret, so anything with GitHub egress could start a device flow of its own and ask you to approve it; that token would reach every repository the writer App is installed on.
-- The egress policy repo (`ta-policy`) is the one repository whose write grant widens the workspace's own reach, so its `main` must be protected exactly as its README says: pull request required, status checks `check` and `approve`, administrators included, and the `egress-approval` environment with you as the reviewer. The agent's token has no `actions` permission and cannot press that button. Any other repo that holds policy belongs in `write.deny`.
-- Egress is closed. The workspace reaches only the hosts in `ta-policy`'s `egress/workspace.toml`; the agent asks for more with `ws egress request` (a PR you review), after you give it a write grant for `ta-policy`.
+- The policy repo (`ta-policy`) holds the broker policy, so its `main` must be protected as its README says: pull request required, the status check `check`, administrators included (admin-role bypass in pull-request mode only). Agents push `ta/**` there only under the path-restricted entry (D22b, not built yet); until then keep it in `write.deny` and make policy changes yourself.
+- Network scope is owned by the Flux Cilium policies for the workspace and fetcher pods (public hosts reachable; LAN, cluster ranges, link-local, metadata and the API server not). TA keeps no egress policy, request route or approval environment.
 - Tokens cannot be limited to a branch. Protect the default branch of every repository the sandbox can write to. `check` reports it.
-- Standing read lets the agent read every allowlisted repository and send it to anything the egress policy allows, at least the LLM API. Keep the allowlist narrow.
-- A broker restart ends all grants (write tokens still held are revoked at startup). Standing read comes back within a minute.
-- Live scoped tokens, write and read (`write-tokens.json`, `read-tokens.json`, 0600, on the broker's own volume) are the one thing the broker writes to disk, so that a crash cannot leave one unrevocable. The sshd container runs as a different uid, in group `tgadmin` (which owns the 0660 admin socket), and mounts only the socket and the shared directory (audit file and operator keys, read-only); it must never mount the state volume.
+- Standing read lets the agent read every allowlisted repository and send it to any public host, at least the LLM API. Keep the allowlist narrow.
+- A broker restart ends all grants (push tokens still held are revoked at startup). Standing read comes back within a minute.
+- Live scoped tokens, push and read (`push-tokens.json`, `read-tokens.json`, 0600, on the broker's own volume) are the one thing the broker writes to disk, so that a crash cannot leave one unrevocable. The sshd container runs as a different uid, in group `tgadmin` (which owns the 0660 admin socket), and mounts only the socket and the shared directory (audit file and operator keys, read-only); it must never mount the state volume.
 - Audit tail truncation is not detectable by the chain alone: ship the stdout stream to durable storage, and now and then note the record count and last hash that `status` prints (a shorter log or a different hash at that count means tampering).
+
+## The spec repo's merge PAT (ta-spec-submissions, `ta-v1-scope-reset` A10)
+
+The deterministic `spec-merge` workflow merges guarded spec PRs with a fine-grained PAT: spec repo only, Contents and Pull requests read/write, nothing else, expiry at most one year. Keep it in a GitHub environment limited to the default branch (Settings > Environments), referenced only by `spec-merge`; never a repo-level secret. Write the expiry date here when you create it and set a calendar reminder 30 days before: **expiry: (not created yet)**. A lapsed token makes `spec-merge` fail with a 401 and the PR waits for you; nothing widens. To renew, create a new PAT, replace the environment secret, delete the old one. The admin role's ruleset bypass must be pull-request mode (the PAT acts as you): check with `repo-onboard check OWNER/openspec`.
+
+
+**The workflows** live in the spec repo (`.github/workflows/`): `spec-validate` (every PR, read-only, no secrets, shows the guard verdict) and `spec-merge` (`workflow_run`, runs from the default branch, holds the PAT secret `SPEC_MERGE_PAT`, serial, never checks out PR content). The guard is `tools/spec_guard.py`; the stores agents may submit to are listed in `stores.yaml` (`specs: true` per store opens `openspec/specs/`, default never).
+
+**Dry-run first.** `spec-merge` only comments `spec-merge: dry-run: would merge (squash)` until you set the repository variable `SPEC_MERGE_LIVE` to `1` (Settings > Secrets and variables > Actions > Variables). Watch a week of dry-run comments, then flip it; set it back to anything else to stop merging at once.
+
+**Enabling `ci_merge`.** Add the spec repo to `write.push.gate` (private repo without rulesets) or the push tier, and to `write.push.ci_merge` (patterns; a critical repo is refused at load). Then `ws pr` posts no "ready for review" notice for it; the broker watches the PR every 60 s and posts one chat notice only if the outcome is `needs-human`, `failed` or closed unmerged. `ws pr --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`.
+
+**A PR that waits.** The newest `spec-merge:` comment names the rule (`needs-human: path-outside`, `size`, ...; the list is `RULES` in `tools/spec_guard.py`) and the PR has the `needs-human` label. Review it as any PR; merge it yourself or close it.

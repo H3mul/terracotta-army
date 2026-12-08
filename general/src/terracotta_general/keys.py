@@ -2,8 +2,8 @@
 
 Who counts as an operator is a deployment setting (`TG_OPERATOR_GITHUB_USERS`), not the approved
 policy: the first login that could approve a policy needs a key that already exists. Anyone who
-can add a key to one of those GitHub accounts can log in here, which is the same trust the device
-flow approval already places in the account (R6). A refresh that fails, or that yields no keys,
+can add a key to one of those GitHub accounts can log in here: the operator's GitHub account is the
+trust anchor (R6). A refresh that fails, or that yields no keys,
 leaves the previous file untouched so a GitHub outage cannot lock the operator out.
 """
 

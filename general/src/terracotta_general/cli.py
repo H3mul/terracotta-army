@@ -10,6 +10,7 @@ from typing import Annotated
 import httpx
 import typer
 import yaml
+from pydantic import ValidationError
 
 from terracotta_general.audit import AuditError, unfinished, verify
 from terracotta_general.lifecycle import digest
@@ -20,9 +21,9 @@ app = typer.Typer(no_args_is_help=True, add_completion=False, help="terracotta-g
 grant = typer.Typer(no_args_is_help=True, help="Request time-boxed repo access")
 policy = typer.Typer(no_args_is_help=True, help="Show and activate policy changes")
 keys = typer.Typer(no_args_is_help=True, help="Operator SSH keys from GitHub")
-onboard = typer.Typer(no_args_is_help=True, help="Onboard repos for unattended agent pushes to ta/**")
+onboard = typer.Typer(no_args_is_help=True, help="Repo-onboard repos for unattended agent pushes to ta/**")
 app.add_typer(grant, name="grant")
-app.add_typer(onboard, name="onboard")
+app.add_typer(onboard, name="repo-onboard")
 app.add_typer(policy, name="policy")
 app.add_typer(keys, name="keys")
 
@@ -59,6 +60,13 @@ def call(method: str, path: str, **kw) -> dict:
 
 
 @app.command()
+def gate() -> None:
+    """Run the git gate (private repos in write.push.gate push through it; configured by TG_* environment variables)."""
+    from terracotta_general.gate.daemon import main
+    main()
+
+
+@app.command()
 def serve() -> None:
     """Run the daemon (configured by TG_* environment variables)."""
     from terracotta_general.daemon import main
@@ -81,16 +89,16 @@ def status() -> None:
         typer.echo(f"audit: {out['audit']['records']} records, last hash {out['audit']['last'][:16]}")
     imp = out.get("implied", {})
     for login, sel in sorted(out.get("installations", {}).items()):
-        broad = sel == "all" and (imp.get("read") or imp.get("write"))
+        broad = sel == "all" and imp.get("read")
         typer.echo(f"reader App on {login}: {sel or 'unknown'} repositories"
                    + ("  <- WARNING: every repo of the account, now and later, counts as installed" if broad else ""))
-    if imp.get("read") or imp.get("write"):
-        typer.echo("implied by installation: " + ", ".join(k for k in ("read", "write") if imp.get(k)))
+    if imp.get("read"):
+        typer.echo("implied by installation: read")
     for w in out.get("app_warnings", []):
         typer.echo(f"APP SETUP: {w}")
     push = out.get("push", {})
     if push.get("enabled"):
-        typer.echo(f"push tier: on ({len(push['tokens'])} live token(s)); onboard {'available' if push.get('onboard') else 'needs the Admin App'}")
+        typer.echo(f"push tier: on ({len(push['tokens'])} live token(s)); repo-onboard: local gh (scripts/repo-onboard.sh)")
         for t in push["tokens"]:
             typer.echo(f"  {t['repo']}  {max(0, int(t['expires'] - time.time())) // 60}m left")
     else:
@@ -116,105 +124,50 @@ def grant_read(repo: Repo, ttl: Ttl = "") -> None:
     typer.echo(f"granted read on {out['repo']} for {out['ttl'] // 60}m (request {out['id']})")
 
 
-EXIT_DENIED, EXIT_EXPIRED = 3, 4
-POLL = 2.0  # seconds between asking the daemon whether the phone approved
-
-
-def write_flow(repo: str, ttl: str) -> None:
-    """Start the device flow, show the code, wait for the daemon to report. Exits 0, 3 (denied), 4 (expired)."""
-    out = call("POST", "/admin/grant", json={"repo": repo, "level": "write", "ttl": ttl})
-    typer.echo(f"On your phone open {out['verification_uri']} and enter {out['user_code']}")
-    typer.echo(f"(check that GitHub names the writer App; waiting up to {out['expires_in'] // 60} min)")
-    end = time.time() + out["expires_in"] + 15
-    while time.time() < end:
-        st = call("GET", f"/admin/grant/{out['id']}")
-        if st["state"] == "approved":
-            typer.echo(f"granted write on {st['repo']} for {st['ttl'] // 60}m (request {st['id']})")
-            return
-        if st["state"] != "pending":
-            why = st["reason"] or st["state"]
-            typer.echo(f"not granted: {why}", err=True)
-            raise typer.Exit({"device-denied": EXIT_DENIED, "device-expired": EXIT_EXPIRED}.get(why, 1))
-        time.sleep(POLL)
-    typer.echo("not granted: timed out waiting for the daemon", err=True)
-    raise typer.Exit(EXIT_EXPIRED)
-
-
-@grant.command("write")
-def grant_write(repo: Repo, ttl: Ttl = "") -> None:
-    """Device flow on your phone, then a write token for this one repo."""
-    if ttl:
-        try:
-            parse_ttl(ttl)
-        except ValueError as e:
-            raise typer.BadParameter(str(e)) from e
-    write_flow(repo, ttl)
-
-
 @onboard.command("list")
 def harden_list() -> None:
     """Every repo the Pusher App is installed on, and whether it is confined."""
-    for r in call("GET", "/admin/onboard/list")["repos"]:
+    for r in call("GET", "/admin/repo-onboard/list")["repos"]:
         typer.echo(f"{r['repo']:40} {r['state']}")
 
 
 @onboard.command("check")
 def harden_check(repos: Repos) -> None:
-    """Dry run: what `onboard apply` would change for these repos (no login)."""
-    for out in call("POST", "/admin/onboard", json={"repos": repos, "apply": False})["repos"]:
+    """Read-only: where these repos stand and what scripts/repo-onboard.sh would change."""
+    for out in call("POST", "/admin/repo-onboard", json={"repos": repos, "apply": False})["repos"]:
         repo = out["repo"]
         typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT yet in write.push.allow: ' + out['why']}")
-        typer.echo(f"  rulesets now: {', '.join(out['have']) or 'none'}; apply writes: {', '.join(out['will_write'])}")
+        if out.get("kind") == "gate":
+            typer.echo("  profile: gate (private repo without rulesets: no rulesets are written, the git gate enforces ta/** "
+                       "for pushes; nothing at GitHub does)")
+            typer.echo("  to onboard or repair: scripts/repo-onboard.sh " + repo + " --gate (your own gh login)")
+            typer.echo("  Pusher App: " + ("installed" if out["pusher_installed"] else "not installed yet (the script adds it)"))
+            for f in out["ci"]:
+                typer.echo(f"  CI exposure: {f}" + ("  (accepted by policy)" if out["ci_accepted"] else ""))
+            continue
+        if out.get("kind", "standard") != "standard":
+            typer.echo(f"  profile: {out['kind']} (admin bypass in pull-request mode only; "
+                       + ("static-only CI" if out["kind"] == "critical" else "agent-paths check required") + ")")
+        typer.echo("  to onboard or repair: scripts/repo-onboard.sh " + repo + " (your own gh login; the broker only checks)")
+        typer.echo(f"  rulesets now: {', '.join(out['have']) or 'none'}; the script writes: {', '.join(out['will_write'])}")
         typer.echo("  confined: " + ("yes" if out["confined"] is None else f"no, {out['confined']}"))
-        typer.echo("  Apps: " + (f"apply adds the Admin App if missing, and the Pusher App once confined "
-                                 f"({'Pusher already installed' if out['pusher_installed'] else 'Pusher not installed yet'})"
-                                 if out["auto_install"] else "auto_install is off: install the Admin and Pusher Apps yourself"))
+        typer.echo("  Pusher App: " + ("installed" if out["pusher_installed"] else "not installed yet (the script adds it once confined)"))
         if out["branches"]:
             typer.echo(f"  branches that become admin-only: {', '.join(out['branches'][:20])}")
         for f in out["ci"]:
             typer.echo(f"  CI exposure: {f}" + ("  (accepted by policy)" if out["ci_accepted"] else ""))
         if out["ci"] and not out["ci_accepted"]:
-            typer.echo("    onboard cannot fix this: add `branches-ignore: ['ta/**']` to those workflows, or accept it in ta-policy")
-
-
-@onboard.command("apply")
-def harden_apply(repos: Repos) -> None:
-    """Onboard repos for unattended agent pushes: one phone login for the whole list."""
-    out = call("POST", "/admin/onboard", json={"repos": repos, "apply": True})
-    typer.echo(f"Onboarding {len(out['repos'])} repo(s) for unattended agent pushes to ta/**:")
-    for r in out["repos"]:
-        typer.echo(f"  - {r}")
-    typer.echo("Approving the login lets the broker, for each repo:")
-    typer.echo("  - install the Admin App (and, once the rulesets are confined, the Pusher App) on it if missing")
-    typer.echo("  - write the rulesets ta-confinement and ta-confinement-tags: agents may then push only ta/**;")
-    typer.echo("    main, tags and every other branch stay admin-only")
-    pr = out.get("policy_repo")
-    typer.echo(f"and once: open ONE pull request on {pr} adding them to write.push.allow (merging it turns pushes on)" if pr
-               else "(no policy repo is configured, so no policy PR: add the repos to write.push.allow yourself)")
-    typer.echo(f"On your phone open {out['verification_uri']} and enter {out['user_code']}")
-    typer.echo(f"(check that GitHub names the Admin App; waiting up to {out['expires_in'] // 60} min)")
-    end = time.time() + out["expires_in"] + 15
-    while time.time() < end:
-        st = call("GET", f"/admin/onboard/{out['id']}")
-        if st["state"] != "pending":
-            for r, text in st["results"].items():
-                typer.echo(f"  {r}: {text}")
-            typer.echo(("done: " if st["state"] == "done" else "not onboarded: ") + st["reason"], err=st["state"] != "done")
-            good = st["state"] == "done" and all(t.startswith("hardened") for t in st["results"].values())
-            raise typer.Exit(0 if good else 1)
-        time.sleep(POLL)
-    typer.echo("not onboarded: timed out waiting for the daemon", err=True)
-    raise typer.Exit(EXIT_EXPIRED)
+            typer.echo("    onboarding does not fix this: add `branches-ignore: ['ta/**']` to those workflows, or accept it in ta-policy")
 
 
 @onboard.command("template")
 def harden_template() -> None:
-    """The ruleset JSON `onboard` writes, from the live policy profile (for scripts/onboard.sh)."""
-    typer.echo(json.dumps(call("GET", "/admin/onboard/template")["rulesets"], indent=2))
+    """The ruleset JSON `repo-onboard` writes, from the live policy profile (what scripts/repo-onboard.sh writes)."""
+    typer.echo(json.dumps(call("GET", "/admin/repo-onboard/template")["rulesets"], indent=2))
 
 
 @app.command()
-def revoke(repo: Repo, level: str = typer.Argument("", help="read or write; empty = both")) -> None:
+def revoke(repo: Repo, level: str = typer.Argument("", help="read or push; empty = both")) -> None:
     """Revoke grants now."""
     out = call("POST", "/admin/revoke", json={"repo": repo, "level": level})
     typer.echo(f"revoked {out['revoked']} grant(s) on {repo}")
@@ -224,7 +177,7 @@ def revoke(repo: Repo, level: str = typer.Argument("", help="read or write; empt
 def check(repo: Repo) -> None:
     """Why this repo is allowed or denied."""
     out = call("GET", "/admin/check", params={"repo": repo})
-    for k in ("standing", "read", "write"):
+    for k in ("standing", "read"):
         typer.echo(f"{k:9} {out[k]}")
     typer.echo(f"protection {out['protection']}")
     typer.echo(f"push      {out.get('push', 'off')}")
@@ -236,8 +189,8 @@ def check(repo: Repo) -> None:
 
 
 @app.command()
-def setup(repo: Repo, write: bool = False) -> None:
-    """Grant what is needed, then print the sandbox clone command."""
+def setup(repo: Repo) -> None:
+    """Grant read if needed, then print the sandbox clone command (writes: repo-onboard the repo, or push it yourself)."""
     out = call("GET", "/admin/check", params={"repo": repo})
     ok, active = out["allowed"], {a["level"] for a in out["active"]}
     if ok["standing"]:
@@ -250,14 +203,6 @@ def setup(repo: Repo, write: bool = False) -> None:
     else:
         typer.echo(f"not readable: {out['read']}", err=True)
         raise typer.Exit(1)
-    if write:
-        if "write" in active:
-            typer.echo(f"write: {repo} already has an active write grant")
-        elif ok["write"]:
-            write_flow(repo, "")
-        else:
-            typer.echo(f"write refused: {out['write']}", err=True)
-            raise typer.Exit(1)
     typer.echo(f"\nin the sandbox: ws clone {repo}")
 
 
@@ -309,7 +254,9 @@ def policy_check(file: Path) -> None:
     try:
         pol = Policy.load(file.read_text())
     except (OSError, ValueError, yaml.YAMLError) as e:  # pydantic's ValidationError is a ValueError
-        typer.echo(f"invalid policy: {str(e).splitlines()[0]}", err=True)
+        why = ("; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg'].removeprefix('Value error, ')}" for x in e.errors()[:3])
+               if isinstance(e, ValidationError) else str(e).splitlines()[0])
+        typer.echo(f"invalid policy: {why}", err=True)
         raise typer.Exit(1) from None
     typer.echo(f"ok: {digest(pol)}")
 

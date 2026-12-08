@@ -31,6 +31,9 @@ RECHECK = 900.0  # seconds a confinement result is trusted while a token is live
 REMINT_BEFORE = 600.0
 DAY = 86400
 CLI = "terracotta-general"
+# The fixed first line a CI merger leaves on a pull request (ta-spec-submissions D4); nothing else in a comment is read.
+SPEC_MERGE = re.compile(r"spec-merge: (merged|needs-human|failed)(?:: ([a-z0-9-]{1,40}|HTTP \d{3}))?")
+WATCH_FOR = 7 * DAY
 
 
 def _in_ns(branch: str, namespace: str) -> bool:
@@ -53,6 +56,7 @@ class PushGrants:
         self._spent: deque[tuple[float, str]] = deque()  # (when, repo) of each mint in the last day
         self._notices: dict[str, tuple[str, str]] = {}  # id -> (text, channel), newest last; the controller posts each id once
         self._unconfined: set[str] = set()  # repos with an open not-confined notice
+        self._watch: dict[tuple[str, int], float] = {}  # ci_merge PRs announced, waiting for an outcome -> since
 
     # --- looking at a repo --------------------------------------------------------------------
 
@@ -64,12 +68,17 @@ class PushGrants:
         tok = await self._app.installation_token(inst, [repo.split("/", 1)[1]], CHECK_PERMS)
         try:
             req, ns = self._app.requester(tok), pol.write.push.profile.namespace
+            kind = pol.push_kind(repo)
+            hidden_ok = pol.push_eligible(repo).allowed  # exact names only (loader): the PR that listed it is the check
             rulesets = await ruleset.fetch(req, repo)
-            found = ruleset.ci_findings(await ruleset.workflows(req, repo), ns)
+            files = await ruleset.workflows(req, repo)
+            found = (ruleset.ci_findings(files, ns) if kind == "standard"
+                     else ruleset.static_findings(files, pol.write.push.static_workflows.get(repo.lower(), []), ns) if kind == "critical"
+                     else ruleset.ci_findings(files, ns))
             default = (await req("GET", f"/repos/{repo}")).json().get("default_branch")
             br = await req("GET", f"/repos/{repo}/branches?per_page=100")
             names = [b["name"] for b in br.json()] if br.status_code == 200 else []
-            return {"confined": ruleset.confined(pol.write.push.profile, rulesets), "ci": found,
+            return {"confined": ruleset.confined(pol.write.push.profile, rulesets, hidden_ok, kind), "ci": found,
                     "rulesets": sorted(r.get("name", "") for r in rulesets),
                     "branches": [n for n in names if n != default and not _in_ns(n, ns)]}
         finally:
@@ -87,7 +96,7 @@ class PushGrants:
             return "cannot verify: unexpected GitHub answer"
         if s["confined"]:
             return s["confined"]
-        if s["ci"] and not pol.ci_accepted(repo):
+        if s["ci"] and (pol.push_kind(repo) == "critical" or not pol.ci_accepted(repo)):  # critical CI is never accepted
             return f"ci-exposed: {s['ci'][0]}" + (f" (+{len(s['ci']) - 1} more)" if len(s["ci"]) > 1 else "")
         return None
 
@@ -107,7 +116,7 @@ class PushGrants:
             raise
 
     async def installed_repos(self) -> list[str]:
-        """owner/name of every repo the Pusher App is installed on (the candidates for `onboard`)."""
+        """owner/name of every repo the Pusher App is installed on (the candidates for `repo-onboard`)."""
         out: list[str] = []
         for inst in await self._app.installations():
             if inst.suspended:
@@ -125,6 +134,16 @@ class PushGrants:
         if not d.allowed:
             return f"not eligible: {d.reason}"
         return "eligible and confined" if (why := await self.assess(repo)) is None else f"eligible, but not confined: {why}"
+
+    async def eligibility(self, repo: str) -> tuple[bool, str]:
+        """The mint's own checks without a token (`ta-v1-scope-reset` A2): (ok, reason). Reasons are fixed words, never GitHub text."""
+        repo = repo.lower()
+        if self._paused():
+            return False, "stopped"
+        d = self._policy().push_eligible(repo)
+        if not d.allowed:
+            return False, "not_listed" if d.reason.startswith(("no write.push.allow", "critical repo: needs")) else "denied"
+        return (True, "ok") if await self.assess(repo) is None else (False, "not_confined")
 
     # --- serving ------------------------------------------------------------------------------
 
@@ -147,10 +166,10 @@ class PushGrants:
         """Post a pull-request link to chat. "" on success, else the reason. The sandbox names only a repo and a
         number: the broker reads the PR itself, so the text and the link are GitHub's, never the sandbox's."""
         repo, pol = repo.lower(), self._policy()
-        if not pol.push_eligible(repo).allowed:
+        if not (pol.push_eligible(repo).allowed or pol.gate_eligible(repo).allowed):
             return "not a push-tier repo"
         nid = f"pr-{repo}-{number}"
-        if nid in self._notices:
+        if nid in self._notices or (repo, number) in self._watch:
             return ""
         try:
             inst = await self._app.installation_for_repo(repo)
@@ -170,6 +189,11 @@ class PushGrants:
         finally:
             with contextlib.suppress(GitHubError):
                 await self._app.revoke(tok)
+        if pol.ci_merge(repo):  # nothing for a human to do unless the merger says so (watched in sweep)
+            self._watch[(repo, number)] = self._clock()
+            while len(self._watch) > 50:
+                del self._watch[next(iter(self._watch))]
+            return ""
         self._notice(nid, f"Pull request ready for review in {repo}: {title} https://github.com/{repo}/pull/{number}",
                      pol.notify_channel(repo))
         self._audit.write("notify", repo=repo, level="push", state="posted", reason=f"pr {number}")
@@ -202,7 +226,7 @@ class PushGrants:
             self._audit.write("denied", repo=repo, level="push", caller=caller, reason=why[:200])
             if repo not in self._unconfined:
                 self._unconfined.add(repo)
-                self._notice(f"nc-{repo}", f"Push to {repo} was refused: {why}. Fix: {CLI} onboard apply {repo}")
+                self._notice(f"nc-{repo}", f"Push to {repo} was refused: {why}. Fix: scripts/repo-onboard.sh {repo}")
             return None, why
         self._unconfined.discard(repo)
         self._notices.pop(f"nc-{repo}", None)
@@ -234,7 +258,7 @@ class PushGrants:
         self._audit.write("ruleset-drift", repo=repo, level="push", reason=why[:200])
         if repo not in self._unconfined:
             self._unconfined.add(repo)
-            self._notice(f"nc-{repo}", f"Push token for {repo} revoked: {why}. Fix: {CLI} onboard apply {repo}")
+            self._notice(f"nc-{repo}", f"Push token for {repo} revoked: {why}. Fix: scripts/repo-onboard.sh {repo}")
 
     async def revoke(self, repo: str, caller: str = "operator") -> int:
         h = self._held.pop(repo.lower(), None)
@@ -252,6 +276,57 @@ class PushGrants:
     def outstanding(self) -> int:
         return self._ledger.pending()
 
+    async def pr_status(self, repo: str, number: int) -> dict | None:
+        """Where a spec PR stands: {"state": pending|merged|needs-human|failed|closed, "rule"}; None if it cannot be read
+        or is not a namespace PR on an eligible repo. Only the fixed `spec-merge:` first line of a comment by a repo
+        owner/member user (not a bot) counts, then the `needs-human` label; GitHub's own `merged` flag decides merged."""
+        repo, pol = repo.lower(), self._policy()
+        if not (pol.push_eligible(repo).allowed or pol.gate_eligible(repo).allowed):
+            return None
+        try:
+            inst = await self._app.installation_for_repo(repo)
+            tok = await self._app.installation_token(inst, [repo.split("/", 1)[1]], {"pull_requests": "read", "metadata": "read"})
+        except GitHubError:
+            return None
+        try:
+            call = self._app.requester(tok)
+            r = await call("GET", f"/repos/{repo}/pulls/{number}")
+            pr = r.json() if r.status_code == 200 else {}
+            if (not _in_ns(str(pr["head"]["ref"]), pol.write.push.profile.namespace)
+                    or str(pr["head"]["repo"]["full_name"]).lower() != repo):
+                return None
+            if pr.get("merged"):
+                return {"state": "merged", "rule": ""}
+            if pr.get("state") != "open":
+                return {"state": "closed", "rule": ""}
+            r = await call("GET", f"/repos/{repo}/issues/{number}/comments?per_page=100")  # ponytail: first 100 comments, paginate if a PR ever has more
+            for c in reversed(r.json() if r.status_code == 200 else []):
+                m = SPEC_MERGE.fullmatch(str(c.get("body", "")).split("\n", 1)[0].strip())
+                if m and c["user"]["type"] == "User" and c.get("author_association") in ("OWNER", "MEMBER"):
+                    return {"state": m[1], "rule": m[2] or ""}
+            if any(x.get("name") == "needs-human" for x in pr.get("labels", [])):
+                return {"state": "needs-human", "rule": ""}
+            return {"state": "pending", "rule": ""}
+        except (KeyError, TypeError, ValueError, AttributeError, GitHubError):
+            return None
+        finally:
+            with contextlib.suppress(GitHubError):
+                await self._app.revoke(tok)
+
+    async def _watch_prs(self) -> None:
+        for (repo, n), since in list(self._watch.items()):
+            st = await self.pr_status(repo, n)
+            if st is None or st["state"] == "pending":
+                if self._clock() - since > WATCH_FOR or (st is None and not self._policy().ci_merge(repo)):
+                    del self._watch[(repo, n)]
+                continue
+            del self._watch[(repo, n)]
+            if st["state"] != "merged":
+                why = f" ({st['rule']})" if st["rule"] else ""
+                self._notice(f"pr-{repo}-{n}", f"Pull request needs a human in {repo}: {st['state']}{why} https://github.com/{repo}/pull/{n}",
+                             self._policy().notify_channel(repo))
+                self._audit.write("notify", repo=repo, level="push", state="posted", reason=f"pr {n} {st['state']}")
+
     def status(self) -> list[dict]:
         return [{"repo": r, "expires": int(h.token.expires_at), "checked": int(h.checked)} for r, h in self._held.items()]
 
@@ -265,6 +340,7 @@ class PushGrants:
                     await self._drift(repo, why)
                 else:
                     h.checked = self._clock()
+        await self._watch_prs()
         await self._ledger.sweep()
 
     async def run(self, every: float = 60.0) -> None:

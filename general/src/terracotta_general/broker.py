@@ -17,7 +17,6 @@ from terracotta_general.policy import Policy
 from terracotta_general.pushes import PushGrants
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import StandingRead
-from terracotta_general.writes import WriteGrants
 
 
 @dataclass
@@ -31,11 +30,10 @@ class Broker:
     grants: Grants | None = None
     life: Lifecycle | None = None
     app: App | None = None  # the reader App, for suspending installations
-    writes: WriteGrants | None = None  # None until the writer App is configured
     keys: KeyRefresher | None = None  # None unless operator GitHub users are configured
     controller_identity: str | None = None  # None: /c/v1 refuses everyone
     pusher: App | None = None  # the Pusher App (has the key); None unless configured
     pushes: PushGrants | None = None  # the unattended push tier
-    hardens: Hardens | None = None  # needs both the Admin App and the Pusher App
+    hardens: Hardens | None = None  # needs the Pusher App (onboarding runs on the operator's own gh token)
     watch: Watch | None = None  # runtime feedback on the Apps' setup
     refusals: list[int] = field(default_factory=lambda: [0, 0, 0])  # [minute, audited this minute, suppressed]

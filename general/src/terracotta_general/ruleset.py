@@ -28,7 +28,7 @@ Request = Callable[..., Awaitable[httpx.Response]]  # (method, path, **kw) with 
 
 def build(profile: Profile) -> list[dict]:
     """The two rulesets (branches, tags) for a profile: everything outside the namespace is locked."""
-    bypass = ([{"actor_id": ADMIN_ROLE, "actor_type": "RepositoryRole", "bypass_mode": "always"}]
+    bypass = ([{"actor_id": ADMIN_ROLE, "actor_type": "RepositoryRole", "bypass_mode": profile.bypass_mode}]
               if profile.bypass_admin else [])
     ns = f"refs/heads/{profile.namespace}"
     return [
@@ -41,12 +41,30 @@ def build(profile: Profile) -> list[dict]:
     ]
 
 
-def _bypass_ok(rs: dict, profile: Profile) -> bool:
+# The admin role is accepted in either mode: repos onboarded before OQ1 carry `always`, and the sweep (ta-policy), not the mint, reports it.
+# The critical and policy kinds (D20, D22b) accept it in pull-request mode only: a direct push to the default branch stays refused for everyone.
+def _bypass_ok(rs: dict, profile: Profile, hidden_ok: bool = False, kind: str = "standard") -> bool:
     actors = rs.get("bypass_actors")
     if not isinstance(actors, list):
-        return False  # not shown to us: cannot tell whether the bot may bypass
+        return hidden_ok  # not shown to the Pusher's token: accepted only for a repo the operator named in policy (the onboarding tool verified it)
     return all(profile.bypass_admin and a.get("actor_type") == "RepositoryRole" and a.get("actor_id") == ADMIN_ROLE
-               for a in actors)
+               and (kind == "standard" or a.get("bypass_mode") == "pull_request") for a in actors)
+
+
+PATHS_CHECK = "agent-paths"
+
+
+def _requires_paths_check(rulesets: list[dict]) -> bool:
+    for rs in rulesets:
+        inc = ((rs.get("conditions") or {}).get("ref_name") or {}).get("include") or []
+        if rs.get("enforcement") != "active" or rs.get("target") != "branch" or not ({"~DEFAULT_BRANCH", "~ALL"} & set(inc)):
+            continue
+        for r in rs.get("rules") or []:
+            if isinstance(r, dict) and r.get("type") == "required_status_checks" and any(
+                    isinstance(c, dict) and c.get("context") == PATHS_CHECK
+                    for c in (r.get("parameters") or {}).get("required_status_checks") or []):
+                return True
+    return False
 
 
 def _covers(rs: dict, target: str, needed: set[str], excluded: set[str]) -> bool:
@@ -57,15 +75,20 @@ def _covers(rs: dict, target: str, needed: set[str], excluded: set[str]) -> bool
             and needed <= types)
 
 
-def confined(profile: Profile, rulesets: list[dict]) -> str | None:
-    """None if the bot is kept inside the namespace; else the plain reason it is not."""
+def confined(profile: Profile, rulesets: list[dict], hidden_ok: bool = False, kind: str = "standard") -> str | None:
+    """None if the bot is kept inside the namespace; else the plain reason it is not. `hidden_ok`: the repo is named in write.push.allow (the operator
+    verified its bypass lists when onboarding it), so a list the Pusher's token cannot see is accepted (a visible one is
+    still checked)."""
     ns = f"refs/heads/{profile.namespace}"
     for what, target, needed, excluded in (("branches", "branch", BRANCH_RULES, {ns}), ("tags", "tag", TAG_RULES, set())):
         hits = [r for r in rulesets if _covers(r, target, needed, excluded)]
         if not hits:
             return f"no active ruleset locks {what} outside {profile.namespace}"
-        if not any(_bypass_ok(r, profile) for r in hits):
-            return f"the {what} ruleset lets something other than the admin role bypass it (or hides who can)"
+        if not any(_bypass_ok(r, profile, hidden_ok, kind) for r in hits):
+            return (f"the {what} ruleset lets something other than the admin role bypass it (or hides who can)"
+                    + (", or its bypass is not pull-request mode" if kind != "standard" else ""))
+    if kind == "policy" and not _requires_paths_check(rulesets):
+        return f"the policy remote must require the `{PATHS_CHECK}` status check on its default branch"
     return None
 
 
@@ -81,16 +104,6 @@ async def fetch(request: Request, repo: str) -> list[dict]:
             raise GitHubError("github-refused")
         out.append(d.json())
     return out
-
-
-async def apply(request: Request, repo: str, profile: Profile) -> None:
-    """Create or update the two rulesets by name (needs an administration token)."""
-    have = {s["name"]: int(s["id"]) for s in await fetch_names(request, repo)}
-    for body in build(profile):
-        rid = have.get(body["name"])
-        r = await request("PUT" if rid else "POST", f"/repos/{repo}/rulesets" + (f"/{rid}" if rid else ""), json=body)
-        if r.status_code not in (200, 201):
-            raise GitHubError("github-refused")
 
 
 async def fetch_names(request: Request, repo: str) -> list[dict]:
@@ -136,6 +149,34 @@ def ci_findings(files: dict[str, str], namespace: str = "ta/**") -> list[str]:
             if "tags" in cfg and only is None and ign is None:
                 continue  # tag-only trigger: a branch push does not run it
             out.append(f"{name}: push runs on {namespace} with secrets")
+    return out
+
+
+def static_findings(files: dict[str, str], static: list[str], namespace: str = "ta/**") -> list[str]:
+    """Critical repos (D20): every workflow that would fire for an agent push to the namespace, or a PR from it, must be
+    one the policy lists as static (lint, schema, dry run). Secrets or not: builds and tests run only after the human merge."""
+    sample, ok, out = namespace.removesuffix("**") + "x", {s.lower() for s in static}, []
+    for name, text in sorted(files.items()):
+        if name.rsplit("/", 1)[-1].lower() in ok or name.lower() in ok:
+            continue
+        try:
+            doc = yaml.safe_load(text) or {}
+            on = doc.get("on", doc.get(True)) if isinstance(doc, dict) else None
+        except yaml.YAMLError:
+            out.append(f"{name}: unparseable, cannot tell")
+            continue
+        trig: dict[str, Any] = ({on: {}} if isinstance(on, str) else {k: {} for k in on} if isinstance(on, list)
+                                else {k: v or {} for k, v in on.items()} if isinstance(on, dict) else {})
+        fires = bool({"pull_request", "pull_request_target"} & set(trig))  # a PR from the namespace: the head cannot be filtered
+        if "push" in trig:
+            cfg = trig["push"] if isinstance(trig["push"], dict) else {}
+            ign, only = cfg.get("branches-ignore"), cfg.get("branches")
+            skipped = ((only is not None and not any(_glob(p).fullmatch(sample) for p in only))
+                       or bool(ign and any(_glob(p).fullmatch(sample) for p in ign))
+                       or ("tags" in cfg and only is None and ign is None))
+            fires = fires or not skipped
+        if fires:
+            out.append(f"{name}: runs for {namespace} and is not in write.push.static_workflows")
     return out
 
 

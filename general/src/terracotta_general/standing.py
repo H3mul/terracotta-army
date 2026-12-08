@@ -110,7 +110,7 @@ class StandingRead:
             try:
                 await self.refresh()
                 delay = max(30.0, self.next_refresh_in())
-                if self._policy().read.implied or self._policy().write.implied:
+                if self._policy().read.implied:
                     delay = min(delay, RESCAN)  # a newly installed repo should show up within minutes
             except GitHubError as e:
                 self._audit.write("refused", level="standing", reason=str(e))

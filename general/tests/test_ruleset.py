@@ -88,3 +88,12 @@ def test_ci_lint_ignores_workflows_without_secrets():
 
 def test_ci_lint_unparseable_is_a_finding():
     assert "unparseable" in ruleset.ci_findings({"w.yml": "on: [\nsecrets.X"})[0]
+
+
+def test_new_rulesets_default_to_pull_request_bypass_and_always_is_an_opt_in():
+    rs = ruleset.build(Profile())
+    assert {a["bypass_mode"] for r in rs for a in r["bypass_actors"]} == {"pull_request"}  # OQ1
+    always = ruleset.build(Profile(bypass_mode="always"))
+    assert {a["bypass_mode"] for r in always for a in r["bypass_actors"]} == {"always"}
+    # both modes confine: repos onboarded before OQ1 carry `always`; the sweep reports that, the mint does not refuse it
+    assert ruleset.confined(Profile(), rs) is None and ruleset.confined(Profile(), always) is None

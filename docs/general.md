@@ -5,7 +5,11 @@ who will operate it, review it, or build on it. Setup steps are in [runbook.md](
 API is in [`contract/openapi.yaml`](../contract/openapi.yaml). This page is about the workspace
 sandbox, its only caller today.
 
-Last checked against the code: 2026-12-05. Things marked **planned** are specified but not built.
+Last checked against the code: 2026-12-06 (D22: no Admin App, no approved write tier). Things marked **planned** are specified but not built.
+
+## Words
+
+"Onboard" is never used alone. **Repo onboarding** makes a repo Pusher-capable (rulesets, App installs, an exact `write.push.allow` entry; the user's step, `scripts/repo-onboard.sh`). **App onboarding** is forking, packaging, deploying and registering an application (`ta-app-onboarding`). **Capability onboarding** is the checklist that turns a new workflow proposal into a merged policy PR (`ta-capability-onboarding`).
 
 ## 1. Purpose
 
@@ -40,8 +44,8 @@ the operator reaches it over SSH, and the sandbox can only ask.
  sandbox pod (untrusted)                    broker pod (trusted)                      GitHub
  ┌──────────────────────┐   HTTP 8080      ┌───────────────────────────┐
  │ git ──► credential   │ ───────────────► │ serve (daemon)            │ ──► reader App: 1 h read tokens
- │        helper        │  SA token        │  sandbox API  (TCP)       │ ──► writer App: device flow,
- │ ws tool              │  (TokenReview)   │  admin API    (unix sock) │     scoped write token
+ │        helper        │  SA token        │  sandbox API  (TCP)       │ ──► pusher App: 1 h push tokens
+ │ ws tool              │  (TokenReview)   │  admin API    (unix sock) │     for repo-onboarded repos
  └──────────────────────┘                  │  timers, audit, policy    │
                                            ├───────────────────────────┤
  operator (phone/desktop) ── SSH 2222 ───► │ sshd: forced command only │
@@ -56,9 +60,9 @@ the operator reaches it over SSH, and the sandbox can only ask.
   (`status`, `grant`, `revoke`, `check`, `setup`, `log`, `stop`, `resume`, `policy show`, `keys refresh`).
 - **Credential helper** (in the sandbox): `git` calls it for every request; it asks the broker, holds
   nothing, caches nothing, and prints the broker's hint on a denial.
-- **Two GitHub Apps** (blast radius): `reader` (contents and metadata read; its private key is in the
-  broker) and `writer` (contents write and pull requests; no key anywhere, only a client secret in the
-  broker; write exists only as a device-flow user token a human approves).
+- **Two GitHub Apps** (blast radius): `reader` (contents and metadata read) and `pusher` (contents and pull
+  requests write; never administration or workflows); both private keys are in the broker. There is no
+  approval-based write App: a repo that is not repo-onboarded is fetched from the workspace over SSH and pushed by the operator from their own machine.
 - **Policy repo** (`ta-policy`): the reviewed source of what is allowed. The broker applies a valid file
   as soon as it changes; a merge to the protected `main` is the approval.
 
@@ -69,7 +73,7 @@ the operator reaches it over SSH, and the sandbox can only ask.
 | Public repos | nobody | n/a | none, anonymous clone |
 | **Standing read** | the policy (git-reviewed allowlist) | permanent while allowed | 1 h installation token narrowed to the allowed repos, refreshed before expiry |
 | **Ad hoc read** (`grant read`) | the operator's SSH login | policy cap (e.g. 4 h) | narrowed to one repo, re-minted while the grant lives |
-| **Write** (`grant write`) | the operator's own GitHub login on the phone (device flow) | policy cap (e.g. 2 h) | scoped to one repo and minimal permissions; revoked at TTL |
+| **Push** (repo-onboarded repos) | onboarding (`scripts/repo-onboard.sh`) and the policy PR merge; no per-push approval | 1 h, re-minted | Pusher installation token, one repo, `contents`+`pull_requests`; only while the repo is confined |
 
 Rules that hold at every level: policy `deny` always wins; tokens are verified against the request and
 revoked unserved if broader; a repo outside policy is simply not served.
@@ -81,7 +85,7 @@ revoked unserved if broader; a repo outside policy is simply not served.
 | Component | Trust |
 |---|---|
 | Workspace sandbox | **Untrusted.** Assume prompt-injected or malicious code runs there. |
-| Broker | Trusted. Holds the reader App key and the writer client secret. |
+| Broker | Trusted. Holds the reader and Pusher App keys. |
 | Operator SSH keys and phone | Trusted for approval. A stolen unlocked phone is out of scope. |
 | GitHub | Trusted as identity and authorization provider. |
 | Policy repo `main` | Trusted: merging there changes live authority. |
@@ -101,11 +105,11 @@ Out of scope: a compromised cluster admin or node, a compromised GitHub.
 | # | Invariant | How it is enforced |
 |---|---|---|
 | I1 | No App key, client secret or standing write token exists in the sandbox. | Secrets mounted only in the broker pod; integration tests scan the sandbox disk and environment. |
-| I2 | The sandbox cannot approve or extend a grant. It may ask for a write approval on a repo policy already allows; only an operator GitHub login completes it. | Admin routes exist only on the unix socket; the sandbox API has no approve route; the finished login is checked against `TG_OPERATOR_GITHUB_USERS`; the broker's SSH port is not reachable from the sandbox. |
-| I3 | Write needs a fresh human approval per grant; grants are single-repo, time-boxed and revoked at TTL. | Request records: approved once, 5-minute approval window, scoped token, revoke at end. |
+| I2 | The sandbox cannot approve or extend a grant: no approval exists (D22). It may ask for a credential and announce a PR; it gets a token only for a repo policy and the repo's rulesets admit. | Admin routes exist only on the unix socket; the sandbox API has no approve or onboard route; the broker's SSH port is not reachable from the sandbox. |
+| I3 | A write token exists only for an repo-onboarded, confined repo: one repo, 1 h, bot confined to `ta/**`. Everything else is the operator's own push. | `PushGrants` mints only after `confined()`; drift revokes; refusals carry the hand-push hint. |
 | I4 | Sandbox read is exactly the policy allowlist plus active ad hoc grants. | Narrowed installation tokens; policy decision before every mint. |
 | I5 | Every token GitHub returns is checked against the request and revoked if broader. | Response verification after each mint. |
-| I6 | Egress is default-deny with an allowlist; no private ranges, other namespaces or API server. | Network policy (deployment) and the egress policy repo. |
+| I6 | Network scope is owned by Flux, static: no private ranges, other namespaces, node metadata or API server. | Cilium policies in the Flux repo (deployment). |
 | I8 | Policy from the policy repo applies automatically; an invalid file is rejected and the last good one kept; grants the new policy forbids are revoked, retried until done, and not served meanwhile. | `Lifecycle.reload` / `apply_policy`, serve-time checks; unit tests. |
 | I9 | Secrets never appear in logs. | Audit field allowlist, type checks, credential-shaped values refused. |
 | I10 | A restart leaves no extra access. | Grants and parent tokens are memory-only; the only live tokens kept on disk are scoped read and write tokens in 0600 files, revoked at startup. |
@@ -113,22 +117,19 @@ Out of scope: a compromised cluster admin or node, a compromised GitHub.
 ### Accepted and residual risks
 
 - **R1 Reader exposure.** The agent can read every allowlisted private repo and leak it through any allowed
-  egress (the LLM API at minimum). The control is a narrow allowlist.
-- **R2 Approval proves presence, not content.** Device-flow approval shows a human logged in, not which repo
-  or TTL; those come from the command typed over SSH, which prints them first. A prompt-injected agent with GitHub
-  egress could start its own device flow for the writer App and ask the operator to approve that code. Approve only
-  a code the broker printed on your own SSH session, and check the page names the writer App.
+  public hosts (the LLM API at minimum). The control is a narrow allowlist.
+- **R2 (retired, D22).** Device-flow approval no longer exists, so there is no approval to phish or spoof. The remaining human acts are the policy PR merge and onboarding with the operator's own `gh` token (R35).
 - **R3 No branch scoping.** A write token can push any branch of its repo. Each writable repo needs
   branch protection on its default branch; repos that cannot have it (private, free plan) stay read-only.
-- **R4 Broker compromise** exposes the reader key (read all installed repos) and the writer client secret
-  (revoke or narrow tokens, not mint). Separate namespace, minimal RBAC, network policy, non-root, sealed secrets.
+- **R4 Broker compromise** exposes the reader key (read all installed repos) and the Pusher key (push `ta/**` on
+  repo-onboarded repos). Separate namespace, minimal RBAC, network policy, non-root, sealed secrets.
 - **R5 Restart gap.** A scoped write token lives 8 h at GitHub whatever the grant TTL, so it is revoked, not left to
   expire; if GitHub is unreachable at that moment it stays live until a revoke succeeds or 8 h pass.
 - **R6 Operator key compromise.** Starts a grant and gets ad hoc read (capped by policy); write still needs the
   GitHub approval. Operator keys come from the operator's GitHub account, which already gates write.
 - **R7 LLM egress is a data path** and is always allowed.
 - **R16 Live policy.** A compromised merge to the policy repo changes authority at once. The control is that
-  repo's hardening: protected `main`, signed commits, permission diff, a human-gated environment for widening egress,
+  repo's hardening: protected `main`, signed commits, permission diff, 
   and a daily sweep.
 
 Full register, including the other services, is in the project's threat-model spec.
@@ -170,27 +171,11 @@ before expiry and revokes the old one.
 
 ### 6.4 Write
 
-1. Either the sandbox's `git push` starts the approval (the broker answers `202 pending`, the credential helper
-   waits and polls with the request id; repos policy allows or the reader installation implies, never a critical repo that is
-   not explicitly allowed and has an unprotected default branch; one open approval per repo, daily limits apply), or the operator runs `grant write owner/repo [ttl]` over SSH. The broker's `/c/v1/pending`
-   feed (controller identity only, read-only) exposes the verification URL and code as a broker-built card for the
-   controller to post to Mattermost; the sandbox is never shown the code.
-2. The operator opens the URL on their phone, signs in (2FA or passkey) and enters the code. Window: 5 minutes.
-   The broker then asks GitHub which login approved and refuses (`approver-not-operator`) unless it is one of
-   `TG_OPERATOR_GITHUB_USERS`, so a card leaked into a chat cannot be finished by anyone else.
-3. The broker gets a parent user token, checks with it that the Admin App is installed on the repo
-   (`writer-not-installed` otherwise), uses it once to mint a **scoped** token (one repo, minimal permissions),
-   verifies the response, then revokes the parent. The refresh token is never stored or logged.
-4. The sandbox's `git push` is rewritten to the `writer` identity; the helper serves the scoped token only to
-   that identity, only while the grant is approved.
-5. At the TTL, on `revoke`, on `stop`, or at startup, the token is revoked (retried with backoff, write-ahead
-   audited). A scoped token cannot be shortened below its 8 h, so revoke is the only way it ends early.
-
-CLI exit codes: approved 0, denied 3, expired 4.
+There is one automatic write route, the push tier (6.4a). A write request (`writer` identity) for a repo that is not repo-onboarded, not installed, not confined or not in `write.push.allow` is **refused at once** (403, no 202, no wait) with a hint: the agent stops and tells the user, who pushes the branch themselves with their own credentials from an SSH session into the workspace. The broker holds nothing for it. A repo policy forbids (`write.deny`, critical) says so instead. The approved tier (phone device flow, Admin App, `grant write`) was removed in D22.
 
 #### 6.4a The push tier (unattended, `ta-branch-confined-write`)
 
-A third App, the Pusher, holds a private key (the Admin App above has none). For a repo under `write.push.allow`
+The Pusher App holds a private key. For a repo under `write.push.allow`
 (never critical) the broker answers the `writer` credential request with a 1-hour, one-repo installation token
 (`contents` and `pull_requests` write, never `workflows` or `administration`) and **no approval**. GitHub cannot
 limit a token to a branch, so the repo must do it: before every mint, at every renewal and every 15 minutes, the
@@ -198,14 +183,39 @@ broker reads the repo's rulesets (`ruleset.confined`) and refuses unless every b
 locked, enforcement is active, and nothing but the repository admin role can bypass (the bot cannot). It also
 refuses a repo with a workflow that would run with secrets on a `ta/**` push, unless policy accepts it
 (`accept_ci`). Unverifiable means refused; a failed re-check revokes the token (`ruleset-drift`). A refused,
-policy-eligible repo falls back to the approved tier if `write.allow` admits it, and the controller posts the fix.
-`onboard list|check|apply|template` (operator only; formerly `harden`) takes up to 20 repos and one fresh login. Per repo: install the Admin
-App if missing, write the rulesets with a token narrowed to administration on that repo, install the Pusher App once confined; every token
-is revoked at once. Once per batch: a PR on the policy repo adding the repos to `write.push.allow` (merge = approval; the Apps are installed by hand) and one chat notice. `scripts/onboard.sh` is the same flow with the operator's own `gh` login. Tokens sit in `push-tokens.json` (0600) until revoked.
+policy-eligible repo gets the hand-push hint (6.4) and the controller posts the onboarding fix.
+Onboarding is manual and local (A14): `scripts/repo-onboard.sh` runs `ta-policy/tools/repo_onboard.py` with your own `gh` login (rulesets, read-back, Pusher and Reader installs, one policy PR; merge = approval). The broker never sees that token and has no onboarding writer; it only verifies confinement and follows policy. `repo-onboard list|check|template` are read-only. Tokens sit in `push-tokens.json` (0600) until revoked.
 The admin can still push `main`; the bot cannot push it or merge a pull request, so the PR merge is the boundary.
 
 `ws ci` reads the HEAD commit's check runs and statuses with the push token (needs `write.push.ci_read`), prints annotations and a bounded, sanitised log tail for failures; the log is fetched from GitHub's signed URL without the token. `ws pr` pushes a `ta/*` branch, opens the PR and calls `POST /v1/notify {kind, repo, number}`; the broker reads the PR from
 GitHub and the controller posts its link to the channel `notify.routes` selects for the repo.
+
+#### 6.4b The git gate (private repos without rulesets, `ta-git-gate`)
+
+A private repo on a GitHub plan without rulesets cannot confine the Pusher, so the push tier cannot serve it. For
+repos listed under `write.push.gate` (exact names, private, never critical, never also in `allow`) the same policy is
+enforced by a second service instead, `terracotta-general gate`: its own Deployment, the same image, mounting only
+the Pusher key and the policy file. The workspace holds **no** write credential for these repos: `ws clone` sets
+`remote.origin.pushurl` to `http://terracotta-gate:8081/git/<owner>/<repo>`, fetches still go to GitHub with the Reader token, and
+the workspace's identity token (through the credential helper) is its only credential at the gate.
+
+A push is a normal `git push`. The gate checks the caller (TokenReview), that the repo is in `write.push.gate` and
+private (asked of GitHub, cached 5 min), takes a per-repo lock, refreshes a **shallow, disposable** bare repo from GitHub, and runs
+`git receive-pack` on the client's pack in a subprocess that has no token (fsck on, size capped). Its `pre-receive` hook
+only forwards the ref commands over a per-request socket; the gate validates every command (`gate/validator.py`: only
+`refs/heads/ta/**` may be created, updated, force-pushed or deleted; the default branch, other branches, tags and every
+other ref are refused; one bad ref refuses the whole push) and builds **its own** refspec, never the client's. It mints a
+one-repo Pusher token, pushes with a compare-and-swap on the value the client saw (so a branch a human moved is never
+overwritten), revokes the token, and answers: a refusal from the gate or from GitHub rejects the client's push with
+`remote: gate: ...` lines. Every ref command is written to the gate's own hash-chained audit log (`gate-push`, `gate-refused`
+with the rule id, `gate-upstream-refused`, `gate-evict`, `gate-pr`), in the broker's format.
+
+`ws pr` opens the pull request through the gate (`POST /v1/pr`; the head must be a `ta/**` branch the gate pushed in the
+last 24 hours, the base is the default branch). There is no merge call; for the spec repo `spec-merge` merges (A10).
+The cache is an LRU of bare repos under `TG_GATE_CACHE_MAX` (default 20 GiB, evicted to 90%, a repo over 5 GiB refused);
+nothing in it is authoritative. **The gate is the only barrier on these repos**: a validator bug or a leaked Pusher key writes
+wherever the Pusher is installed. That is why it serves only repos that cannot have rulesets, never critical ones, and
+why policy support is gated by tests (the policy-coverage check, `tests/hygiene/test_policy_coverage.py`).
 
 ### 6.5 Policy
 
@@ -226,7 +236,7 @@ offline with the same loader; the policy repo's CI runs it before a merge is pos
 `stop` sets a persisted flag first (so an outage cannot leave serving open), then revokes every token, drops
 standing tokens, and suspends the Apps' installations (suspension also kills tokens issued earlier). It reports
 `INCOMPLETE` if anything failed and is safe to repeat. The flag survives restarts. `resume` lifts it and
-unsuspends; it stays stopped if an unsuspend fails. Needs only the SSH key; write still needs a fresh approval.
+unsuspends; it stays stopped if an unsuspend fails. Needs only the SSH key; pushes to repo-onboarded repos stop being served.
 
 ### 6.7 Restart and crash
 
@@ -259,9 +269,8 @@ The sandbox image (`workspace/`) is built to be useless to an attacker who owns 
   `terracotta:` that says why; a write with no grant makes the helper wait (up to about 5 minutes) while the operator approves.
 - **System git config**: reads use the helper; `pushInsteadOf` sends pushes to the `writer` identity so write is
   served or refused by the broker, never by a stored token. Commits get an `Agent-authored:` trailer from a hook.
-- **`ws`**: `ws clone`, `ws status`, `ws onboard request REPO...|status ID` (asks for rulesets on repos already in `write.push.allow`; the operator approves from a chat card), and `ws egress request HOST --reason ...`, which opens a pull request on the
-  policy repo (it needs write approval like any push, which the push waits for). The agent cannot merge it.
-- **Egress**: outbound is limited by an allowlist kept in the policy repo; other hosts time out.
+- **`ws`**: `ws clone`, `ws status`, `ws pr`, `ws ci`.
+- **Network**: public hosts are reachable; private ranges and the cluster are not (Flux Cilium policies; TA has no egress policy).
 - **Rules file** (`AGENTS.md`): tell the agent never to look for credentials, to relay `terracotta:` lines word for
   word and stop, and never to bypass the hooks. These are guidance, not a boundary: the boundary is that the
   credentials are not there.
@@ -269,8 +278,8 @@ The sandbox image (`workspace/`) is built to be useless to an attacker who owns 
   to start with no authorized keys, and renders the SSH session environment explicitly.
 
 What the agent can still do, by design: read every allowlisted repo, read raw tokens the helper returns (a
-token is only as good as its scope and TTL), and send any of it over allowed egress. That is why the allowlist
-and the egress list are the controls that matter most.
+token is only as good as its scope and TTL), and send any of it to public hosts. That is why the allowlist
+is the control that matters most.
 
 ## 8. Hardening state and known gaps
 
@@ -282,10 +291,9 @@ An independent review on 2026-12-05 produced the `ta-general-hardening` change. 
 - The credential response never claims an expiry later than the grant's end.
 - Serving re-checks policy: a repo the policy now denies is not served even if the revoke or the standing
   refresh failed. A policy change stays "pending" and is retried every poll until every forbidden grant is
-  revoked and the standing set is refreshed. A device-flow write request cannot finish against a policy that
-  forbids it.
-- Policy loading rejects YAML syntax errors, duplicate keys and `write.permissions` outside
-  `contents`/`pull_requests`/`metadata`; a read deny also blocks write; an invalid file is re-announced hourly.
+  revoked and the standing set is refreshed.
+- Policy loading rejects YAML syntax errors, duplicate keys and the removed approved-tier keys
+  (`write.allow`, `write.implied`, `write.permissions`, `write.max_ttl`, `write.default_ttl`); a read deny also blocks push; an invalid file is re-announced hourly.
   An invalid file still keeps the previous policy, so the policy repo's CI (`policy check`) is what stops a typo
   in a deny rule from merging.
 - Unauthenticated refusals are audited within a per-minute budget (the rest are counted in one summary line),
@@ -307,3 +315,11 @@ Still open, by decision:
 - Audit mirroring into a database for querying (the file stays the source of truth), and real GitHub and cluster
   verification of the whole flow (the Compose harness stubs both).
 - A controller-facing API and approval through chat are specified in `ta-general-controller-api`, not built.
+
+## Writing to a repo
+
+A public clone is free. To write, the user forks the repo (if they do not admin it), repo-onboards the fork (`repo-onboard.sh <fork> [--fork]`), and asks you to adopt it: `ws remote adopt-fork OWNER/FORK` (refused unless the broker reports the fork push-eligible). Push `ta/**` branches; the push credential is automatic. Pull requests to the upstream are the user's to open.
+
+## Critical repos and the policy remote in the push tier
+
+`write.push.critical` (exact names; also in the top-level `critical:` list, enforced by the loader) puts a repo on the critical profile (D20): the admin bypass must be `pull_request` mode, and every workflow that fires for `ta/**` must be named in `write.push.static_workflows` (`always` and `accept_ci` never apply). `write.push.policy: {repo, paths}` admits the policy remote only for the listed paths (floor: never `deploy/broker.yaml`, `.github/`, `tools/`, `hardening/`, `tests/`, `docs/`, `risk.yaml`, `routes/`); `confined()` then also requires the `agent-paths` check on its default branch. A critical repo without its own entry gets the push-yourself hint. Onboard with `scripts/repo-onboard.sh <repo> --critical`; the policy remote is onboarded by running it from the `ta-policy` checkout.

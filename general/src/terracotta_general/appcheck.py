@@ -2,8 +2,7 @@
 
 The Reader and the Pusher have keys, so the broker can read their own permissions (`GET /app`) and what each
 installation has accepted (`GET /app/installations`) and compare them with what it mints. This runs at start,
-hourly, and at once (rate limited) after a refused token mint. The Admin has no key: it can only be judged by a
-refused token narrowing, which the warning says. Texts are built here from fixed words and validated names; nothing
+hourly, and at once (rate limited) after a refused token mint. Texts are built here from fixed words and validated names; nothing
 from GitHub's answers is copied into them. Warnings go to status, the audit log and the operator's chat; the
 sandbox never sees them.
 """
@@ -72,12 +71,6 @@ class Watch:
                 t = asyncio.get_running_loop().create_task(self.check(name))
                 self._tasks.add(t)
                 t.add_done_callback(self._tasks.discard)
-
-    def admin_result(self, ok: bool) -> None:
-        """The Admin has no key to inspect: a refused narrowing is the only sign, a good one clears it."""
-        self._set("admin", {} if ok else {"narrow": (
-            "Admin App: GitHub refused to narrow a user token. Check it has Administration, Contents and Pull requests "
-            "(Read and write), is installed on the repo and on ta-policy, and that the client secret in the broker is current.")})
 
     async def run(self) -> None:
         while True:

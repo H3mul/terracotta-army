@@ -73,12 +73,20 @@ def test_settings_require_policy_and_identity():
     assert s.listen_port == 9 and s.audience == "terracotta-general"
 
 
-def test_admin_and_pusher_settings_with_the_old_writer_names_still_read():
-    base = {"TG_POLICY_PATH": "/p", "TG_SANDBOX_IDENTITY": SANDBOX, "TG_GITHUB_APP_READER_CLIENT_ID": "r",
-            "TG_GITHUB_APP_READER_KEY_PATH": "/k"}
-    old = Settings.from_env({**base, "TG_GITHUB_APP_WRITER_CLIENT_ID": "w", "TG_GITHUB_APP_WRITER_SECRET_PATH": "/s"})
-    assert (old.writer_client_id, old.writer_secret_path, old.pusher_client_id) == ("w", "/s", None)
-    new = Settings.from_env({**base, "TG_GITHUB_APP_WRITER_CLIENT_ID": "w", "TG_GITHUB_APP_ADMIN_CLIENT_ID": "a",
-                             "TG_GITHUB_APP_ADMIN_SECRET_PATH": "/as", "TG_GITHUB_APP_PUSHER_CLIENT_ID": "p",
-                             "TG_GITHUB_APP_PUSHER_KEY_PATH": "/pk"})
-    assert (new.writer_client_id, new.writer_secret_path, new.pusher_client_id, new.pusher_key_path) == ("a", "/as", "p", "/pk")
+def test_the_admin_app_settings_are_gone():
+    base = {"TG_GITHUB_APP_READER_CLIENT_ID": "r", "TG_GITHUB_APP_READER_KEY_PATH": "/k", "TG_POLICY_PATH": "/p",
+            "TG_SANDBOX_IDENTITY": SANDBOX, "TG_GITHUB_APP_ADMIN_CLIENT_ID": "a", "TG_GITHUB_APP_ADMIN_SECRET_PATH": "/as",
+            "TG_GITHUB_APP_WRITER_CLIENT_ID": "w", "TG_GITHUB_APP_PUSHER_CLIENT_ID": "p",
+            "TG_GITHUB_APP_PUSHER_KEY_PATH": "/pk"}
+    s = Settings.from_env(base)  # old env vars are ignored, not an error: the cluster can drop them after the release (D22)
+    assert not hasattr(s, "writer_client_id") and (s.pusher_client_id, s.pusher_key_path) == ("p", "/pk")
+
+
+
+def test_the_policys_app_id_wins_over_the_deployments_and_tracks_reloads(tmp_path):
+    from terracotta_general.github import App
+    ids = ["Iv.policy"]
+    app = App(lambda: ids[0] or "Iv.env", "k", None)
+    assert app.client_id == "Iv.policy"
+    ids[0] = ""
+    assert app.client_id == "Iv.env"

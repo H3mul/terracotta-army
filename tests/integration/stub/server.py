@@ -22,10 +22,11 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 fake = FakeGitHub(pathlib.Path(os.environ["PUBKEY"]).read_text(),
-                  {1: ("octo", ["mine", "other", "secret", "specs", "ta-policy", "work"])})
+                  {1: ("octo", ["mine", "other", "secret", "specs", "ta-policy", "work"]),
+                   2: ("gate", ["spec", "pub"])})  # the git gate's repos (a separate owner, so the push-tier scenarios are unchanged)
+fake.private_repos = {"gate/spec"}
 fake.client_id = os.environ["CLIENT_ID"]
 fake.writer_secret = os.environ["WRITER_SECRET"]
-fake.device_interval = 1  # real GitHub says 5; the harness has no reason to wait that long
 BROKER_TOKEN = "broker-token"
 IDENTITIES = {"sandbox-token": "system:serviceaccount:ws:sandbox",
               "intruder-token": "system:serviceaccount:ws:intruder",
@@ -53,17 +54,34 @@ async def set_ci(request: Request) -> Response:
     return JSONResponse({"ok": True})
 
 
+async def set_pr(request: Request) -> Response:
+    """Stands in for the spec-merge workflow and GitHub: {repo, number, comments?, labels?, merged?, state?}."""
+    d = await request.json()
+    p = fake.pulls[d["number"] - 1]
+    assert p["repo"] == d["repo"]
+    p.update({k: d[k] for k in ("comments", "labels", "merged", "state") if k in d})
+    return JSONResponse({"ok": True})
+
+
 async def state(_: Request) -> Response:
     return JSONResponse({
         "suspended": sorted(fake.suspended),
         "tokens": [{"repos": t["repos"], "perms": t["perms"], "revoked": t["revoked"]}
                    for t in fake.tokens.values()],
         "live": sum(1 for t in fake.tokens.values() if not t["revoked"]),
-        "devices": len(fake.devices),
         "pulls": fake.pulls,
         "users_live": sum(1 for t in fake.users.values() if not t["revoked"]),
         "rulesets": {r: [x["name"] for x in v] for r, v in fake.rulesets.items() if v},
     })
+
+
+async def onboard(request: Request) -> Response:
+    """Stands in for the operator running ta-policy/tools/repo_onboard.py (A14): the broker has no writer."""
+    from terracotta_general import ruleset
+    from terracotta_general.policy import Policy
+    repo = (await request.json())["repo"]
+    fake.rulesets[repo] = [{**b, "id": i + 1} for i, b in enumerate(ruleset.build(Policy.load("{}").write.push.profile))]
+    return JSONResponse({"ok": True})
 
 
 async def mm_post(request: Request) -> Response:
@@ -138,7 +156,7 @@ EXTRA_FILES = {  # beyond README.md: a project that names its spec store, and th
 
 
 def seed_tree(name: str) -> dict[str, str]:
-    """ta-policy starts as the policy-seed template (the egress allowlist and its tools)."""
+    """ta-policy starts as the policy-seed template (the broker policy file and its tools)."""
     if name != "ta-policy":
         return {}
     root = pathlib.Path("/seed")
@@ -234,9 +252,11 @@ app = Starlette(routes=[
     Route("/apis/authentication.k8s.io/v1/tokenreviews", tokenreview, methods=["POST"]),
     Route("/_state", state),
     Route("/_protect", protect, methods=["POST"]),
+    Route("/_onboard", onboard, methods=["POST"]),
     Route("/_approve", approve, methods=["POST"]),
     Route("/_keys", set_keys, methods=["POST"]),
     Route("/_ci", set_ci, methods=["POST"]),
+    Route("/_pr", set_pr, methods=["POST"]),
     Route("/_mm", mm_state),
     Route("/api/v4/users/me/teams", mm_teams),
     Route("/api/v4/teams/team1/channels/name/{name}", mm_channel),

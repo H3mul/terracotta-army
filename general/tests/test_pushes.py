@@ -25,7 +25,7 @@ def sync(f):
 
 POLICY = Policy.load("""
 critical: ["octo/crit"]
-write: {push: {allow: ["octo/*"], deny: ["octo/c"], per_repo_per_day: 3, per_day: 4, max_concurrent: 2}}
+write: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"], deny: ["octo/c"], per_repo_per_day: 3, per_day: 4, max_concurrent: 2}}
 """)
 
 
@@ -70,7 +70,7 @@ async def test_ci_read_adds_read_only_ci_permissions_when_the_policy_says_so(tmp
     from terracotta_general.policy import Policy
     from terracotta_general.pushes import CI_READ
     r = Rig(tmp_path)
-    r.policy = Policy.load("write: {push: {allow: ['octo/*'], ci_read: true}}")
+    r.policy = Policy.load("write: {push: {allow: ['octo/a', 'octo/b', 'octo/c', 'octo/d', 'octo/e', 'octo/frozen', 'octo/nopush', 'octo/nowrite', 'octo/crit', 'octo/secret', 'octo/zzz', 'octo/x', 'octo/ok', 'octo/app'], ci_read: true}}")
     tok, _ = await r.p.token_for("octo/a", "sandbox")
     assert r.fake.tokens[tok.value]["perms"] == {**PUSH_PERMS, **CI_READ}
     assert all(v == "read" for v in CI_READ.values())  # never a write on checks, actions or statuses
@@ -102,7 +102,7 @@ async def test_unconfined_repo_gets_no_write_token_and_one_notice(rig):
     assert rig.write_tokens() == []  # only a read-only look was ever minted
     await rig.p.token_for("octo/a", "s")
     notes = [n for n in rig.p.feed() if n["id"] == "nc-octo/a"]
-    assert len(notes) == 1 and "onboard apply octo/a" in notes[0]["text"]
+    assert len(notes) == 1 and "scripts/repo-onboard.sh octo/a" in notes[0]["text"]
     assert any(e["event"] == "denied" and e["level"] == "push" for e in rig.events())
 
 
@@ -127,7 +127,7 @@ async def test_ci_exposed_repo_is_refused_unless_accepted(rig):
     rig.fake.workflows["octo/a"] = {"w.yml": "on: push\njobs: {a: {runs-on: x, steps: [{run: 'echo ${{ secrets.NPM }}'}]}}"}
     tok, why = await rig.p.token_for("octo/a", "s")
     assert tok is None and why.startswith("ci-exposed")
-    rig.policy = Policy.load("write: {push: {allow: ['octo/*'], accept_ci: ['octo/a']}}")
+    rig.policy = Policy.load("write: {push: {allow: ['octo/a', 'octo/b', 'octo/c', 'octo/d', 'octo/e', 'octo/frozen', 'octo/nopush', 'octo/nowrite', 'octo/crit', 'octo/secret', 'octo/zzz', 'octo/x', 'octo/ok', 'octo/app'], accept_ci: ['octo/a']}}")
     assert (await rig.p.token_for("octo/a", "s"))[0]
 
 
@@ -139,9 +139,12 @@ async def test_unreadable_rulesets_fail_closed(rig):
 
 
 @sync
-async def test_hidden_bypass_actors_fail_closed(rig):
+async def test_hidden_bypass_actors_pass_only_for_a_repo_named_in_allow(rig):
     rig.fake.hide_bypass = True
-    assert (await rig.p.token_for("octo/a", "s"))[0] is None
+    assert (await rig.p.token_for("octo/a", "s"))[0] is not None
+    rig.policy = Policy.load("write: {push: {allow: ['octo/b']}}")
+    rig.clk.t += RECHECK + 1
+    assert (await rig.p.token_for("octo/a", "s"))[0] is None  # no longer named: no one vouches for the hidden list
 
 
 @sync
@@ -238,7 +241,7 @@ def pr(rig, head="ta/feat", title="Add a thing", repo="octo/a", state="open"):
 @sync
 async def test_pr_notice_is_read_from_github_and_routed_by_project(tmp_path):
     rig = Rig(tmp_path, Policy.load("""
-write: {push: {allow: ["octo/*"]}}
+write: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"]}}
 notify: {routes: [{repos: ["octo/a"], channel: work-prs}]}
 """))
     n = pr(rig, title="Fix <b>@channel</b> [click](http://evil)")
@@ -266,3 +269,64 @@ async def test_pr_notice_refuses_anything_that_is_not_an_open_namespace_pr(rig):
     assert "no open pull request" in await rig.p.pr_notice("octo/a", pr(rig, repo="evil/fork"))  # not this repo
     assert "no open pull request" in await rig.p.pr_notice("octo/a", 99)  # does not exist
     assert not [x for x in rig.p.feed() if x["id"].startswith("pr-")]
+
+
+def ci_rig(tmp_path):
+    return Rig(tmp_path, Policy.load('write: {push: {allow: ["octo/a"], ci_merge: ["octo/a"]}}\nnotify: {routes: [{repos: ["octo/a"], channel: work-prs}]}'))
+
+
+def cm(body, user="User", assoc="OWNER"):
+    return {"body": body, "user": {"type": user}, "author_association": assoc}
+
+
+def prs(rig, n):
+    return [x for x in rig.p.feed() if x["id"].startswith("pr-")]
+
+
+@sync
+async def test_ci_merge_repo_posts_no_ready_notice_and_stays_silent_when_merged(tmp_path):
+    rig = ci_rig(tmp_path)
+    n = pr(rig)
+    assert await rig.p.pr_notice("octo/a", n) == "" and not prs(rig, n)
+    await rig.p.sweep()
+    assert not prs(rig, n) and (("octo/a", n)) in rig.p._watch          # pending: keep watching, say nothing
+    rig.fake.pulls[n - 1].update(merged=True, state="closed")
+    await rig.p.sweep()
+    assert not prs(rig, n) and not rig.p._watch                          # merged: nothing to say, watch ends
+
+
+@sync
+@pytest.mark.parametrize("pulls,state,rule", [
+    ({"comments": [cm("spec-merge: needs-human: path-outside\n\nx")]}, "needs-human", "path-outside"),
+    ({"comments": [cm("spec-merge: needs-human: size"), cm("spec-merge: failed: HTTP 409")]}, "failed", "HTTP 409"),  # newest wins
+    ({"labels": ["needs-human"]}, "needs-human", ""),
+    ({"state": "closed"}, "closed", ""),
+])
+async def test_the_merger_outcome_becomes_one_notice(tmp_path, pulls, state, rule):
+    rig = ci_rig(tmp_path)
+    n = pr(rig)
+    await rig.p.pr_notice("octo/a", n)
+    rig.fake.pulls[n - 1].update(pulls)
+    assert await rig.p.pr_status("octo/a", n) == {"state": state, "rule": rule}
+    await rig.p.sweep()
+    await rig.p.sweep()
+    (item,) = prs(rig, n)
+    assert state in item["text"] and item["channel"] == "work-prs" and not rig.p._watch
+
+
+@sync
+@pytest.mark.parametrize("c", [cm("spec-merge: merged", user="Bot"), cm("spec-merge: merged", assoc="NONE"),
+                               cm("please spec-merge: merged"), cm("spec-merge: needs-human: <script>")])
+async def test_only_a_trusted_exact_first_line_counts(tmp_path, c):
+    rig = ci_rig(tmp_path)
+    n = pr(rig)
+    rig.fake.pulls[n - 1]["comments"] = [c]
+    assert (await rig.p.pr_status("octo/a", n))["state"] == "pending"    # merged is GitHub's flag, never a comment
+
+
+@sync
+async def test_status_refuses_other_repos_and_branches(tmp_path):
+    rig = ci_rig(tmp_path)
+    assert await rig.p.pr_status("octo/b", pr(rig, repo="octo/b")) is None   # not eligible
+    assert await rig.p.pr_status("octo/a", pr(rig, head="main")) is None     # not a namespace PR
+    assert await rig.p.pr_status("octo/a", 99) is None

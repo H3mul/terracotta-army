@@ -1,0 +1,9 @@
+"""The audit events the gate writes (G11), one record per ref command. Each id is named by a test (G13)."""
+
+GATE_EVENTS: dict[str, str] = {
+    "gate-push": "a ref update accepted and pushed to GitHub (repo, ref, old, new, caller)",
+    "gate-refused": "a ref update refused by a validator rule (reason carries the rule id)",
+    "gate-upstream-refused": "GitHub or the compare-and-swap refused a validated update",
+    "gate-evict": "a cached repo removed to stay under the size cap",
+    "gate-pr": "a pull request opened through the gate (repo, ref, caller)",
+}

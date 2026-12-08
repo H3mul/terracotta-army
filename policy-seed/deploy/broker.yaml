@@ -1,11 +1,14 @@
 # The broker's policy (terracotta-general). A merge to main is the approval: Flux mounts this file
 # and the broker applies it within about a minute. An invalid file is ignored; the last good one
 # keeps serving. Patterns are owner/repo globs. ${TA_ADMIN} is substituted by Flux from cluster-settings.
-# Installation implies access (ta-installation-scoped-access): with `implied: true` every repo the reader App is
-# installed on is readable, and every such repo may ask for write approval (the writer App must also be
-# installed on it, checked at login). Deny lists win. Repos under `critical` are never implied: they need
+# Installation implies access (ta-installation-scoped-access): with `read.implied: true` every repo the reader App is
+# installed on is readable. Writes are only the push tier below (D22: no approval-based write, no Admin App). Deny lists win. Repos under `critical` are never implied: they need
 # their own exact name in an allow list (no wildcard). Switch the reader App installation to "selected
 # repositories" in GitHub BEFORE turning `implied` on; `status` warns while an installation is "all".
+# The GitHub Apps by their public identifiers (the keys stay in the deployment). `ta-policy`'s repo_onboard.py reads the slugs.
+github_apps:
+  reader: {client_id: "", slug: ""}
+  pusher: {client_id: "", slug: ""}
 critical: ["${TA_ADMIN,,}/ta-policy", "${TA_ADMIN,,}/terracotta-army"]
 read:
   implied: false
@@ -15,13 +18,8 @@ read:
     allow: ["${TA_ADMIN,,}/*"]
     max_ttl: 4h
 write:
-  implied: false
-  # ta-policy is writable only because its main is protected and merging needs the operator.
-  allow: ["${TA_ADMIN,,}/terracotta-army", "${TA_ADMIN,,}/ta-policy"]
-  max_ttl: 2h
-  default_ttl: 30m
-  # Unattended pushes to ta/** (ta-branch-confined-write): off until a repo is listed AND hardened
-  # (`harden apply OWNER/REPO` over SSH). The bot may only write ta/** there; your merge is the review.
+  # Unattended pushes to ta/** (ta-branch-confined-write): off until a repo is listed AND repo-onboarded
+  # (`scripts/repo-onboard.sh OWNER/REPO` on your machine). Any other repo: fetch the branch over SSH and push it yourself. The bot may only write ta/** there; your merge is the review.
   push:
     allow: []
     ci_read: false           # true: the agent can read checks, Actions runs and statuses on its PRs (needs the Pusher App permissions)

@@ -7,7 +7,6 @@ import json
 import re
 import secrets
 import time
-from urllib.parse import parse_qs
 
 import httpx
 import jwt
@@ -40,10 +39,9 @@ class FakeGitHub:
         self.protected: set[str] = set()  # 'owner/repo' whose default branch is protected
         self.calls: list[str] = []
         self.client_id = "Iv-test"
-        # writer App (device flow and user tokens); the same client id serves both Apps here
+        # operator user tokens (D21); the same client id serves both Apps here
         self.writer_secret = "writer-secret"
         self.writer_perms = {"contents": "write", "pull_requests": "write", "administration": "write"}  # the Admin App's ceiling
-        self.devices: dict[str, dict] = {}  # device_code -> {user_code, state}
         self.users: dict[str, dict] = {}  # parent user tokens
         self.app_perms: dict[str, str] | None = None  # served by GET /app; None: that route answers 404
         self.inst_perms: dict[int, dict[str, str]] = {}  # what each installation accepted (default: the App's)
@@ -51,10 +49,7 @@ class FakeGitHub:
         self.commit_statuses: dict[str, list[dict]] = {}
         self.logs: dict[str, str] = {}  # job id -> log text
         self.pulls: list[dict] = []  # pull requests opened through the API
-        self.device_interval = 5  # seconds the device endpoint tells clients to wait
-        self.slow_downs = 0  # next N polls answer slow_down
         self.ssh_keys: dict[str, list[str]] = {}  # login -> public key lines served at /<login>.keys
-        self.approver = "octo"  # the GitHub login that finishes a device code
         self.writer_inst: set[int] | None = None  # installations of the writer App (None: the same as the reader's)
         self.broaden_scoped = False  # scoped answers claim more permissions than asked
         self.rulesets: dict[str, list[dict]] = {}  # 'owner/repo' -> full ruleset bodies (id added on create)
@@ -62,6 +57,7 @@ class FakeGitHub:
         self.branches: dict[str, list[str]] = {}  # 'owner/repo' -> branch names (default: main)
         self.ruleset_status: int | None = None  # make ruleset reads answer this status
         self.hidden: dict[str, set[str]] = {"admin": set(), "pusher": set()}  # 'owner/repo' an App is not installed on yet
+        self.private_repos: set[str] = set()  # lower-case 'owner/repo' that GET /repos reports as private
         self.selection: dict[int, str] = {}  # installation id -> 'all' (default 'selected')
         self.put_status: int | None = None  # make installation PUTs answer this status
         self.puts: list[tuple[str, str]] = []  # ('admin'|'pusher', 'owner/repo') in order
@@ -85,12 +81,13 @@ class FakeGitHub:
             return False
 
     def _bearer(self, req) -> dict | None:
-        t = self.tokens.get(req.headers["authorization"].split(" ", 1)[1])
+        bearer = req.headers["authorization"].split(" ", 1)[1]
+        u = self.users.get(bearer)
+        if u and u.get("oauth") and not u["revoked"]:  # an operator's own OAuth token (gh): not narrowable, sees everything
+            return {"repos": {n for _l, ns in self.inst.values() for n in ns}, "inst": 0, "revoked": False,
+                    "perms": {"administration": "write", "contents": "write", "pull_requests": "write", "metadata": "read"}}
+        t = self.tokens.get(bearer)
         return t if t and not t["revoked"] and t["inst"] not in self.suspended else None
-
-    def approve(self, how: str = "approved") -> None:
-        """What the operator does on the phone for the newest device code."""
-        list(self.devices.values())[-1]["state"] = how
 
     def _basic_ok(self, req) -> bool:
         h = req.headers.get("authorization", "")
@@ -100,34 +97,6 @@ class FakeGitHub:
     def _writer(self, req: httpx.Request, path: str) -> httpx.Response | None:
         now = self.clock()
         iso = lambda t: time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
-        if path == "/login/device/code":
-            form = parse_qs(req.content.decode())
-            if form.get("client_id") != [self.client_id]:
-                return httpx.Response(200, json={"error": "incorrect_client_credentials"})
-            code = "dev-" + secrets.token_hex(8)
-            self.devices[code] = {"user_code": "ABCD-1234", "state": "pending"}
-            return httpx.Response(200, json={"device_code": code, "user_code": "ABCD-1234",
-                                             "verification_uri": "https://github.com/login/device",
-                                             "expires_in": 899, "interval": self.device_interval})
-        if path == "/login/oauth/access_token":
-            form = parse_qs(req.content.decode())
-            d = self.devices.get(form.get("device_code", [""])[0])
-            if form.get("grant_type") != ["urn:ietf:params:oauth:grant-type:device_code"]:
-                return httpx.Response(200, json={"error": "incorrect_client_credentials"})
-            if d is None:
-                return httpx.Response(200, json={"error": "incorrect_device_code"})
-            if self.slow_downs:
-                self.slow_downs -= 1
-                return httpx.Response(200, json={"error": "slow_down", "interval": 10})
-            if d["state"] != "approved":
-                err = {"pending": "authorization_pending", "denied": "access_denied",
-                       "expired": "expired_token"}[d["state"]]
-                return httpx.Response(200, json={"error": err})
-            tok = "ghu_" + secrets.token_hex(20)
-            self.users[tok] = {"revoked": False, "login": self.approver}
-            return httpx.Response(200, json={
-                "access_token": tok, "expires_in": 28800, "token_type": "bearer", "scope": "",
-                "refresh_token": "ghr_" + secrets.token_hex(30), "refresh_token_expires_in": 15638400})
         if path == "/user" and req.method == "GET":
             u = self.users.get(req.headers.get("authorization", "").removeprefix("Bearer "))
             if not u or u["revoked"]:
@@ -291,7 +260,15 @@ class FakeGitHub:
                 return httpx.Response(404)
             p = self.pulls[n - 1]
             return httpx.Response(200, json={"number": n, "state": p.get("state", "open"), "title": p["title"],
-                                             "head": {"ref": p["head"], "repo": {"full_name": p["repo"]}}})
+                                             "head": {"ref": p["head"], "repo": {"full_name": p["repo"]}},
+                                             "merged": p.get("merged", False), "labels": [{"name": x} for x in p.get("labels", [])]})
+        m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/issues/(\d+)/comments", path)
+        if m and req.method == "GET":
+            t = self._bearer(req)
+            n = int(m[3])
+            if not t or m[2] not in t["repos"] or "pull_requests" not in t["perms"] or not 0 < n <= len(self.pulls):
+                return httpx.Response(404)
+            return httpx.Response(200, json=self.pulls[n - 1].get("comments", []))
         m = re.fullmatch(r"/repos/([^/]+/[^/]+)/(rulesets|contents/\.github/workflows(?:/[^/]+)?|branches)(?:/(\d+))?", path)
         if m:
             return self._repo_extras(req, m[1].lower(), m[2], m[3])
@@ -362,15 +339,15 @@ class FakeGitHub:
                 if m[1].lower() in self.hidden["admin"] or not any(
                         m[1].lower() == f"{lg}/{n}".lower() for lg, ns in self.inst.values() for n in ns):
                     return httpx.Response(404)
-                return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main"})
+                return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main", "private": m[1].lower() in self.private_repos})
             t = self._bearer(req)
             if not t or m[1].split("/")[1] not in t["repos"] or not ({"contents", "metadata", "administration"} & set(t["perms"])):
                 return httpx.Response(404)
             if not path.endswith("/branches/main") and "contents" not in t["perms"]:
-                return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main"})
+                return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main", "private": m[1].lower() in self.private_repos})
             if path.endswith("/branches/main"):
                 return httpx.Response(200, json={"name": "main", "protected": m[1] in self.protected})
-            return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main"})
+            return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main", "private": m[1].lower() in self.private_repos})
         if path == "/installation/repositories":
             t = self._bearer(req)
             if not t:

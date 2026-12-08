@@ -19,7 +19,7 @@ from terracotta_general.audit import GENESIS, AuditError, AuditLog, repair_tail,
 from terracotta_general.auth import TokenReview
 from terracotta_general.broker import Broker
 from terracotta_general.config import Settings
-from terracotta_general.github import App, Writer, check_key, normalize_pem
+from terracotta_general.github import App, check_key, normalize_pem
 from terracotta_general.grants import Grants
 from terracotta_general.harden import Hardens
 from terracotta_general.keys import KeyRefresher
@@ -29,18 +29,17 @@ from terracotta_general.policy import Installed, Policy
 from terracotta_general.pushes import CI_READ, PUSH_PERMS, PushGrants
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import READ_PERMS, StandingRead
-from terracotta_general.writes import WriteGrants
 
 POLICY_POLL = 30.0  # seconds between looks at the mounted policy file
 
 
-def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | None = None) -> Broker:
-    life = Lifecycle(settings.state_path, settings.policy_path)
+def open_audit(audit_file: str | None, sinks=None) -> AuditLog:
+    """The hash-chained audit log: stdout and, if set, a file whose previous chain is continued (the gate uses it too)."""
     prev, seq, repaired = GENESIS, 0, False
     if sinks is None:
         sinks = [sys.stdout]
-        if settings.audit_file:
-            path = pathlib.Path(settings.audit_file)
+        if audit_file:
+            path = pathlib.Path(audit_file)
             try:  # continue the previous run's chain; refuse to start on a broken one
                 repaired = path.exists() and repair_tail(path)
                 prev, seq = resume_point(path.read_text().splitlines()) if path.exists() else (GENESIS, 0)
@@ -50,13 +49,25 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
     audit = AuditLog(*sinks, prev=prev, seq=seq)
     if repaired:
         audit.write("start", reason="audit file ended in a half-written record; it was cut off")
+    return audit
+
+
+def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | None = None) -> Broker:
+    life = Lifecycle(settings.state_path, settings.policy_path)
+    audit = open_audit(settings.audit_file, sinks)
     store = RequestStore()
     key = normalize_pem(pathlib.Path(settings.reader_key_path).read_text())
     try:
         check_key(key)
     except ValueError as e:
         raise SystemExit(str(e)) from None
-    app = App(settings.reader_client_id, key,
+    def client_id(role: str, env: str | None):
+        """The policy's App id wins over the deployment's (a policy change is picked up without a restart)."""
+        return lambda: getattr(life.policy().github_apps, role).client_id or env or ""
+
+    if not client_id("reader", settings.reader_client_id)():
+        raise SystemExit("the reader App's client id is not set: put github_apps.reader.client_id in the policy")
+    app = App(client_id("reader", settings.reader_client_id), key,
               http or httpx.AsyncClient(timeout=10.0), base=settings.github_api, audit=audit)
     installed = Installed()  # filled by the standing refresh; `implied` policy is checked against it
 
@@ -65,41 +76,18 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
 
     ledger = Ledger(str(pathlib.Path(settings.state_path).with_name("read-tokens.json")), app, audit)
     grants = Grants(app, store, active, audit, ledger=ledger)
-    writes = None
-    if settings.writer_client_id and settings.writer_secret_path:
-        writer = Writer(settings.writer_client_id,
-                        pathlib.Path(settings.writer_secret_path).read_text().strip(),
-                        http or httpx.AsyncClient(timeout=10.0), base=settings.github_api,
-                        web=settings.github_web, audit=audit)
-        tokens = settings.write_tokens_path or str(pathlib.Path(settings.state_path).with_name("write-tokens.json"))
-        async def guard(repo: str) -> str | None:
-            """A critical repo is only written to while its default branch is protected: a write token cannot
-            be limited to a branch, so protection (merging needs the operator) is the backstop."""
-            if not active().is_critical(repo):
-                return None
-            return None if await app.default_branch_protected(repo) is True else \
-                "critical repo: its default branch must be protected (or protection could not be confirmed)"
-
-        writes = WriteGrants(writer, store, active, audit, tokens, grants.spend, paused=lambda: life.stopped,
-                            approvers=settings.operator_github_users, guard=guard)
     pusher = pushes = hardens = None
-    if settings.pusher_client_id and settings.pusher_key_path:
+    if settings.pusher_key_path and client_id("pusher", settings.pusher_client_id)():
         pkey = normalize_pem(pathlib.Path(settings.pusher_key_path).read_text())
         try:
             check_key(pkey)
         except ValueError as e:
             raise SystemExit(str(e)) from None
-        pusher = App(settings.pusher_client_id, pkey, http or httpx.AsyncClient(timeout=10.0),
+        pusher = App(client_id("pusher", settings.pusher_client_id), pkey, http or httpx.AsyncClient(timeout=10.0),
                      base=settings.github_api, audit=audit)
         push_path = settings.push_tokens_path or str(pathlib.Path(settings.state_path).with_name("push-tokens.json"))
         pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped)
-        if writes:
-            async def lookup(repo: str) -> int | None:
-                return await app.repo_id(repo) or await pusher.repo_id(repo)
-
-            hardens = Hardens(writer, pushes, active, audit, paused=lambda: life.stopped,
-                              approvers=settings.operator_github_users, lookup=lookup,
-                              policy_repo=settings.policy_repo or "", policy_file=settings.policy_file)
+        hardens = Hardens(pushes, active)  # read-only; onboarding is ta-policy/tools/repo_onboard.py (A14)
     apps = {"reader": app, **({"pusher": pusher} if pusher else {})}
 
     def expect(name: str) -> dict[str, str]:
@@ -108,8 +96,6 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
     watch = Watch(apps, expect, audit)
     for n, a in apps.items():
         a.on_refused = lambda n=n: watch.poke(n)
-    if writes:
-        writer.on_scoped = watch.admin_result
     keys = None
     if settings.operator_github_users:
         keys = KeyRefresher(http or httpx.AsyncClient(timeout=10.0), list(settings.operator_github_users),
@@ -127,7 +113,6 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         grants=grants,
         life=life,
         app=app,
-        writes=writes,
         pusher=pusher,
         pushes=pushes,
         hardens=hardens,
@@ -174,8 +159,6 @@ async def run(settings: Settings) -> None:
     assert b.standing and b.grants  # build() always wires both
     tasks = [asyncio.create_task(b.standing.run()), asyncio.create_task(b.grants.run()),
              asyncio.create_task(watch_policy(b))]
-    if b.writes:
-        tasks.append(asyncio.create_task(b.writes.run()))
     if b.pushes:
         tasks.append(asyncio.create_task(b.pushes.run()))
     if b.keys:

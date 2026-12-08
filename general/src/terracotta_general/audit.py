@@ -19,7 +19,7 @@ from typing import TextIO
 GENESIS = "0" * 64
 FIELDS = frozenset({
     "event", "request", "repo", "level", "ttl", "caller", "state", "reason",
-    "expires", "status", "contract", "installation", "op",
+    "expires", "status", "contract", "installation", "op", "ref", "old", "new",
 })
 _SECRETISH = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*KEY-----"
