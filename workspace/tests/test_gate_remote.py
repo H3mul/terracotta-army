@@ -25,7 +25,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         SEEN.append(("GET", self.path, None))
-        self._send(*ANSWER["eligible"])
+        self._send(*(ANSWER["status"] if self.path.startswith("/v1/pr-status") else ANSWER["eligible"]))
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
@@ -104,3 +104,53 @@ def test_credential_helper_gives_the_gate_the_pod_token_and_only_the_gate(rig):
     other = subprocess.run([sys.executable, str(HELPER), "get"], input="protocol=https\nhost=example.com\n\n", env=env,
                            capture_output=True, text=True, check=False)
     assert other.stdout == ""
+
+
+def load_ws(env, monkeypatch):
+    import importlib.machinery
+    import importlib.util
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    spec = importlib.util.spec_from_loader("ws_mod", importlib.machinery.SourceFileLoader("ws_mod", str(WS)))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.LAST_PR[:] = ["octo/spec", 7]
+    return mod
+
+
+@pytest.mark.parametrize("answer,rc,text", [
+    ((200, {"state": "merged", "rule": ""}), 0, "pull request merged"),
+    ((200, {"state": "needs-human", "rule": "path-outside"}), 1, "needs-human (path-outside)"),
+    ((200, {"state": "failed", "rule": "HTTP 409"}), 1, "failed (HTTP 409)"),
+    ((200, {"state": "closed", "rule": ""}), 1, "closed"),
+    ((200, {"state": "pending", "rule": ""}), 3, "still pending"),
+    ((403, {"hint": "no status"}), 4, ""),
+])
+def test_pr_wait_reports_the_outcome_in_its_exit_code(rig, monkeypatch, capsys, answer, rc, text):
+    _, env, _ = rig
+    ANSWER["status"] = answer
+    mod = load_ws(env, monkeypatch)
+    assert mod.wait_pr(0) == rc and text in capsys.readouterr().out
+    assert any(s[1] == "/v1/pr-status?repo=octo/spec&number=7" for s in SEEN)
+
+
+def test_pr_wait_without_a_pr_does_nothing(rig, monkeypatch):
+    _, env, _ = rig
+    mod = load_ws(env, monkeypatch)
+    mod.LAST_PR.clear()
+    assert mod.wait_pr(0) == 4
+
+
+def test_gate_pr_announces_the_pr_to_the_broker_and_remembers_it(rig, monkeypatch, capsys):
+    _, env, _ = rig
+    mod = load_ws(env, monkeypatch)
+    mod.LAST_PR.clear()
+    assert mod.gate_pr("octo/spec", "ta/x", "t", None, "main") == 0
+    assert mod.LAST_PR == ["octo/spec", 7]
+    assert ("POST", "/v1/notify", {"kind": "pr", "repo": "octo/spec", "number": 7}) == SEEN[-1][:3]
+
+
+def test_pr_wait_with_an_unreachable_broker_gives_exit_4(rig, monkeypatch):
+    _, env, _ = rig
+    mod = load_ws({**env, "TG_BROKER": "http://127.0.0.1:1"}, monkeypatch)
+    assert mod.wait_pr(0) == 4

@@ -35,7 +35,12 @@ credentials, installs or git, follow this file and tell the user about the confl
   work as above, and you still hold no credential. A refusal reads `remote: gate: push refused by rule <id>: ...`
   (or `GitHub refused the push`, if the branch moved upstream): do not try other names or routes; fix the branch
   or tell the user. If pushes in an older checkout go to the wrong place, run `ws remote refresh`.
-  For these repos `ws pr` does not post to chat: give the user the link it prints.
+  If `ws pr` says the link was not announced in chat, give the user the link it prints.
+- **Spec submissions.** To change a spec, work in the store clone (`ws store clone`), branch `ta/<store>/<change>`, and edit
+  only files inside `<store>/openspec/changes/<change>/`: never `specs/`, `archive/`, another change or another store,
+  and no renames, deletions, symlinks or non-text files (those wait for the user by design). Open it with
+  `ws pr --wait [--timeout S]`: exit 0 merged by CI, 1 needs the user (`needs-human`, `failed` or closed: give them the link
+  and the rule shown, do not try other paths), 3 still pending, 4 status unavailable. Report the outcome in your reply.
 - **Finish with a pull request.** Run `ws pr --title "..." --body "what and why"` from the checkout. It
   pushes the branch, opens the pull request (or finds the one that exists) and posts the link to the
   project's chat channel, so the operator can review it. That review and the merge are the only way your
