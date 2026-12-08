@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 
 import httpx
 import pytest
@@ -64,6 +65,17 @@ def test_corrupt_state_is_not_silently_reset(tmp_path):
     (tmp_path / "s.json").write_text("{not json")
     with pytest.raises(SystemExit):
         Lifecycle(str(tmp_path / "s.json"), str(tmp_path / "p.yaml"))
+
+
+def test_saved_policy_an_upgrade_no_longer_loads_denies_until_the_file_is_read(tmp_path):
+    state, prop = tmp_path / "s.json", tmp_path / "p.yaml"
+    state.write_text(json.dumps({"policy": 'write: {allow: ["octo/mine"]}', "stopped": True, "suspended": [7]}))  # a removed key
+    prop.write_text(V1)
+    life = Lifecycle(str(state), str(prop))
+    assert life.invalid and life.stopped and life.suspended == [7]
+    assert not life.policy().decide("octo/mine", "standing").allowed
+    assert life.reload() is not None and life.invalid is None
+    assert life.policy().decide("octo/mine", "standing").allowed
 
 
 @pytest.fixture

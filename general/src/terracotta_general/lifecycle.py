@@ -33,14 +33,19 @@ class Lifecycle:
         self.suspended: list[int] = []  # installations `stop` suspended, so `resume` undoes only those
         try:
             saved = json.loads(self._path.read_text())
-            self.active = Policy.load(saved["policy"])
-            self._active_text = saved["policy"]
-            self.stopped = bool(saved["stopped"])
+            text, self.stopped = saved["policy"], bool(saved["stopped"])
             self.suspended = [int(i) for i in saved.get("suspended", [])]
         except FileNotFoundError:
-            self.active, self._active_text, self.stopped = Policy(), "{}", False
+            text, self.stopped = "{}", False
         except (ValueError, KeyError, TypeError) as e:  # corrupt state is not silently reset
             raise SystemExit(f"state file {self._path} is unreadable: {e}") from None
+        try:
+            self.active, self._active_text = Policy.load(text), text
+        except (ValueError, TypeError) as e:
+            # A policy saved by an older release can use keys this one removed. It is only a restart
+            # fallback, so deny everything (the stop flag is kept) until `reload()` reads the file.
+            self.active, self._active_text = Policy(), "{}"
+            self.invalid = (self._clock(), f"saved policy no longer loads: {str(e).splitlines()[0]}")
 
     def policy(self) -> Policy:
         return self.active
