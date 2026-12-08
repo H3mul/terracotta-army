@@ -97,12 +97,13 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
     def named(request: Request) -> str:
         return request.path_params["owner"] + "/" + request.path_params["repo"]
 
-    async def private_ok(repo: str) -> bool:
+    async def private_ok(repo: str) -> str:
+        """"" if the repo is private; else the audit reason: not-private, or unverifiable (stopped, App suspended or not installed)."""
         try:
             async with up.token(repo, CHECK_PERMS) as t:
-                return await up.is_private(repo, t)
+                return "" if await up.is_private(repo, t) else "not-private"
         except GitHubError:
-            return False
+            return "unverifiable"
 
     async def info_refs(request: Request) -> Response:
         if request.query_params.get("service") != "git-receive-pack":
@@ -111,9 +112,10 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
         if isinstance(g, Response):
             return g
         repo, who = g
-        if not await private_ok(repo):
-            audit.write("gate-refused", repo=repo, caller=who, reason="not-private")
-            return err(f"{repo} is not a private repository: the gate serves private repos only")
+        if why := await private_ok(repo):
+            audit.write("gate-refused", repo=repo, caller=who, reason=why)
+            return err(f"{repo} is not a private repository: the gate serves private repos only" if why == "not-private" else
+                       f"cannot verify {repo} with GitHub (emergency stop, or the Pusher App is suspended or not installed on it)")
         async with cache.use(repo) as d:
             r = await up.refresh(repo, d)
             if r.rc != 0:
@@ -130,9 +132,9 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
         if isinstance(g, Response):
             return g
         repo, who = g
-        if not await private_ok(repo):
-            audit.write("gate-refused", repo=repo, caller=who, reason="not-private")
-            return PlainTextResponse("not a private repository", 403)
+        if why := await private_ok(repo):
+            audit.write("gate-refused", repo=repo, caller=who, reason=why)
+            return PlainTextResponse(why, 403)
         try:
             body = await read_body(request, max_push)
         except (TooBig, zlib.error, gzip.BadGzipFile):

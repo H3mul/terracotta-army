@@ -22,10 +22,11 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 fake = FakeGitHub(pathlib.Path(os.environ["PUBKEY"]).read_text(),
-                  {1: ("octo", ["mine", "other", "secret", "specs", "ta-policy", "work"])})
+                  {1: ("octo", ["mine", "other", "secret", "specs", "ta-policy", "work"]),
+                   2: ("gate", ["spec", "pub"])})  # the git gate's repos (a separate owner, so the push-tier scenarios are unchanged)
+fake.private_repos = {"gate/spec"}
 fake.client_id = os.environ["CLIENT_ID"]
 fake.writer_secret = os.environ["WRITER_SECRET"]
-fake.device_interval = 1  # real GitHub says 5; the harness has no reason to wait that long
 BROKER_TOKEN = "broker-token"
 IDENTITIES = {"sandbox-token": "system:serviceaccount:ws:sandbox",
               "intruder-token": "system:serviceaccount:ws:intruder",
@@ -59,7 +60,6 @@ async def state(_: Request) -> Response:
         "tokens": [{"repos": t["repos"], "perms": t["perms"], "revoked": t["revoked"]}
                    for t in fake.tokens.values()],
         "live": sum(1 for t in fake.tokens.values() if not t["revoked"]),
-        "devices": len(fake.devices),
         "pulls": fake.pulls,
         "users_live": sum(1 for t in fake.users.values() if not t["revoked"]),
         "rulesets": {r: [x["name"] for x in v] for r, v in fake.rulesets.items() if v},

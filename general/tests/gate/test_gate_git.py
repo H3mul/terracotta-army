@@ -242,3 +242,11 @@ def test_pr_refusals(gate):
     assert bad.status_code == 200 and b"not served" in bad.content        # not in write.push.gate
     import httpx
     assert httpx.post(gate.url.rsplit("/git/", 1)[0] + "/v1/pr", json={}).status_code == 401
+
+
+def test_a_suspended_or_missing_installation_refuses_with_its_own_message(gate):
+    gate.app.installed = False
+    gate.commit(gate.ws)
+    r = gate.push("HEAD:refs/heads/ta/x")
+    assert r.returncode != 0 and "cannot verify" in r.stderr
+    assert gate.events("gate-refused")[0]["reason"] == "unverifiable" and gate.up_ref("refs/heads/ta/x") is None

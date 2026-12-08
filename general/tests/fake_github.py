@@ -57,6 +57,7 @@ class FakeGitHub:
         self.branches: dict[str, list[str]] = {}  # 'owner/repo' -> branch names (default: main)
         self.ruleset_status: int | None = None  # make ruleset reads answer this status
         self.hidden: dict[str, set[str]] = {"admin": set(), "pusher": set()}  # 'owner/repo' an App is not installed on yet
+        self.private_repos: set[str] = set()  # lower-case 'owner/repo' that GET /repos reports as private
         self.selection: dict[int, str] = {}  # installation id -> 'all' (default 'selected')
         self.put_status: int | None = None  # make installation PUTs answer this status
         self.puts: list[tuple[str, str]] = []  # ('admin'|'pusher', 'owner/repo') in order
@@ -330,15 +331,15 @@ class FakeGitHub:
                 if m[1].lower() in self.hidden["admin"] or not any(
                         m[1].lower() == f"{lg}/{n}".lower() for lg, ns in self.inst.values() for n in ns):
                     return httpx.Response(404)
-                return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main"})
+                return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main", "private": m[1].lower() in self.private_repos})
             t = self._bearer(req)
             if not t or m[1].split("/")[1] not in t["repos"] or not ({"contents", "metadata", "administration"} & set(t["perms"])):
                 return httpx.Response(404)
             if not path.endswith("/branches/main") and "contents" not in t["perms"]:
-                return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main"})
+                return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main", "private": m[1].lower() in self.private_repos})
             if path.endswith("/branches/main"):
                 return httpx.Response(200, json={"name": "main", "protected": m[1] in self.protected})
-            return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main"})
+            return httpx.Response(200, json={"id": self.repo_id(m[1]), "default_branch": "main", "private": m[1].lower() in self.private_repos})
         if path == "/installation/repositories":
             t = self._bearer(req)
             if not t:

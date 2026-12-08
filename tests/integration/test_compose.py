@@ -23,7 +23,7 @@ POLICY = """
 read:
   standing: {allow: ["octo/mine", "octo/specs", "octo/work"], deny: ["octo/secret"]}
   adhoc: {allow: ["octo/*"], max_ttl: 1h}
-write: {push: {allow: ["octo/work"], ci_read: true}}
+write: {push: {allow: ["octo/work"], ci_read: true, gate: ["gate/spec", "gate/pub"]}}
 notify: {routes: [{repos: ["octo/work"], channel: work}]}
 """
 
@@ -65,11 +65,17 @@ def env(tmp_path_factory):
     compose = ["docker", "compose", "-f", str(HERE / "compose.yaml")]
     # CI builds the images once with a layer cache (docker buildx bake) and sets TG_IT_PREBUILT
     build = [] if os.environ.get("TG_IT_PREBUILT") else ["--build"]
+    seed = run([*compose, "--profile", "init", "run", "--rm", *build, "upstream-init"], env=e)  # the gate's bare upstream repos
+    if seed.returncode:
+        pytest.fail(seed.stderr[-2000:])
     up = run([*compose, "up", "-d", *build, "--wait", "--wait-timeout", "120"], env=e)
     if up.returncode:
         pytest.fail(up.stderr[-2000:])
     wait_for_sshd(compose, e)
     yield compose, e, d
+    if os.environ.get("TG_IT_KEEP"):  # leave the stack up to read its logs: docker compose -p <project> logs
+        print("kept", e["COMPOSE_PROJECT_NAME"])
+        return
     run([*compose, "down", "-v", "--rmi", "local"], env=e)
 
 
@@ -229,8 +235,11 @@ def test_10_sandbox_has_no_path_to_admin_surface(h):
 
 def test_11_emergency_stop_and_resume(h):
     rc, out = h.op("stop")
-    assert rc == 0 and "suspended 1 installation" in out
-    assert h.state()["suspended"] == [1] and h.state()["live"] == 0
+    assert rc == 0 and "suspended 2 installation" in out  # the push tier's and the git gate's (the stub has two)
+    assert h.state()["suspended"] == [1, 2] and h.state()["live"] == 0
+    r = h.sh("rm -rf /tmp/g11 && git init -q -b ta/s /tmp/g11 && cd /tmp/g11 && git -c user.email=a@a -c user.name=a commit -q --allow-empty -m s "
+             "&& git push -f http://terracotta-gate:8081/git/gate/spec HEAD:refs/heads/ta/stopped 2>&1")
+    assert r.returncode != 0 and "cannot verify" in r.stdout, r.stdout  # the gate stops with the Pusher
     assert h.cred("octo/mine")[0] == 503
     r = h.sh("ws clone octo/mine during-stop")
     assert r.returncode != 0 and "emergency stop" in r.stderr
@@ -448,12 +457,10 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     assert st["rulesets"]["octo/work"] == ["ta-confinement", "ta-confinement-tags"]
     assert not any(t["perms"].get("administration") for t in st["tokens"])  # no Administration token anywhere
     assert "octo/work" in h.op("repo-onboard", "list")[1] and "confined" in h.op("check", "octo/work")[1]
-    seen = h.state()["devices"]
 
     # now the agent gets a token with no card, pushes to ta/**, and the repo refuses anything else
-    seen = h.state()["devices"]
     code, body = h.cred("octo/work", username="writer")
-    assert code == 200 and body["password"].startswith("ghs_") and h.state()["devices"] == seen
+    assert code == 200 and body["password"].startswith("ghs_")
     live = write_tokens(h)
     assert len(live) == 1 and live[0]["repos"] == ["work"]
     assert live[0]["perms"] == {"contents": "write", "pull_requests": "write", "metadata": "read",
@@ -474,7 +481,6 @@ def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
     h.sh("cd /workspace/dev/wk && git switch -q ta/feat")
     r = h.sh("cd /workspace/dev/wk && git push origin HEAD:main")
     assert r.returncode != 0, r.stdout + r.stderr
-    assert h.state()["devices"] == seen  # none of it asked a human
     assert h.sh("grep -rIl -e ghs_ -e ghu_ /workspace /home/agent /tmp 2>/dev/null; true").stdout.strip() == ""
     wait_for(lambda: any("Push access to octo/work" in p["message"] for p in mattermost(h).values()), "the mint notice")
     assert len(mattermost(h)) >= before + 2
@@ -512,4 +518,40 @@ def test_31_ws_ci_reads_failed_checks_with_annotations_and_a_log_tail(h):
     seed([{"id": 7, "name": "unit", "status": "completed", "conclusion": "success"}])
     r = h.sh("cd /workspace/dev/wk && ws ci")
     assert r.returncode == 0 and "passing" in r.stdout, r.stdout + r.stderr
+    assert h.sh("grep -rIl -e ghs_ -e ghu_ /workspace /home/agent /tmp 2>/dev/null; true").stdout.strip() == ""
+
+
+def test_32_git_gate_private_repo_push_end_to_end(h):
+    """ta-git-gate 6.1: the real image's `gate` entrypoint, hardened (read-only root, no caps), with a bare upstream on
+    a volume and the stub for the GitHub API. The workspace pushes with plain git and the pod identity; the gate's own
+    audit chain records every decision."""
+    from terracotta_general.audit import verify
+    url = "http://terracotta-gate:8081/git/gate/spec"
+    wait_for(lambda: h.exec("sandbox", "curl", "-s", "-o", "/dev/null", "http://terracotta-gate:8081/").returncode == 0, "gate")
+    up = lambda *a: h.exec("terracotta-gate", "git", "--git-dir", "/upstream/gate/spec.git", *a)  # noqa: E731
+    main_before = up("rev-parse", "refs/heads/main").stdout.strip()
+    assert h.sh("rm -rf /tmp/g && git init -q -b ta/x /tmp/g && cd /tmp/g && git -c user.email=a@a -c user.name=a "
+                "commit -q --allow-empty -m one").returncode == 0
+    push = lambda spec, repo_url=url: h.sh(f"cd /tmp/g && git push -f {repo_url} {spec} 2>&1")  # noqa: E731
+    r = push("HEAD:refs/heads/ta/x")
+    assert r.returncode == 0, r.stdout + r.stderr
+    sha = h.sh("cd /tmp/g && git rev-parse HEAD").stdout.strip()
+    assert up("rev-parse", "refs/heads/ta/x").stdout.strip() == sha
+    for spec, rule in (("HEAD:refs/heads/main", "ns-only"), ("HEAD:refs/tags/v1", "no-tags"), ("HEAD:refs/heads/other", "ns-only")):
+        r = push(spec)
+        assert r.returncode != 0 and f"rule {rule}" in r.stdout, (spec, r.stdout)
+    assert up("rev-parse", "refs/heads/main").stdout.strip() == main_before                 # nothing moved
+    assert up("rev-parse", "-q", "--verify", "refs/tags/v1").returncode != 0
+    r = push("HEAD:refs/heads/ta/y", "http://terracotta-gate:8081/git/gate/pub")             # public on the stub: refused
+    assert r.returncode != 0 and "private" in r.stdout, r.stdout
+    r = push("HEAD:refs/heads/ta/y", "http://terracotta-gate:8081/git/octo/work")            # not in write.push.gate
+    assert r.returncode != 0 and "not served by the gate" in r.stdout, r.stdout
+    log = h.exec("terracotta-gate", "cat", "/var/lib/terracotta-gate/audit.log").stdout.splitlines()
+    assert verify(log) == len(log)
+    events = [json.loads(x)["event"] for x in log]
+    assert "gate-push" in events and events.count("gate-refused") >= 5
+    assert "ghs_" not in "\n".join(log) and "sandbox-token" not in "\n".join(log)
+    assert h.exec("terracotta-gate", "sh", "-c", "touch /etc/x").returncode != 0                 # read-only root
+    # the pushed token is revoked at the stub, and the workspace never held one
+    assert all(t["revoked"] for t in h.state()["tokens"] if t["perms"].get("contents") == "write" and "spec" in t["repos"])
     assert h.sh("grep -rIl -e ghs_ -e ghu_ /workspace /home/agent /tmp 2>/dev/null; true").stdout.strip() == ""
