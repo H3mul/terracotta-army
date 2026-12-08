@@ -156,8 +156,6 @@ def test_auto_install_is_no_longer_a_policy_key():
 def test_apps_are_public_ids_in_the_policy():
     p = Policy.load("github_apps: {reader: {client_id: Iv1.r, slug: ta-reader}, pusher: {client_id: Iv1.p, slug: ta-pusher}}")
     assert (p.github_apps.reader.client_id, p.github_apps.pusher.slug) == ("Iv1.r", "ta-pusher")
-    p = Policy.load("github_apps: {pusher: {slug: ta-pusher, installation_id: 123}}")
-    assert (p.github_apps.pusher.installation_id, p.github_apps.reader.installation_id) == (123, 0)
     assert Policy.load("{}").github_apps.reader.client_id == ""  # unset: the deployment's value is the fallback
 
 

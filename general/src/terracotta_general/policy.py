@@ -250,7 +250,6 @@ class AppRef(_Strict):
 
     client_id: str = ""
     slug: str = ""  # the App's URL name; `ta-policy` onboarding finds its installation by it
-    installation_id: int = 0  # the installation's number (Configure page URL); onboarding adds repos to it when the gh login cannot list installations
 
 
 class Apps(_Strict):
