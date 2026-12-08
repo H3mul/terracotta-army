@@ -269,3 +269,64 @@ async def test_pr_notice_refuses_anything_that_is_not_an_open_namespace_pr(rig):
     assert "no open pull request" in await rig.p.pr_notice("octo/a", pr(rig, repo="evil/fork"))  # not this repo
     assert "no open pull request" in await rig.p.pr_notice("octo/a", 99)  # does not exist
     assert not [x for x in rig.p.feed() if x["id"].startswith("pr-")]
+
+
+def ci_rig(tmp_path):
+    return Rig(tmp_path, Policy.load('write: {push: {allow: ["octo/a"], ci_merge: ["octo/a"]}}\nnotify: {routes: [{repos: ["octo/a"], channel: work-prs}]}'))
+
+
+def cm(body, user="User", assoc="OWNER"):
+    return {"body": body, "user": {"type": user}, "author_association": assoc}
+
+
+def prs(rig, n):
+    return [x for x in rig.p.feed() if x["id"].startswith("pr-")]
+
+
+@sync
+async def test_ci_merge_repo_posts_no_ready_notice_and_stays_silent_when_merged(tmp_path):
+    rig = ci_rig(tmp_path)
+    n = pr(rig)
+    assert await rig.p.pr_notice("octo/a", n) == "" and not prs(rig, n)
+    await rig.p.sweep()
+    assert not prs(rig, n) and (("octo/a", n)) in rig.p._watch          # pending: keep watching, say nothing
+    rig.fake.pulls[n - 1].update(merged=True, state="closed")
+    await rig.p.sweep()
+    assert not prs(rig, n) and not rig.p._watch                          # merged: nothing to say, watch ends
+
+
+@sync
+@pytest.mark.parametrize("pulls,state,rule", [
+    ({"comments": [cm("spec-merge: needs-human: path-outside\n\nx")]}, "needs-human", "path-outside"),
+    ({"comments": [cm("spec-merge: needs-human: size"), cm("spec-merge: failed: HTTP 409")]}, "failed", "HTTP 409"),  # newest wins
+    ({"labels": ["needs-human"]}, "needs-human", ""),
+    ({"state": "closed"}, "closed", ""),
+])
+async def test_the_merger_outcome_becomes_one_notice(tmp_path, pulls, state, rule):
+    rig = ci_rig(tmp_path)
+    n = pr(rig)
+    await rig.p.pr_notice("octo/a", n)
+    rig.fake.pulls[n - 1].update(pulls)
+    assert await rig.p.pr_status("octo/a", n) == {"state": state, "rule": rule}
+    await rig.p.sweep()
+    await rig.p.sweep()
+    (item,) = prs(rig, n)
+    assert state in item["text"] and item["channel"] == "work-prs" and not rig.p._watch
+
+
+@sync
+@pytest.mark.parametrize("c", [cm("spec-merge: merged", user="Bot"), cm("spec-merge: merged", assoc="NONE"),
+                               cm("please spec-merge: merged"), cm("spec-merge: needs-human: <script>")])
+async def test_only_a_trusted_exact_first_line_counts(tmp_path, c):
+    rig = ci_rig(tmp_path)
+    n = pr(rig)
+    rig.fake.pulls[n - 1]["comments"] = [c]
+    assert (await rig.p.pr_status("octo/a", n))["state"] == "pending"    # merged is GitHub's flag, never a comment
+
+
+@sync
+async def test_status_refuses_other_repos_and_branches(tmp_path):
+    rig = ci_rig(tmp_path)
+    assert await rig.p.pr_status("octo/b", pr(rig, repo="octo/b")) is None   # not eligible
+    assert await rig.p.pr_status("octo/a", pr(rig, head="main")) is None     # not a namespace PR
+    assert await rig.p.pr_status("octo/a", 99) is None

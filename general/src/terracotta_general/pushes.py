@@ -31,6 +31,9 @@ RECHECK = 900.0  # seconds a confinement result is trusted while a token is live
 REMINT_BEFORE = 600.0
 DAY = 86400
 CLI = "terracotta-general"
+# The fixed first line a CI merger leaves on a pull request (ta-spec-submissions D4); nothing else in a comment is read.
+SPEC_MERGE = re.compile(r"spec-merge: (merged|needs-human|failed)(?:: ([a-z0-9-]{1,40}|HTTP \d{3}))?")
+WATCH_FOR = 7 * DAY
 
 
 def _in_ns(branch: str, namespace: str) -> bool:
@@ -53,6 +56,7 @@ class PushGrants:
         self._spent: deque[tuple[float, str]] = deque()  # (when, repo) of each mint in the last day
         self._notices: dict[str, tuple[str, str]] = {}  # id -> (text, channel), newest last; the controller posts each id once
         self._unconfined: set[str] = set()  # repos with an open not-confined notice
+        self._watch: dict[tuple[str, int], float] = {}  # ci_merge PRs announced, waiting for an outcome -> since
 
     # --- looking at a repo --------------------------------------------------------------------
 
@@ -162,10 +166,10 @@ class PushGrants:
         """Post a pull-request link to chat. "" on success, else the reason. The sandbox names only a repo and a
         number: the broker reads the PR itself, so the text and the link are GitHub's, never the sandbox's."""
         repo, pol = repo.lower(), self._policy()
-        if not pol.push_eligible(repo).allowed:
+        if not (pol.push_eligible(repo).allowed or pol.gate_eligible(repo).allowed):
             return "not a push-tier repo"
         nid = f"pr-{repo}-{number}"
-        if nid in self._notices:
+        if nid in self._notices or (repo, number) in self._watch:
             return ""
         try:
             inst = await self._app.installation_for_repo(repo)
@@ -185,6 +189,11 @@ class PushGrants:
         finally:
             with contextlib.suppress(GitHubError):
                 await self._app.revoke(tok)
+        if pol.ci_merge(repo):  # nothing for a human to do unless the merger says so (watched in sweep)
+            self._watch[(repo, number)] = self._clock()
+            while len(self._watch) > 50:
+                del self._watch[next(iter(self._watch))]
+            return ""
         self._notice(nid, f"Pull request ready for review in {repo}: {title} https://github.com/{repo}/pull/{number}",
                      pol.notify_channel(repo))
         self._audit.write("notify", repo=repo, level="push", state="posted", reason=f"pr {number}")
@@ -267,6 +276,57 @@ class PushGrants:
     def outstanding(self) -> int:
         return self._ledger.pending()
 
+    async def pr_status(self, repo: str, number: int) -> dict | None:
+        """Where a spec PR stands: {"state": pending|merged|needs-human|failed|closed, "rule"}; None if it cannot be read
+        or is not a namespace PR on an eligible repo. Only the fixed `spec-merge:` first line of a comment by a repo
+        owner/member user (not a bot) counts, then the `needs-human` label; GitHub's own `merged` flag decides merged."""
+        repo, pol = repo.lower(), self._policy()
+        if not (pol.push_eligible(repo).allowed or pol.gate_eligible(repo).allowed):
+            return None
+        try:
+            inst = await self._app.installation_for_repo(repo)
+            tok = await self._app.installation_token(inst, [repo.split("/", 1)[1]], {"pull_requests": "read", "metadata": "read"})
+        except GitHubError:
+            return None
+        try:
+            call = self._app.requester(tok)
+            r = await call("GET", f"/repos/{repo}/pulls/{number}")
+            pr = r.json() if r.status_code == 200 else {}
+            if (not _in_ns(str(pr["head"]["ref"]), pol.write.push.profile.namespace)
+                    or str(pr["head"]["repo"]["full_name"]).lower() != repo):
+                return None
+            if pr.get("merged"):
+                return {"state": "merged", "rule": ""}
+            if pr.get("state") != "open":
+                return {"state": "closed", "rule": ""}
+            r = await call("GET", f"/repos/{repo}/issues/{number}/comments?per_page=100")  # ponytail: first 100 comments, paginate if a PR ever has more
+            for c in reversed(r.json() if r.status_code == 200 else []):
+                m = SPEC_MERGE.fullmatch(str(c.get("body", "")).split("\n", 1)[0].strip())
+                if m and c["user"]["type"] == "User" and c.get("author_association") in ("OWNER", "MEMBER"):
+                    return {"state": m[1], "rule": m[2] or ""}
+            if any(x.get("name") == "needs-human" for x in pr.get("labels", [])):
+                return {"state": "needs-human", "rule": ""}
+            return {"state": "pending", "rule": ""}
+        except (KeyError, TypeError, ValueError, AttributeError, GitHubError):
+            return None
+        finally:
+            with contextlib.suppress(GitHubError):
+                await self._app.revoke(tok)
+
+    async def _watch_prs(self) -> None:
+        for (repo, n), since in list(self._watch.items()):
+            st = await self.pr_status(repo, n)
+            if st is None or st["state"] == "pending":
+                if self._clock() - since > WATCH_FOR or (st is None and not self._policy().ci_merge(repo)):
+                    del self._watch[(repo, n)]
+                continue
+            del self._watch[(repo, n)]
+            if st["state"] != "merged":
+                why = f" ({st['rule']})" if st["rule"] else ""
+                self._notice(f"pr-{repo}-{n}", f"Pull request needs a human in {repo}: {st['state']}{why} https://github.com/{repo}/pull/{n}",
+                             self._policy().notify_channel(repo))
+                self._audit.write("notify", repo=repo, level="push", state="posted", reason=f"pr {n} {st['state']}")
+
     def status(self) -> list[dict]:
         return [{"repo": r, "expires": int(h.token.expires_at), "checked": int(h.checked)} for r, h in self._held.items()]
 
@@ -280,6 +340,7 @@ class PushGrants:
                     await self._drift(repo, why)
                 else:
                     h.checked = self._clock()
+        await self._watch_prs()
         await self._ledger.sweep()
 
     async def run(self, every: float = 60.0) -> None:

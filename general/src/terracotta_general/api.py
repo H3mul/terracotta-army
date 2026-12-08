@@ -209,8 +209,24 @@ def sandbox_app(b: Broker) -> Starlette:
                                 status_code=403)
         return JSONResponse({"posted": True})
 
+    async def pr_status(request: Request) -> JSONResponse:
+        """Read-only: where an agent's PR stands (pending, merged, needs-human, failed, closed). The broker reads GitHub
+        itself; the sandbox names only a repo and a number (ta-spec-submissions D4)."""
+        who = await authenticate(b, request)
+        if isinstance(who, JSONResponse):
+            return who
+        repo = _valid_repo(request.query_params.get("repo"))
+        n = request.query_params.get("number", "")
+        if repo is None or not n.isdigit() or not 0 < int(n) < 10**8:
+            return _refuse(b, 400, "query must carry repo=owner/name and number=<integer>", caller=who)
+        st = await b.pushes.pr_status(repo, int(n)) if b.pushes is not None and not (b.life and b.life.stopped) else None
+        if st is None:
+            return JSONResponse({"hint": "no status: only pull requests from ta/** on eligible repos can be read"}, status_code=403)
+        return JSONResponse(st)
+
     return Starlette(routes=[
         Route("/healthz", healthz),
+        Route("/v1/pr-status", pr_status),
         Route("/v1/credential", credential, methods=["POST"]),
         Route("/v1/notify", notify, methods=["POST"]),
         Route("/v1/status", status),

@@ -260,7 +260,15 @@ class FakeGitHub:
                 return httpx.Response(404)
             p = self.pulls[n - 1]
             return httpx.Response(200, json={"number": n, "state": p.get("state", "open"), "title": p["title"],
-                                             "head": {"ref": p["head"], "repo": {"full_name": p["repo"]}}})
+                                             "head": {"ref": p["head"], "repo": {"full_name": p["repo"]}},
+                                             "merged": p.get("merged", False), "labels": [{"name": x} for x in p.get("labels", [])]})
+        m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/issues/(\d+)/comments", path)
+        if m and req.method == "GET":
+            t = self._bearer(req)
+            n = int(m[3])
+            if not t or m[2] not in t["repos"] or "pull_requests" not in t["perms"] or not 0 < n <= len(self.pulls):
+                return httpx.Response(404)
+            return httpx.Response(200, json=self.pulls[n - 1].get("comments", []))
         m = re.fullmatch(r"/repos/([^/]+/[^/]+)/(rulesets|contents/\.github/workflows(?:/[^/]+)?|branches)(?:/(\d+))?", path)
         if m:
             return self._repo_extras(req, m[1].lower(), m[2], m[3])

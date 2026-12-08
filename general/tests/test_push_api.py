@@ -213,3 +213,27 @@ def test_push_eligible_is_a_read_only_controller_route_with_fixed_word_reasons(r
     assert sb.get("/v1/push-eligible", headers=H, params={"repo": "octo/private-spec"}).json()["kind"] == "gate"
     assert "kind" not in ask("octo/a").json()  # token repos keep the old shape
     assert not b.pushes._held  # nothing was handed out or kept for the answer
+
+
+def prstatus(sb, **q):
+    return sb.get("/v1/pr-status", headers=H, params={"repo": "octo/a", "number": 1, **q})
+
+
+def test_pr_status_reports_the_state_and_refuses_the_rest(rig):
+    _b, fake, sb = rig
+    assert prstatus(sb).status_code == 403  # no such PR
+    fake.pulls.append({"repo": "octo/a", "head": "ta/x", "base": "main", "title": "t"})
+    assert prstatus(sb).json() == {"state": "pending", "rule": ""}
+    fake.pulls[0]["merged"] = True
+    assert prstatus(sb).json() == {"state": "merged", "rule": ""}
+    assert prstatus(sb, repo="octo/crit").status_code == 403
+    for bad in ({"repo": "nope"}, {"number": "x"}, {"number": "0"}, {"number": "-1"}):
+        assert prstatus(sb, **bad).status_code == 400
+    assert sb.get("/v1/pr-status", params={"repo": "octo/a", "number": 1}).status_code in (400, 401)
+
+
+def test_pr_status_is_off_during_a_stop(rig):
+    b, fake, sb = rig
+    fake.pulls.append({"repo": "octo/a", "head": "ta/x", "base": "main", "title": "t"})
+    b.life.set_stopped(True)
+    assert prstatus(sb).status_code == 403

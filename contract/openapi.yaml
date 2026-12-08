@@ -72,6 +72,25 @@ paths:
       responses:
         "200": { description: "Same body as the controller route" }
         "403": { description: Caller is not a sandbox identity }
+  /v1/pr-status:
+    get:
+      summary: Sandbox, read-only. Where a ta/** pull request stands, read by the broker from GitHub (ta-spec-submissions 4.2)
+      parameters:
+        - { name: repo, in: query, required: true, schema: { type: string, example: "owner/name" } }
+        - { name: number, in: query, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: "`state` is pending, merged, needs-human, failed or closed; `rule` is the guard rule id or HTTP code when known, else empty"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, rule]
+                properties:
+                  state: { type: string, enum: [pending, merged, needs-human, failed, closed] }
+                  rule: { type: string }
+        "400": { description: Bad repo or number }
+        "403": { description: Not a ta/** pull request on an eligible repo, or the broker is stopped }
   /v1/status:
     get:
       summary: Grants visible to this caller
