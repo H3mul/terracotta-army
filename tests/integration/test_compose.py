@@ -528,11 +528,11 @@ def test_32_git_gate_private_repo_push_end_to_end(h):
     from terracotta_general.audit import verify
     url = "http://terracotta-gate:8081/git/gate/spec"
     wait_for(lambda: h.exec("sandbox", "curl", "-s", "-o", "/dev/null", "http://terracotta-gate:8081/").returncode == 0, "gate")
-    up = lambda *a: h.exec("terracotta-gate", "git", "--git-dir", "/upstream/gate/spec.git", *a)  # noqa: E731
+    up = lambda *a: h.exec("terracotta-gate", "git", "--git-dir", "/upstream/gate/spec.git", *a)
     main_before = up("rev-parse", "refs/heads/main").stdout.strip()
     assert h.sh("rm -rf /tmp/g && git init -q -b ta/x /tmp/g && cd /tmp/g && git -c user.email=a@a -c user.name=a "
                 "commit -q --allow-empty -m one").returncode == 0
-    push = lambda spec, repo_url=url: h.sh(f"cd /tmp/g && git push -f {repo_url} {spec} 2>&1")  # noqa: E731
+    push = lambda spec, repo_url=url: h.sh(f"cd /tmp/g && git push -f {repo_url} {spec} 2>&1")
     r = push("HEAD:refs/heads/ta/x")
     assert r.returncode == 0, r.stdout + r.stderr
     sha = h.sh("cd /tmp/g && git rev-parse HEAD").stdout.strip()
