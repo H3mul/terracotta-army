@@ -184,6 +184,8 @@ def sandbox_app(b: Broker) -> Starlette:
             repo = _valid_repo(request.query_params.get("repo"))
             if repo is None:
                 return _refuse(b, 400, "query must carry repo=owner/name", caller=who)
+            if b.policy().gate_eligible(repo).allowed:  # served by the git gate: no token, the push goes to the gate (ta-git-gate G8)
+                return JSONResponse({"eligible": True, "reason": "ok", "kind": "gate"})
             ok, why = await b.pushes.eligibility(repo) if b.pushes is not None else (False, "push_tier_off")
             return JSONResponse({"eligible": ok, "reason": why})
         return handler

@@ -46,6 +46,7 @@ class StubApp:
         self.minted: list[dict] = []
         self.revoked = 0
         self.installed = True
+        self.pulls: list[dict] = []
 
     async def installation_for_repo(self, repo: str) -> int:
         from terracotta_general.github import GitHubError
@@ -62,7 +63,14 @@ class StubApp:
 
     def requester(self, token: Token):
         async def request(method: str, path: str, **kw) -> httpx.Response:
-            return httpx.Response(200, json={"private": self.private})
+            if method == "POST" and path.endswith("/pulls"):
+                if any(p["head"] == kw["json"]["head"] for p in self.pulls):
+                    return httpx.Response(422, json={})
+                self.pulls.append({**kw["json"], "number": 40 + len(self.pulls)})
+                return httpx.Response(201, json=self.pulls[-1])
+            if method == "GET" and path.endswith("/pulls"):
+                return httpx.Response(200, json=[p for p in self.pulls if p["head"] == kw["params"]["head"].split(":")[1]])
+            return httpx.Response(200, json={"private": self.private, "default_branch": "main"})
         return request
 
 
@@ -115,6 +123,10 @@ class Gate:
             body += p + hashlib.sha1(p).digest()
         r = httpx.post(self.url + "/git-receive-pack", content=body, headers=h)
         return r.content.decode(errors="replace")
+
+    def pr(self, **body) -> httpx.Response:
+        return httpx.post(self.url.rsplit("/git/", 1)[0] + "/v1/pr", json={"repo": REPO, **body},
+                          headers={"Authorization": f"Bearer {TOKEN}"})
 
     def up_ref(self, ref: str) -> str | None:
         r = git("rev-parse", "-q", "--verify", ref, cwd=self.upstream, check=False)

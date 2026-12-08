@@ -49,6 +49,10 @@ class Upstream:
         self._private[repo] = (self._clock() + PRIVATE_TTL, ok)
         return ok
 
+    def api(self, tok: Token):
+        """GitHub API calls with `tok` bound: (method, path, **kw) -> response."""
+        return self._app.requester(tok)
+
     async def refresh(self, repo: str, cache_dir: Path) -> Result:
         """Bring the cache's branches up to date (shallow: the cache needs tips, not history)."""
         async with self.token(repo, CHECK_PERMS) as tok:

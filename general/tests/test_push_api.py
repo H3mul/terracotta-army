@@ -25,7 +25,7 @@ PRIV, PUB = new_keypair()
 SANDBOX = "system:serviceaccount:ws:sandbox"
 TEXT = """
 read: {standing: {allow: ["octo/mine"]}}
-write: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"], deny: ["octo/denied"]}}
+write: {push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"], deny: ["octo/denied"], gate: ["octo/private-spec"]}}
 critical: ["octo/crit"]
 """
 H = {"X-Contract-Version": str(CONTRACT_VERSION), "Authorization": "Bearer good"}
@@ -209,4 +209,7 @@ def test_push_eligible_is_a_read_only_controller_route_with_fixed_word_reasons(r
     assert ask("octo/unlisted").json() == {"eligible": False, "reason": "not_listed"}
     assert ask("octo/crit").json()["reason"] in {"denied", "not_listed", "not_confined"}
     assert ask("not a repo").status_code == 400
+    assert ask("octo/private-spec").json() == {"eligible": True, "reason": "ok", "kind": "gate"}  # ta-git-gate G8: pushes go to the gate
+    assert sb.get("/v1/push-eligible", headers=H, params={"repo": "octo/private-spec"}).json()["kind"] == "gate"
+    assert "kind" not in ask("octo/a").json()  # token repos keep the old shape
     assert not b.pushes._held  # nothing was handed out or kept for the answer

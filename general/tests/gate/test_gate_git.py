@@ -213,3 +213,32 @@ def test_cache_over_cap_is_evicted_after_the_push_and_a_cold_push_still_works(ga
     gate.commit(gate.ws)
     assert gate.push("HEAD:refs/heads/ta/b").returncode == 0           # cold again: refetch, then push
     assert gate.up_ref("refs/heads/ta/b")
+
+
+@pytest.mark.covers("gate-pr")
+def test_pr_for_a_branch_the_gate_pushed(gate):
+    gate.commit(gate.ws)
+    assert gate.push("HEAD:refs/heads/ta/x").returncode == 0
+    r = gate.pr(head="ta/x", title="T", body="B")
+    assert r.status_code == 200 and r.json() == {"number": 40, "url": "https://github.com/octo/spec/pull/40"}
+    assert gate.app.pulls[0] == {"title": "T", "head": "ta/x", "base": "main", "body": "B", "number": 40}
+    assert gate.pr(head="ta/x", title="T").json()["number"] == 40          # again: the existing one, no second PR
+    assert len(gate.app.pulls) == 1
+    assert gate.events("gate-pr")[0]["ref"] == "refs/heads/ta/x"
+
+
+def test_pr_refusals(gate):
+    gate.commit(gate.ws)
+    gate.push("HEAD:refs/heads/ta/x")
+    assert gate.pr(head="ta/never-pushed", title="T").status_code == 400
+    assert gate.pr(head="main", title="T").status_code == 400
+    assert gate.pr(head="ta/x", title="T", base="release").status_code == 400
+    assert gate.pr(head="ta/x", title="").status_code == 400
+    assert gate.pr(head="ta/x", title="x" * 201).status_code == 400
+    assert gate.pr(head="ta/x", title="T", body="x" * 8001).status_code == 400
+    assert gate.pr(head=7, title="T").status_code == 400
+    assert not gate.app.pulls
+    bad = gate.pr(head="ta/x", title="T", repo="octo/other")
+    assert bad.status_code == 200 and b"not served" in bad.content        # not in write.push.gate
+    import httpx
+    assert httpx.post(gate.url.rsplit("/git/", 1)[0] + "/v1/pr", json={}).status_code == 401

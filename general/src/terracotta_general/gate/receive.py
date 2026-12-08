@@ -13,6 +13,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 
@@ -38,6 +39,7 @@ class Receive:
     def __init__(self, upstream: Upstream, audit: AuditLog, hooks: Path, namespace: Callable[[], str] = lambda: "ta/**",
                  max_push: int = MAX_PUSH):
         self._up, self._audit, self._hooks, self._ns, self._max = upstream, audit, hooks, namespace, max_push
+        self.pushed: dict[tuple[str, str], float] = {}  # (repo, branch) -> when the gate last pushed it (G7); lost on restart
 
     def _log(self, event: str, repo: str, caller: str, u: RefUpdate, reason: str = "") -> None:
         f: dict[str, str | int] = {"repo": repo, "ref": u.ref[:200], "old": u.old[:64], "new": u.new[:64], "caller": caller}
@@ -101,4 +103,6 @@ class Receive:
             return {"ok": False, "messages": ["gate: GitHub refused the push (a branch changed upstream, or it was not allowed):", *tail]}
         for u in updates:
             self._log("gate-push", repo, caller, u)
+            if not u.deletes:
+                self.pushed[(repo, u.ref.removeprefix("refs/heads/"))] = time.time()
         return {"ok": True, "messages": []}

@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
 import gzip
+import json
+import time
 import zlib
 from collections.abc import Callable
 
@@ -16,9 +19,10 @@ from terracotta_general.auth import Authenticator
 from terracotta_general.gate.cache import Cache, CacheError
 from terracotta_general.gate.receive import Receive
 from terracotta_general.gate.upstream import Upstream
+from terracotta_general.gate.validator import RefUpdate, check
 from terracotta_general.github import GitHubError
 from terracotta_general.policy import Policy
-from terracotta_general.pushes import CHECK_PERMS
+from terracotta_general.pushes import CHECK_PERMS, PUSH_PERMS
 from terracotta_general.repo import parse_repo
 
 SERVICE = b"001f# service=git-receive-pack\n0000"
@@ -52,16 +56,19 @@ async def read_body(request: Request, cap: int) -> bytes:
     return bytes(out)
 
 
+PR_WINDOW = 86400.0  # a PR may only name a branch the gate pushed in the last day (G7)
+TITLE_MAX, BODY_MAX = 200, 8000
+
+
 def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity: str, cache: Cache, up: Upstream,
              rx: Receive, audit: AuditLog, max_push: int) -> Starlette:
 
-    async def gate(request: Request) -> tuple[str, str] | Response:
+    async def authn(request: Request) -> str | Response:
         h = request.headers.get("authorization", "")
         tok = ""
         if h.lower().startswith("bearer "):
             tok = h[7:].strip()
         elif h.lower().startswith("basic "):
-            import base64
             try:
                 tok = base64.b64decode(h[6:]).decode().partition(":")[2]
             except ValueError:
@@ -69,14 +76,26 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
         who = await auth.identify(tok) if tok else None
         if who != sandbox_identity:
             return Response("authentication required", 401, headers={"WWW-Authenticate": 'Basic realm="terracotta-gate"'})
+        return who
+
+    async def gate(request: Request, name: str) -> tuple[str, str] | Response:
+        who = await authn(request)
+        if isinstance(who, Response):
+            return who
+        return await eligible(name, who)
+
+    async def eligible(name: str, who: str) -> tuple[str, str] | Response:
         try:
-            repo = parse_repo(request.path_params["owner"] + "/" + request.path_params["repo"].removesuffix(".git"))
+            repo = parse_repo(name.removesuffix(".git"))
         except ValueError:
             return PlainTextResponse("not found", 404)
         if not policy().gate_eligible(repo).allowed:
             audit.write("gate-refused", repo=repo.lower(), caller=who, reason="not-eligible")
             return err(f"{repo} is not served by the gate (write.push.gate): push it yourself")
         return repo.lower(), who
+
+    def named(request: Request) -> str:
+        return request.path_params["owner"] + "/" + request.path_params["repo"]
 
     async def private_ok(repo: str) -> bool:
         try:
@@ -88,7 +107,7 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
     async def info_refs(request: Request) -> Response:
         if request.query_params.get("service") != "git-receive-pack":
             return PlainTextResponse("not found", 404)  # no upload-pack: reads go to GitHub with the Reader token
-        g = await gate(request)
+        g = await gate(request, named(request))
         if isinstance(g, Response):
             return g
         repo, who = g
@@ -107,7 +126,7 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
         return Response(body, media_type="application/x-git-receive-pack-advertisement", headers={"Cache-Control": "no-cache"})
 
     async def receive(request: Request) -> Response:
-        g = await gate(request)
+        g = await gate(request, named(request))
         if isinstance(g, Response):
             return g
         repo, who = g
@@ -124,7 +143,55 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
         cache.evict()
         return Response(r.out, media_type="application/x-git-receive-pack-result", headers={"Cache-Control": "no-cache"})
 
+    async def pr(request: Request) -> Response:
+        """G7: open a pull request for a `ta/**` branch the gate pushed. No merge endpoint exists."""
+        def bad(why: str) -> Response:
+            return PlainTextResponse(why, 400)
+
+        who0 = await authn(request)
+        if isinstance(who0, Response):
+            return who0
+        try:
+            d = json.loads(await read_body(request, 64 * 1024))
+            repo_in, head, title, text = d["repo"], d["head"], str(d["title"]), str(d.get("body", ""))
+            if not all(isinstance(x, str) for x in (repo_in, head)):
+                raise ValueError
+        except (TooBig, ValueError, KeyError, TypeError):
+            return bad("body must be JSON: repo, head, title, optional body")
+        g = await eligible(repo_in, who0)
+        if isinstance(g, Response):
+            return g
+        repo, who = g
+        if not title.strip() or len(title) > TITLE_MAX or len(text) > BODY_MAX:
+            return bad(f"title is required, at most {TITLE_MAX} characters; body at most {BODY_MAX}")
+        v = check([RefUpdate("1" * 40, "2" * 40, f"refs/heads/{head}")])
+        if not v.ok:
+            return bad(f"head {head!r} is not a branch the gate serves ({v.rule})")
+        if rx.pushed.get((repo, head), 0.0) < time.time() - PR_WINDOW:
+            return bad("the gate has not pushed that branch in the last 24 hours: push it first")
+        try:
+            async with up.token(repo, PUSH_PERMS) as t:
+                call = up.api(t)
+                info = await call("GET", f"/repos/{repo}")
+                base = info.json()["default_branch"]
+                if d.get("base") not in (None, base):
+                    return bad(f"base must be the default branch ({base})")
+                r = await call("POST", f"/repos/{repo}/pulls", json={"title": title, "head": head, "base": base, "body": text})
+                if r.status_code == 422:  # one for this branch already exists: return it
+                    r = await call("GET", f"/repos/{repo}/pulls", params={"state": "open", "head": f"{repo.split('/')[0]}:{head}"})
+                    made = r.json()[0]
+                else:
+                    made = r.json() if r.status_code == 201 else None
+            if made is None:
+                return PlainTextResponse("GitHub refused the pull request", 502)
+            number = int(made["number"])
+        except (GitHubError, KeyError, ValueError, IndexError, TypeError):
+            return PlainTextResponse("GitHub refused the pull request", 502)
+        audit.write("gate-pr", repo=repo, ref=f"refs/heads/{head}"[:200], caller=who, reason=f"pr {number}")
+        return Response(json.dumps({"number": number, "url": f"https://github.com/{repo}/pull/{number}"}), media_type="application/json")
+
     return Starlette(routes=[
+        Route("/v1/pr", pr, methods=["POST"]),
         Route("/git/{owner}/{repo}/info/refs", info_refs),
         Route("/git/{owner}/{repo}/git-receive-pack", receive, methods=["POST"]),
     ])
