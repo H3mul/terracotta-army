@@ -22,13 +22,16 @@ class Hardens:
     async def dry_run(self, repo: str) -> dict:
         """The survey, and the rulesets the onboarding script would write."""
         pol = self._policy()
-        d = pol.push_eligible(repo)
+        d = pol.gate_eligible(repo)
+        if not d.allowed:
+            d = pol.push_eligible(repo)
         if not await self._pushes.covers(repo):  # the survey reads through the Pusher App, which cannot see the repo yet
             s = {"confined": "the Pusher App is not installed on this repo", "ci": [], "rulesets": [], "branches": []}
         else:
             s = await self._pushes.survey(repo)
-        return {"repo": repo, "eligible": d.allowed, "why": d.reason, "confined": s["confined"], "ci": s["ci"],
+        gate = pol.gate_eligible(repo).allowed
+        return {"repo": repo, "eligible": d.allowed, "why": d.reason, "confined": None if gate else s["confined"], "ci": s["ci"],
                 "ci_accepted": pol.ci_accepted(repo), "have": s["rulesets"], "branches": s["branches"],
-                "kind": pol.push_kind(repo),
-                "will_write": [b["name"] for b in ruleset.build(pol.write.push.profile)],
+                "kind": "gate" if gate else pol.push_kind(repo),
+                "will_write": [] if gate else [b["name"] for b in ruleset.build(pol.write.push.profile)],
                 "pusher_installed": await self._pushes.covers(repo)}

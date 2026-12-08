@@ -136,6 +136,14 @@ def harden_check(repos: Repos) -> None:
     for out in call("POST", "/admin/repo-onboard", json={"repos": repos, "apply": False})["repos"]:
         repo = out["repo"]
         typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT yet in write.push.allow: ' + out['why']}")
+        if out.get("kind") == "gate":
+            typer.echo("  profile: gate (private repo without rulesets: no rulesets are written, the git gate enforces ta/** "
+                       "for pushes; nothing at GitHub does)")
+            typer.echo("  to onboard or repair: scripts/repo-onboard.sh " + repo + " --gate (your own gh login)")
+            typer.echo("  Pusher App: " + ("installed" if out["pusher_installed"] else "not installed yet (the script adds it)"))
+            for f in out["ci"]:
+                typer.echo(f"  CI exposure: {f}" + ("  (accepted by policy)" if out["ci_accepted"] else ""))
+            continue
         if out.get("kind", "standard") != "standard":
             typer.echo(f"  profile: {out['kind']} (admin bypass in pull-request mode only; "
                        + ("static-only CI" if out["kind"] == "critical" else "agent-paths check required") + ")")

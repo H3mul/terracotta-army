@@ -56,6 +56,16 @@ async def test_dry_run_shows_what_would_change_without_a_token(tmp_path):
 
 
 @sync
+async def test_check_of_a_gate_repo_says_so_and_writes_no_rulesets(tmp_path):
+    """ta-git-gate 3.2: a gate repo has no rulesets to check; the gate enforces the namespace."""
+    r = Rig(tmp_path, Policy.load("write: {push: {gate: ['octo/b']}}"))
+    out = await r.h.dry_run("octo/b")
+    assert out["kind"] == "gate" and out["eligible"] and out["confined"] is None
+    assert out["will_write"] == [] and out["pusher_installed"]
+    assert r.fake.rulesets["octo/b"] == []
+
+
+@sync
 async def test_the_broker_has_no_onboarding_writer(tmp_path):
     """A14: onboarding is ta-policy/tools/repo_onboard.py; the broker only checks."""
     r = Rig(tmp_path)
