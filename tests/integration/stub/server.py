@@ -54,6 +54,15 @@ async def set_ci(request: Request) -> Response:
     return JSONResponse({"ok": True})
 
 
+async def set_pr(request: Request) -> Response:
+    """Stands in for the spec-merge workflow and GitHub: {repo, number, comments?, labels?, merged?, state?}."""
+    d = await request.json()
+    p = fake.pulls[d["number"] - 1]
+    assert p["repo"] == d["repo"]
+    p.update({k: d[k] for k in ("comments", "labels", "merged", "state") if k in d})
+    return JSONResponse({"ok": True})
+
+
 async def state(_: Request) -> Response:
     return JSONResponse({
         "suspended": sorted(fake.suspended),
@@ -247,6 +256,7 @@ app = Starlette(routes=[
     Route("/_approve", approve, methods=["POST"]),
     Route("/_keys", set_keys, methods=["POST"]),
     Route("/_ci", set_ci, methods=["POST"]),
+    Route("/_pr", set_pr, methods=["POST"]),
     Route("/_mm", mm_state),
     Route("/api/v4/users/me/teams", mm_teams),
     Route("/api/v4/teams/team1/channels/name/{name}", mm_channel),

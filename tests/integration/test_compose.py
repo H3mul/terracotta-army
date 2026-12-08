@@ -23,7 +23,7 @@ POLICY = """
 read:
   standing: {allow: ["octo/mine", "octo/specs", "octo/work"], deny: ["octo/secret"]}
   adhoc: {allow: ["octo/*"], max_ttl: 1h}
-write: {push: {allow: ["octo/work"], ci_read: true, gate: ["gate/spec", "gate/pub"]}}
+write: {push: {allow: ["octo/work"], ci_read: true, gate: ["gate/spec", "gate/pub"], ci_merge: ["gate/spec"]}}
 notify: {routes: [{repos: ["octo/work"], channel: work}]}
 """
 
@@ -555,3 +555,31 @@ def test_32_git_gate_private_repo_push_end_to_end(h):
     # the pushed token is revoked at the stub, and the workspace never held one
     assert all(t["revoked"] for t in h.state()["tokens"] if t["perms"].get("contents") == "write" and "spec" in t["repos"])
     assert h.sh("grep -rIl -e ghs_ -e ghu_ /workspace /home/agent /tmp 2>/dev/null; true").stdout.strip() == ""
+
+
+def test_33_ci_merge_pr_status_and_no_ready_notice(h):
+    """ta-spec-submissions 4.4: a PR on a ci_merge repo (opened through the gate) is announced silently, and the broker
+    reports what the stub CI says: pending, then needs-human with the rule, then merged by GitHub's own flag."""
+    gate_post = lambda path, body: json.loads(h.exec(
+        "sandbox", "curl", "-s", "-X", "POST", "-H", "Authorization: Bearer sandbox-token", "-H", "Content-Type: application/json",
+        "-d", json.dumps(body), f"http://terracotta-gate:8081{path}").stdout or "{}")
+    status = lambda n: json.loads(h.exec(
+        "sandbox", "curl", "-s", "-H", "Authorization: Bearer sandbox-token", "-H", "X-Contract-Version: 1",
+        f"http://broker:8080/v1/pr-status?repo=gate/spec&number={n}").stdout or "{}")
+    stub = lambda body: h.exec("sandbox", "curl", "-s", "-X", "POST", "-d", json.dumps(body), "http://stub:8000/_pr")
+    assert h.sh("rm -rf /tmp/g && git init -q -b ta/z /tmp/g && cd /tmp/g && git -c user.email=a@a -c user.name=a commit -q --allow-empty -m z "
+                "&& git push -q -f http://terracotta-gate:8081/git/gate/spec HEAD:refs/heads/ta/z 2>&1").returncode == 0
+    made = gate_post("/v1/pr", {"repo": "gate/spec", "head": "ta/z", "base": "main", "title": "z", "body": "b"})
+    n = made["number"]
+    note = json.loads(h.exec("sandbox", "curl", "-s", "-X", "POST", "-H", "Authorization: Bearer sandbox-token", "-H", "X-Contract-Version: 1",
+                             "-H", "Content-Type: application/json", "-d", json.dumps({"kind": "pr", "repo": "gate/spec", "number": n}),
+                             "http://broker:8080/v1/notify").stdout)
+    assert note == {"posted": True}
+    assert status(n) == {"state": "pending", "rule": ""}
+    stub({"repo": "gate/spec", "number": n, "comments": [
+        {"body": "spec-merge: needs-human: path-outside\n\nx", "user": {"type": "User"}, "author_association": "OWNER"}]})
+    assert status(n) == {"state": "needs-human", "rule": "path-outside"}
+    stub({"repo": "gate/spec", "number": n, "merged": True, "state": "closed"})
+    assert status(n) == {"state": "merged", "rule": ""}
+    assert not h.exec("sandbox", "curl", "-s", "-H", "Authorization: Bearer sandbox-token", "-H", "X-Contract-Version: 1",
+                      "http://broker:8080/v1/pr-status?repo=octo/work&number=9999").stdout.startswith('{"state"')   # no such PR
