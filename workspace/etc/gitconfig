@@ -3,6 +3,8 @@
 [credential "https://github.com"]
 	helper = terracotta
 	useHttpPath = true
+[credential "http://terracotta-gate:8081"]
+	helper = terracotta
 [url "https://github.com/"]
 	insteadOf = git@github.com:
 	insteadOf = ssh://git@github.com/
