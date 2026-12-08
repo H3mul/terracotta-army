@@ -52,19 +52,25 @@ class _Strict(BaseModel):
 
 
 class Rule(_Strict):
-    allow: list[str] = Field(default_factory=list)
-    deny: list[str] = Field(default_factory=list)
+    """Glob patterns on `owner/repo` (case-insensitive). Deny always wins over allow."""
+
+    allow: list[str] = Field(default_factory=list, description="Patterns a repo must match to be allowed. Default: none, so nothing is allowed.")
+    deny: list[str] = Field(default_factory=list, description="Patterns that refuse a repo even when an allow pattern matches. Default: none.")
 
 
 class AdHoc(_Strict):
-    allow: list[str] = Field(default_factory=list)
-    max_ttl: str = "8h"
+    """Time-limited read grants an operator may give on request."""
+
+    allow: list[str] = Field(default_factory=list, description="Patterns of repos that may be granted ad hoc read. Default: none, so every ad hoc request is refused.")
+    max_ttl: str = Field(default="8h", description="Longest ad hoc grant, as a number plus s, m or h (for example `30m`). A longer request is capped to this. Default: 8h.")
 
 
 class Read(_Strict):
-    standing: Rule = Field(default_factory=Rule)
-    adhoc: AdHoc = Field(default_factory=AdHoc)
-    implied: bool = False  # every repo the reader App is installed on is standing-readable (minus denies)
+    """Who may read what. A critical repo is never matched by a wildcard allow: it needs an exact entry."""
+
+    standing: Rule = Field(default_factory=Rule, description="Repos readable at all times. Default: none.")
+    adhoc: AdHoc = Field(default_factory=AdHoc, description="Repos readable by a time-limited grant.")
+    implied: bool = Field(default=False, description="When true, every repo the Reader App is installed on is standing-readable, minus deny patterns and critical repos. Default: false.")
 
 
 NAMESPACE = re.compile(r"[a-z0-9][a-z0-9._-]*/\*\*")  # `ta/**`: a directory prefix, never a bare `**` or `*`
@@ -77,10 +83,10 @@ class Profile(_Strict):
     tags or other refs) and no App, deploy key or bot may bypass the ruleset. The knobs below sit above it.
     """
 
-    namespace: str = "ta/**"
-    bypass_admin: bool = True  # the repo admin role may bypass, so the operator keeps working in the repo
-    bypass_mode: Literal["pull_request", "always"] = "pull_request"  # what `onboard` writes (OQ1): PR-mode reads the same on every repo; `always` is a per-repo opt-in
-    ci: Literal["require-inert", "accepted"] = "require-inert"  # accepted: workflows on the namespace may run with secrets
+    namespace: str = Field(default="ta/**", description="The only branch prefix the bot may write, written `dir/**`. Never a bare `*` or `**`. Default: `ta/**`.")
+    bypass_admin: bool = Field(default=True, description="Whether the repo admin role may bypass the ruleset so the operator keeps working in the repo. Default: true.")
+    bypass_mode: Literal["pull_request", "always"] = Field(default="pull_request", description="What onboarding writes for the admin bypass: `pull_request` (the same on every repo) or `always` (a per-repo opt-in). Default: pull_request.")
+    ci: Literal["require-inert", "accepted"] = Field(default="require-inert", description="`require-inert`: workflows reachable from the namespace must hold no secrets; `accepted`: they may run with secrets. Default: require-inert.")
 
 
 POLICY_PATHS = ["workflows/**", "apps/**", "capabilities/**"]
@@ -94,12 +100,22 @@ def _exact_repo(v: str, where: str) -> str:
     return v.lower()
 
 
+def policy_paths_floor(v: list[str], where: str) -> list[str]:
+    """Refuse a path an agent may never write on the policy remote (D22b); `where` names the key in the message."""
+    for x in v:
+        lit = re.split(r"[*?\[]", x, maxsplit=1)[0]
+        if not x or x.startswith("/") or ".." in x.split("/") or any(d.startswith(lit) or (d.endswith("/") and lit.startswith(d)) for d in POLICY_DENIED):
+            raise ValueError(f"{where}: {x!r} reaches a path agents may never write "
+                             f"({', '.join(POLICY_DENIED)}) or is not a plain relative path")
+    return v
+
+
 class PolicyRemote(_Strict):
     """The policy remote in the push tier, path-restricted (D22b, ta-v1-scope-reset A4). The repo-side `agent-paths`
     check enforces `paths`; `confined()` requires that check on the repo."""
 
-    repo: str
-    paths: list[str] = Field(default_factory=lambda: list(POLICY_PATHS))
+    repo: str = Field(description="Exact owner/repo of the policy remote. Required.")
+    paths: list[str] = Field(default_factory=lambda: list(POLICY_PATHS), description="Paths an agent PR on the policy remote may touch. A path that reaches a never-writable path is refused [policy-paths-floor]. Default: workflows, apps and capabilities.")
 
     @field_validator("repo")
     @classmethod
@@ -109,12 +125,7 @@ class PolicyRemote(_Strict):
     @field_validator("paths")
     @classmethod
     def _floor(cls, v: list[str]) -> list[str]:
-        for x in v:
-            lit = re.split(r"[*?\[]", x, maxsplit=1)[0]
-            if not x or x.startswith("/") or ".." in x.split("/") or any(d.startswith(lit) or (d.endswith("/") and lit.startswith(d)) for d in POLICY_DENIED):
-                raise ValueError(f"write.push.policy.paths: {x!r} reaches a path agents may never write "
-                                 f"({', '.join(POLICY_DENIED)}) or is not a plain relative path")
-        return v
+        return policy_paths_floor(v, "write.push.policy.paths")
 
 
 # Why the loader refuses a `write.push.gate` entry (ta-git-gate G9). Each id is named by a test (G13).
@@ -203,21 +214,23 @@ class Write(_Strict):
 
 
 class NotifyRoute(_Strict):
-    repos: list[str]
-    channel: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$")  # a Mattermost channel name the controller's bot is in
+    """One chat route for pull-request links."""
+
+    repos: list[str] = Field(description="Repo patterns whose pull-request links go to `channel`. Required.")
+    channel: str = Field(pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$", description="A Mattermost channel name the controller's bot is in. Required.")
 
 
 class Notify(_Strict):
     """Where the controller posts a project's pull-request links; no route means its default channel."""
 
-    routes: list[NotifyRoute] = Field(default_factory=list)
+    routes: list[NotifyRoute] = Field(default_factory=list, description="First matching route wins. Default: none, so every link goes to the controller's default channel.")
 
 
 class Limits(_Strict):
     """Per rolling 24h, ad hoc only. A stolen operator SSH key cannot enumerate repos quickly."""
 
-    grants_per_day: int = Field(default=20, ge=1)
-    mints_per_day: int = Field(default=60, ge=1)
+    grants_per_day: int = Field(default=20, ge=1, description="Ad hoc grants per rolling 24 hours. Default: 20.")
+    mints_per_day: int = Field(default=60, ge=1, description="Ad hoc token mints per rolling 24 hours. Default: 60.")
 
 
 class Level(StrEnum):
@@ -273,13 +286,15 @@ class Installed:
 class AppRef(_Strict):
     """One GitHub App, as the policy names it: public identifiers only (the key stays in the deployment)."""
 
-    client_id: str = ""
-    slug: str = ""  # the App's URL name; `ta-policy` onboarding finds its installation by it
+    client_id: str = Field(default="", description="The App's public client id. Default: empty (the App is off).")
+    slug: str = Field(default="", description="The App's URL name; onboarding finds its installation by it. Default: empty.")
 
 
 class Apps(_Strict):
-    reader: AppRef = Field(default_factory=AppRef)
-    pusher: AppRef = Field(default_factory=AppRef)
+    """The two GitHub Apps the broker acts as."""
+
+    reader: AppRef = Field(default_factory=AppRef, description="The read-only App behind standing and ad hoc reads.")
+    pusher: AppRef = Field(default_factory=AppRef, description="The App that mints one-repo push tokens and serves the git gate.")
 
 
 class Policy(_Strict):

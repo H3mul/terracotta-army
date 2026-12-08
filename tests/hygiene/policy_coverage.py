@@ -16,6 +16,7 @@ def vocabulary() -> dict[str, dict[str, set[str]]]:
     from terracotta_general.gate.events import GATE_EVENTS
     from terracotta_general.gate.validator import RULES
     from terracotta_general.policy import GATE_KEYS, GATE_LOAD_RULES
+    from terracotta_general.policy_tree import vocabulary as tree
     need_rule = {f"{c}/{ly}" for c in ("accept", "refuse") for ly in ("unit", "git")}
     return {
         "rule": {r: need_rule - ({f"{c}/git" for c in ("accept", "refuse")} if r in NOT_REACHABLE_VIA_GIT else set())
@@ -23,6 +24,8 @@ def vocabulary() -> dict[str, dict[str, set[str]]]:
         "policy-key": {k: {"any"} for k in GATE_KEYS},
         "load-rejection": {r: {"refuse/any"} for r in GATE_LOAD_RULES},
         "event": {e: {"any"} for e in GATE_EVENTS},
+        "tree-key": {k: {"any"} for k in tree()["key"]},  # ta-policy-tree 6.3: derived from the models
+        "tree-rule": {r: {"refuse/any"} for r in tree()["rule"]},
     }
 
 
