@@ -7,10 +7,15 @@ from terracotta_general.gate.validator import RULES, RefUpdate, check
 A, B, Z = "a" * 40, "b" * 40, "0" * 40
 
 
+def R(ref, rule):
+    return pytest.param(ref, rule, marks=pytest.mark.covers(rule, case="refuse"))
+
+
 def u(ref, old=A, new=B):
     return RefUpdate(old, new, ref)
 
 
+@pytest.mark.covers(*RULES, case="accept")
 @pytest.mark.parametrize("update", [
     u("refs/heads/ta/x", Z, B),                          # create
     u("refs/heads/ta/x"),                                # update (force-push is the same command)
@@ -24,38 +29,38 @@ def test_accepts_inside_namespace(update):
 
 
 @pytest.mark.parametrize("ref,rule", [
-    ("refs/heads/main", "ns-only"),
-    ("refs/heads/master", "ns-only"),
-    ("refs/heads/ta", "ns-only"),                        # no slash: not inside ta/**
-    ("refs/heads/tax/y", "ns-only"),
-    ("refs/heads/TA/x", "ns-only"),
-    ("refs/heads/other/ta/x", "ns-only"),
-    ("refs/heads/ta/../main", "no-dotdot"),
-    ("refs/heads/ta/..", "no-dotdot"),
-    ("refs/heads/ta//x", "ref-format"),
-    ("refs/heads/ta/", "ref-format"),
-    ("refs/heads/ta/.hidden", "ref-format"),
-    ("refs/heads/ta/x.lock", "ref-format"),
-    ("refs/heads/ta/x.", "ref-format"),
-    ("refs/heads/ta/x@{1}", "ref-charset"),              # `{` is outside the whitelist
-    ("refs/heads/ta/@{", "ref-charset"),
-    ("refs/heads/ta/x y", "ref-charset"),
-    ("refs/heads/ta/x\n", "ref-charset"),
-    ("refs/heads/ta/x\x00y", "ref-charset"),
-    ("refs/heads/ta/é", "ref-charset"),
-    ("refs/heads/ta/x~1", "ref-charset"),
-    ("refs/heads/ta/x:y", "ref-charset"),
-    ("", "ref-charset"),
-    ("refs/tags/v1", "no-tags"),
-    ("refs/tags/ta/x", "no-tags"),
-    ("refs/notes/commits", "no-oddball-refs"),
-    ("refs/pull/1/head", "no-oddball-refs"),
-    ("refs/remotes/origin/main", "no-oddball-refs"),
-    ("refs/stash", "no-oddball-refs"),
-    ("HEAD", "no-oddball-refs"),
-    ("ta/x", "no-oddball-refs"),                         # not fully qualified
-    ("refs/heads", "no-oddball-refs"),
-    ("refs/changes/ta/x", "no-oddball-refs"),
+    R("refs/heads/main", "ns-only"),
+    R("refs/heads/master", "ns-only"),
+    R("refs/heads/ta", "ns-only"),                        # no slash: not inside ta/**
+    R("refs/heads/tax/y", "ns-only"),
+    R("refs/heads/TA/x", "ns-only"),
+    R("refs/heads/other/ta/x", "ns-only"),
+    R("refs/heads/ta/../main", "no-dotdot"),
+    R("refs/heads/ta/..", "no-dotdot"),
+    R("refs/heads/ta//x", "ref-format"),
+    R("refs/heads/ta/", "ref-format"),
+    R("refs/heads/ta/.hidden", "ref-format"),
+    R("refs/heads/ta/x.lock", "ref-format"),
+    R("refs/heads/ta/x.", "ref-format"),
+    R("refs/heads/ta/x@{1}", "ref-charset"),              # `{` is outside the whitelist
+    R("refs/heads/ta/@{", "ref-charset"),
+    R("refs/heads/ta/x y", "ref-charset"),
+    R("refs/heads/ta/x\n", "ref-charset"),
+    R("refs/heads/ta/x\x00y", "ref-charset"),
+    R("refs/heads/ta/é", "ref-charset"),
+    R("refs/heads/ta/x~1", "ref-charset"),
+    R("refs/heads/ta/x:y", "ref-charset"),
+    R("", "ref-charset"),
+    R("refs/tags/v1", "no-tags"),
+    R("refs/tags/ta/x", "no-tags"),
+    R("refs/notes/commits", "no-oddball-refs"),
+    R("refs/pull/1/head", "no-oddball-refs"),
+    R("refs/remotes/origin/main", "no-oddball-refs"),
+    R("refs/stash", "no-oddball-refs"),
+    R("HEAD", "no-oddball-refs"),
+    R("ta/x", "no-oddball-refs"),                         # not fully qualified
+    R("refs/heads", "no-oddball-refs"),
+    R("refs/changes/ta/x", "no-oddball-refs"),
 ])
 def test_refuses_outside_namespace(ref, rule):
     v = check([u(ref)])
@@ -63,11 +68,13 @@ def test_refuses_outside_namespace(ref, rule):
     assert v.reason.startswith(RULES[rule])
 
 
+@pytest.mark.covers("bad-sha", case="refuse")
 @pytest.mark.parametrize("old,new", [("", B), (A, "xyz"), (A[:-1], B), (A.upper(), B), (A, B + "0"), (A + "0" * 24, B)])
 def test_refuses_malformed_object_ids(old, new):
     assert check([RefUpdate(old, new, "refs/heads/ta/x")]).rule == "bad-sha"
 
 
+@pytest.mark.covers("no-commands", case="refuse")
 def test_refuses_empty_push():
     assert check([]).rule == "no-commands"
 
@@ -77,6 +84,7 @@ def test_all_or_nothing():
     assert (v.ok, v.rule) == (False, "ns-only")
 
 
+@pytest.mark.covers("duplicate-ref", case="refuse")
 def test_refuses_duplicate_ref():
     assert check([u("refs/heads/ta/x"), u("refs/heads/ta/x", B, A)]).rule == "duplicate-ref"
 

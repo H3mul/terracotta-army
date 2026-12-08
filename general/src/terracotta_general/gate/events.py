@@ -5,5 +5,4 @@ GATE_EVENTS: dict[str, str] = {
     "gate-refused": "a ref update refused by a validator rule (reason carries the rule id)",
     "gate-upstream-refused": "GitHub or the compare-and-swap refused a validated update",
     "gate-evict": "a cached repo removed to stay under the size cap",
-    "gate-pr": "a pull request opened through the gate",
 }

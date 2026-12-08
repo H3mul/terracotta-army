@@ -125,6 +125,10 @@ GATE_LOAD_RULES = {
 }
 
 
+# The policy keys that configure the gate. A new key (path scopes, modes, ...) is added here and gets a test (G13).
+GATE_KEYS = {"write.push.gate": "the exact private repos the git gate serves"}
+
+
 def _gate_err(rule: str, msg: str) -> ValueError:
     return ValueError(f"{msg} [{rule}]")
 

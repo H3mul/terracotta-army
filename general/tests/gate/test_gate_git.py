@@ -9,6 +9,8 @@ from terracotta_general.gate.validator import RULES
 from .conftest import git
 
 
+@pytest.mark.covers(*RULES, case="accept")
+@pytest.mark.covers("gate-push")
 def test_accepts_a_new_ta_branch(gate):
     sha = gate.commit(gate.ws)
     r = gate.push("HEAD:refs/heads/ta/x")
@@ -34,13 +36,14 @@ def test_fast_forward_force_and_delete(gate):
 
 
 @pytest.mark.parametrize("refspec,rule", [
-    ("HEAD:refs/heads/main", "ns-only"),
-    ("HEAD:refs/heads/other", "ns-only"),
-    ("HEAD:refs/heads/ta", "ns-only"),
-    ("HEAD:refs/tags/v1", "no-tags"),
-    ("HEAD:refs/notes/x", "no-oddball-refs"),
-    ("HEAD:refs/pull/1/head", "no-oddball-refs"),
+    pytest.param("HEAD:refs/heads/main", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
+    pytest.param("HEAD:refs/heads/other", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
+    pytest.param("HEAD:refs/heads/ta", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
+    pytest.param("HEAD:refs/tags/v1", "no-tags", marks=pytest.mark.covers("no-tags", case="refuse")),
+    pytest.param("HEAD:refs/notes/x", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
+    pytest.param("HEAD:refs/pull/1/head", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
 ])
+@pytest.mark.covers("gate-refused")
 def test_refuses_and_nothing_lands(gate, refspec, rule):
     gate.commit(gate.ws)
     r = gate.push(refspec, "--force")
@@ -70,6 +73,7 @@ def test_multi_command_push_with_one_bad_ref_lands_nothing(gate):
     assert {x["ref"] for x in refused} == {"refs/heads/ta/ok", "refs/heads/main"}      # both commands recorded
 
 
+@pytest.mark.covers("gate-upstream-refused")
 def test_human_moved_the_branch_after_the_cache_refreshed_compare_and_swap_refuses(gate):
     gate.commit(gate.ws)
     assert gate.push("HEAD:refs/heads/ta/cas").returncode == 0
@@ -144,13 +148,13 @@ def test_no_credential_reaches_the_audit_log(gate):
 
 
 @pytest.mark.parametrize("ref,rule", [
-    ("refs/heads/ta/../main", "no-dotdot"),
-    ("refs/heads/ta//x", "ref-format"),
-    ("refs/heads/ta/x.lock", "ref-format"),
-    ("refs/heads/ta/x y", "ref-charset"),
-    ("HEAD", "no-oddball-refs"),
-    ("refs/remotes/origin/ta/x", "no-oddball-refs"),
-    ("refs/heads/TA/x", "ns-only"),
+    pytest.param("refs/heads/ta/../main", "no-dotdot", marks=pytest.mark.covers("no-dotdot", case="refuse")),
+    pytest.param("refs/heads/ta//x", "ref-format", marks=pytest.mark.covers("ref-format", case="refuse")),
+    pytest.param("refs/heads/ta/x.lock", "ref-format", marks=pytest.mark.covers("ref-format", case="refuse")),
+    pytest.param("refs/heads/ta/x y", "ref-charset", marks=pytest.mark.covers("ref-charset", case="refuse")),
+    pytest.param("HEAD", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
+    pytest.param("refs/remotes/origin/ta/x", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
+    pytest.param("refs/heads/TA/x", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
 ])
 def test_crafted_ref_commands_are_refused(gate, ref, rule):
     main = gate.up_ref("refs/heads/main")
@@ -163,6 +167,7 @@ def test_crafted_ref_commands_are_refused(gate, ref, rule):
     assert not gate.events("gate-push")
 
 
+@pytest.mark.covers("duplicate-ref", case="refuse")
 def test_crafted_all_or_nothing_and_bad_sha(gate):
     main, zero = gate.up_ref("refs/heads/main"), "0" * 40
     gate.raw([(zero, main, "refs/heads/ta/a"), (zero, main, "refs/heads/main2")])
@@ -199,6 +204,7 @@ def test_over_size_cap_is_refused(gate):
 
 
 @pytest.mark.cache_cap(1)
+@pytest.mark.covers("gate-evict")
 def test_cache_over_cap_is_evicted_after_the_push_and_a_cold_push_still_works(gate):
     gate.commit(gate.ws)
     assert gate.push("HEAD:refs/heads/ta/a").returncode == 0

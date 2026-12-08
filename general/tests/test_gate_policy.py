@@ -7,6 +7,7 @@ def load(body):
     return Policy.load(body)
 
 
+@pytest.mark.covers("write.push.gate")
 def test_gate_entry_loads_and_is_eligible_but_not_a_token_repo():
     p = load("write: {push: {allow: [octo/a], gate: [Octo/Spec]}}")
     assert p.write.push.gate == ["octo/spec"]
@@ -20,16 +21,16 @@ def test_default_has_no_gate_repos():
 
 
 @pytest.mark.parametrize("body,rule", [
-    ("write: {push: {gate: ['octo/*']}}", "gate-exact"),
-    ("write: {push: {gate: [octo]}}", "gate-exact"),
-    ("write: {push: {gate: [' octo/x']}}", "gate-exact"),
-    ("write: {push: {allow: [octo/x], gate: [octo/x]}}", "gate-in-push-list"),
-    ("write: {push: {allow: [Octo/X], gate: [octo/x]}}", "gate-in-push-list"),
-    ("critical: [octo/x]\nwrite: {push: {critical: [octo/x], gate: [octo/x]}}", "gate-in-push-list"),
-    ("write: {push: {policy: {repo: octo/x}, gate: [octo/x]}}", "gate-in-push-list"),
-    ("critical: [octo/x]\nwrite: {push: {gate: [octo/x]}}", "gate-critical"),
-    ("write: {deny: ['octo/*'], push: {gate: [octo/x]}}", "gate-denied"),
-    ("write: {push: {deny: [octo/x], gate: [octo/x]}}", "gate-denied"),
+    pytest.param("write: {push: {gate: ['octo/*']}}", "gate-exact", marks=pytest.mark.covers("gate-exact", case="refuse")),
+    pytest.param("write: {push: {gate: [octo]}}", "gate-exact", marks=pytest.mark.covers("gate-exact", case="refuse")),
+    pytest.param("write: {push: {gate: [' octo/x']}}", "gate-exact", marks=pytest.mark.covers("gate-exact", case="refuse")),
+    pytest.param("write: {push: {allow: [octo/x], gate: [octo/x]}}", "gate-in-push-list", marks=pytest.mark.covers("gate-in-push-list", case="refuse")),
+    pytest.param("write: {push: {allow: [Octo/X], gate: [octo/x]}}", "gate-in-push-list", marks=pytest.mark.covers("gate-in-push-list", case="refuse")),
+    pytest.param("critical: [octo/x]\nwrite: {push: {critical: [octo/x], gate: [octo/x]}}", "gate-in-push-list", marks=pytest.mark.covers("gate-in-push-list", case="refuse")),
+    pytest.param("write: {push: {policy: {repo: octo/x}, gate: [octo/x]}}", "gate-in-push-list", marks=pytest.mark.covers("gate-in-push-list", case="refuse")),
+    pytest.param("critical: [octo/x]\nwrite: {push: {gate: [octo/x]}}", "gate-critical", marks=pytest.mark.covers("gate-critical", case="refuse")),
+    pytest.param("write: {deny: ['octo/*'], push: {gate: [octo/x]}}", "gate-denied", marks=pytest.mark.covers("gate-denied", case="refuse")),
+    pytest.param("write: {push: {deny: [octo/x], gate: [octo/x]}}", "gate-denied", marks=pytest.mark.covers("gate-denied", case="refuse")),
 ])
 def test_loader_rejections(body, rule):
     with pytest.raises(ValueError, match=rule):
