@@ -33,13 +33,13 @@ from terracotta_general.standing import READ_PERMS, StandingRead
 POLICY_POLL = 30.0  # seconds between looks at the mounted policy file
 
 
-def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | None = None) -> Broker:
-    life = Lifecycle(settings.state_path, settings.policy_path)
+def open_audit(audit_file: str | None, sinks=None) -> AuditLog:
+    """The hash-chained audit log: stdout and, if set, a file whose previous chain is continued (the gate uses it too)."""
     prev, seq, repaired = GENESIS, 0, False
     if sinks is None:
         sinks = [sys.stdout]
-        if settings.audit_file:
-            path = pathlib.Path(settings.audit_file)
+        if audit_file:
+            path = pathlib.Path(audit_file)
             try:  # continue the previous run's chain; refuse to start on a broken one
                 repaired = path.exists() and repair_tail(path)
                 prev, seq = resume_point(path.read_text().splitlines()) if path.exists() else (GENESIS, 0)
@@ -49,6 +49,12 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
     audit = AuditLog(*sinks, prev=prev, seq=seq)
     if repaired:
         audit.write("start", reason="audit file ended in a half-written record; it was cut off")
+    return audit
+
+
+def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | None = None) -> Broker:
+    life = Lifecycle(settings.state_path, settings.policy_path)
+    audit = open_audit(settings.audit_file, sinks)
     store = RequestStore()
     key = normalize_pem(pathlib.Path(settings.reader_key_path).read_text())
     try:

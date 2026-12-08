@@ -59,6 +59,13 @@ def call(method: str, path: str, **kw) -> dict:
 
 
 @app.command()
+def gate() -> None:
+    """Run the git gate (private repos in write.push.gate push through it; configured by TG_* environment variables)."""
+    from terracotta_general.gate.daemon import main
+    main()
+
+
+@app.command()
 def serve() -> None:
     """Run the daemon (configured by TG_* environment variables)."""
     from terracotta_general.daemon import main
