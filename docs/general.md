@@ -190,6 +190,33 @@ The admin can still push `main`; the bot cannot push it or merge a pull request,
 `ws ci` reads the HEAD commit's check runs and statuses with the push token (needs `write.push.ci_read`), prints annotations and a bounded, sanitised log tail for failures; the log is fetched from GitHub's signed URL without the token. `ws pr` pushes a `ta/*` branch, opens the PR and calls `POST /v1/notify {kind, repo, number}`; the broker reads the PR from
 GitHub and the controller posts its link to the channel `notify.routes` selects for the repo.
 
+#### 6.4b The git gate (private repos without rulesets, `ta-git-gate`)
+
+A private repo on a GitHub plan without rulesets cannot confine the Pusher, so the push tier cannot serve it. For
+repos listed under `write.push.gate` (exact names, private, never critical, never also in `allow`) the same policy is
+enforced by a second service instead, `terracotta-general gate`: its own Deployment, the same image, mounting only
+the Pusher key and the policy file. The workspace holds **no** write credential for these repos: `ws clone` sets
+`remote.origin.pushurl` to `http://terracotta-gate:8081/git/<owner>/<repo>`, fetches still go to GitHub with the Reader token, and
+the workspace's identity token (through the credential helper) is its only credential at the gate.
+
+A push is a normal `git push`. The gate checks the caller (TokenReview), that the repo is in `write.push.gate` and
+private (asked of GitHub, cached 5 min), takes a per-repo lock, refreshes a **shallow, disposable** bare repo from GitHub, and runs
+`git receive-pack` on the client's pack in a subprocess that has no token (fsck on, size capped). Its `pre-receive` hook
+only forwards the ref commands over a per-request socket; the gate validates every command (`gate/validator.py`: only
+`refs/heads/ta/**` may be created, updated, force-pushed or deleted; the default branch, other branches, tags and every
+other ref are refused; one bad ref refuses the whole push) and builds **its own** refspec, never the client's. It mints a
+one-repo Pusher token, pushes with a compare-and-swap on the value the client saw (so a branch a human moved is never
+overwritten), revokes the token, and answers: a refusal from the gate or from GitHub rejects the client's push with
+`remote: gate: ...` lines. Every ref command is written to the gate's own hash-chained audit log (`gate-push`, `gate-refused`
+with the rule id, `gate-upstream-refused`, `gate-evict`, `gate-pr`), in the broker's format.
+
+`ws pr` opens the pull request through the gate (`POST /v1/pr`; the head must be a `ta/**` branch the gate pushed in the
+last 24 hours, the base is the default branch). There is no merge call; for the spec repo `spec-merge` merges (A10).
+The cache is an LRU of bare repos under `TG_GATE_CACHE_MAX` (default 20 GiB, evicted to 90%, a repo over 5 GiB refused);
+nothing in it is authoritative. **The gate is the only barrier on these repos**: a validator bug or a leaked Pusher key writes
+wherever the Pusher is installed. That is why it serves only repos that cannot have rulesets, never critical ones, and
+why policy support is gated by tests (the policy-coverage check, `tests/hygiene/test_policy_coverage.py`).
+
 ### 6.5 Policy
 
 ```

@@ -3,7 +3,7 @@
 # ta-policy/tools/repo_onboard.py, run here with your own `gh` login (ta-v1-scope-reset A14).
 # The broker never sees your token and never writes rulesets, installs or policy PRs.
 #
-#   scripts/repo-onboard.sh OWNER/REPO... [--apply] [--pr] [--critical] [--fork [ORG[/NAME]]]
+#   scripts/repo-onboard.sh OWNER/REPO... [--apply] [--pr] [--critical|--gate] [--fork [ORG[/NAME]]]
 #   env: TA_POLICY=path to your ta-policy checkout (default: ../ta-policy)
 set -euo pipefail
 policy="${TA_POLICY:-$(dirname "$0")/../../ta-policy}"

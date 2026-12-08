@@ -114,6 +114,24 @@ refused; `stop` revokes them and suspends the Pusher installations too.
 With `write.push.ci_read: true` (and the Pusher App's read permissions, see above) the agent then runs `ws ci` to see its branch's checks and the log tail of failed ones, and fixes them on the same `ta/**` branch (exit codes: 0 passing, 1 failing, 3 running, 4 not readable). After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, branch under `ta/**`) and the
 controller posts its link to the project's channel, or the default one. Titles are posted as plain text only.
 
+### Private repos on a plan without rulesets (the git gate)
+
+GitHub refuses rulesets on a private repo unless the plan allows them (the API answers 403 "Upgrade to GitHub Pro or make
+this repository public"). Such a repo cannot take the push tier; it takes the git gate instead (`docs/general.md` 6.4b).
+
+1. Install the Pusher App on the repo and list it, from your machine: `scripts/repo-onboard.sh OWNER/REPO --gate` (dry run), then
+   `--apply --pr`. It installs both Apps, writes **no rulesets** (and says so) and drafts one `write.push.gate` edit. Merge the PR.
+   A public repo is refused (it takes the standard profile, which is stronger); a repo in `allow` or `critical` is refused.
+2. Run the gate: the `terracotta-gate` HelmRelease (homelab repo) runs `terracotta-general gate` with the Pusher key and the policy
+   file only. Settings: `TG_GATE_PORT` (8081), `TG_GATE_CACHE_DIR`, `TG_GATE_CACHE_MAX` (bytes, 20 GiB), `TG_GATE_REPO_MAX` (5 GiB),
+   `TG_GATE_MAX_PUSH` (256 MiB), `TG_AUDIT_FILE`. The workspace needs `TG_GATE` (default `http://terracotta-gate:8081`) and egress to it.
+3. Existing checkouts: `ws remote refresh` points their pushes at the gate (new `ws clone`s do it themselves).
+4. Check it: `ta repo-onboard check OWNER/REPO` shows the gate profile; push a `ta/<topic>` branch from the workspace and open the PR
+   with `ws pr`; a push to the default branch must come back `remote: gate: push refused by rule ns-only`.
+
+Cache: nothing to back up. Eviction is automatic (`gate-evict` in the audit log); deleting the volume costs a re-fetch per repo. The
+gate's audit log is its own hash chain; read it like the broker's.
+
 ## 3. Run the broker
 
 One image, two containers in one pod (or two services in Compose): the daemon and the operator sshd.
