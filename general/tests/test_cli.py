@@ -40,3 +40,14 @@ def test_policy_check_validates_offline(tmp_path):
         f.write_text(text)
         assert runner.invoke(app, ["policy", "check", str(f)]).exit_code == code, text
     assert runner.invoke(app, ["policy", "check", str(tmp_path / "missing")]).exit_code == 1
+
+
+def test_policy_check_names_the_gate_rule_that_refused_an_entry(tmp_path):
+    """ta-git-gate 3.1: the message says what is wrong and carries the rule id, not just "1 validation error"."""
+    f = tmp_path / "p.yaml"
+    f.write_text("write: {push: {allow: [o/x], gate: [o/x]}}")
+    r = runner.invoke(app, ["policy", "check", str(f)])
+    assert r.exit_code == 1 and "write.push" in r.output and "[gate-in-push-list]" in r.output, r.output
+    f.write_text("critical: [o/x]\nwrite: {push: {gate: [o/x]}}")
+    r = runner.invoke(app, ["policy", "check", str(f)])
+    assert r.exit_code == 1 and "[gate-critical]" in r.output, r.output

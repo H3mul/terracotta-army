@@ -10,6 +10,7 @@ from typing import Annotated
 import httpx
 import typer
 import yaml
+from pydantic import ValidationError
 
 from terracotta_general.audit import AuditError, unfinished, verify
 from terracotta_general.lifecycle import digest
@@ -253,7 +254,9 @@ def policy_check(file: Path) -> None:
     try:
         pol = Policy.load(file.read_text())
     except (OSError, ValueError, yaml.YAMLError) as e:  # pydantic's ValidationError is a ValueError
-        typer.echo(f"invalid policy: {str(e).splitlines()[0]}", err=True)
+        why = ("; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg'].removeprefix('Value error, ')}" for x in e.errors()[:3])
+               if isinstance(e, ValidationError) else str(e).splitlines()[0])
+        typer.echo(f"invalid policy: {why}", err=True)
         raise typer.Exit(1) from None
     typer.echo(f"ok: {digest(pol)}")
 
