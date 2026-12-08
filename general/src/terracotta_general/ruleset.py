@@ -16,7 +16,7 @@ import httpx
 import yaml
 
 from terracotta_general.github import GitHubError
-from terracotta_general.policy import Profile
+from terracotta_general.policy import Profile, Tier
 
 BRANCH_NAME, TAG_NAME = "ta-confinement", "ta-confinement-tags"
 ADMIN_ROLE = 5  # GitHub's id for the repository admin role
@@ -46,12 +46,12 @@ def build(profile: Profile) -> list[dict]:
 # The admin role is accepted in either mode: repos onboarded before OQ1 carry `always`, and the sweep (ta-policy), not the mint, reports it.
 # The critical and policy kinds (D20, D22b) accept it in pull-request mode only on branches: a direct push to the default branch stays refused for everyone.
 # A tag ruleset cannot have pull-request mode (GitHub's 422), so its admin bypass is `always` in every kind.
-def _bypass_ok(rs: dict, profile: Profile, hidden_ok: bool = False, kind: str = "standard") -> bool:
+def _bypass_ok(rs: dict, profile: Profile, hidden_ok: bool = False, kind: Tier = Tier.STANDARD) -> bool:
     actors = rs.get("bypass_actors")
     if not isinstance(actors, list):
         return hidden_ok  # not shown to the Pusher's token: accepted only for a repo the operator named in policy (the onboarding tool verified it)
     return all(profile.bypass_admin and a.get("actor_type") == "RepositoryRole" and a.get("actor_id") == ADMIN_ROLE
-               and (kind == "standard" or rs.get("target") == "tag" or a.get("bypass_mode") == "pull_request") for a in actors)
+               and (kind == Tier.STANDARD or rs.get("target") == "tag" or a.get("bypass_mode") == "pull_request") for a in actors)
 
 
 PATHS_CHECK = "agent-paths"
@@ -78,7 +78,7 @@ def _covers(rs: dict, target: str, needed: set[str], excluded: set[str]) -> bool
             and needed <= types)
 
 
-def confined(profile: Profile, rulesets: list[dict], hidden_ok: bool = False, kind: str = "standard") -> str | None:
+def confined(profile: Profile, rulesets: list[dict], hidden_ok: bool = False, kind: Tier = Tier.STANDARD) -> str | None:
     """None if the bot is kept inside the namespace; else the plain reason it is not. `hidden_ok`: the repo is named in write.push.allow (the operator
     verified its bypass lists when onboarding it), so a list the Pusher's token cannot see is accepted (a visible one is
     still checked)."""
@@ -89,8 +89,8 @@ def confined(profile: Profile, rulesets: list[dict], hidden_ok: bool = False, ki
             return f"no active ruleset locks {what} outside {profile.namespace}"
         if not any(_bypass_ok(r, profile, hidden_ok, kind) for r in hits):
             return (f"the {what} ruleset lets something other than the admin role bypass it (or hides who can)"
-                    + (", or its bypass is not pull-request mode" if kind != "standard" else ""))
-    if kind == "policy" and not _requires_paths_check(rulesets):
+                    + (", or its bypass is not pull-request mode" if kind != Tier.STANDARD else ""))
+    if kind == Tier.POLICY and not _requires_paths_check(rulesets):
         return f"the policy remote must require the `{PATHS_CHECK}` status check on its default branch"
     return None
 

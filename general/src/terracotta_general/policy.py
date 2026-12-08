@@ -11,6 +11,7 @@ import re
 import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from typing import Literal
 
 import yaml
@@ -219,13 +220,37 @@ class Limits(_Strict):
     mints_per_day: int = Field(default=60, ge=1)
 
 
-Level = Literal["standing", "read"]
+class Level(StrEnum):
+    """The read levels a repo can be at: always readable (standing) or by a time-limited grant (read)."""
+
+    STANDING = "standing"
+    READ = "read"
+
+
+class Tier(StrEnum):
+    """Which confinement profile a repo is served under. The only spelling of these words (T9)."""
+
+    STANDARD = "standard"
+    CRITICAL = "critical"
+    POLICY = "policy"
+    GATE = "gate"
+
+
+class Code(StrEnum):
+    """Why a decision came out as it did. Callers branch on this, never on `Decision.reason` (display text only)."""
+
+    ALLOWED = "allowed"
+    DENIED = "denied"  # a deny pattern matched
+    NOT_LISTED = "not_listed"  # no allow entry matches
+    CRITICAL_NEEDS_ENTRY = "critical_needs_entry"  # critical repo: an explicit entry, not a wildcard
+    ALREADY_READABLE = "already_readable"
 
 
 @dataclass(frozen=True)
 class Decision:
     allowed: bool
     reason: str
+    code: Code
     ttl_default: int | None = None
     ttl_max: int | None = None
 
@@ -322,60 +347,62 @@ class Policy(_Strict):
         """Is `repo` (owner/name) permitted at `level`? `reason` is a plain-words trace."""
         repo = repo.lower()
         implied = False
-        if level == "standing":
+        level = Level(level)  # a plain string from a stored grant or a request is checked here, once
+        if level is Level.STANDING:
             allow, deny = self.read.standing.allow, self.read.standing.deny
             implied = self.read.implied
-        elif level == "read":
-            if self.decide(repo, "standing").allowed:
-                return Decision(False, "already readable: it is on the standing allowlist")
+        elif level is Level.READ:
+            if self.decide(repo, Level.STANDING).allowed:
+                return Decision(False, "already readable: it is on the standing allowlist", Code.ALREADY_READABLE)
             allow, deny = self.read.adhoc.allow, self.read.standing.deny
         else:
             raise ValueError(f"unknown level {level!r}")
         d = _hits(deny, repo)
         if d:
-            return Decision(False, f"denied by pattern {d[0]!r}")
+            return Decision(False, f"denied by pattern {d[0]!r}", Code.DENIED)
         a = self._allow_hits(allow, repo)
         critical = bool(_hits(self.critical, repo))
         if not a and implied and not critical and self._installed is not None and self._installed(repo):
             a = ["implied"]
         if not a:
             return Decision(False, f"no {level} allow pattern matches"
-                            + (" (critical repo: needs an explicit entry, not a wildcard)" if critical else ""))
+                            + (" (critical repo: needs an explicit entry, not a wildcard)" if critical else ""),
+                            Code.CRITICAL_NEEDS_ENTRY if critical else Code.NOT_LISTED)
         why = "implied by the reader App installation" if a == ["implied"] else f"allowed by {a[0]!r}"
-        if level == "read":
+        if level is Level.READ:
             cap = parse_ttl(self.read.adhoc.max_ttl)
-            return Decision(True, why, cap, cap)
-        return Decision(True, why)
+            return Decision(True, why, Code.ALLOWED, cap, cap)
+        return Decision(True, why, Code.ALLOWED)
 
     def push_eligible(self, repo: str) -> Decision:
         """May the unattended push tier serve `repo`? (Whether it is confined is checked at GitHub, per mint.)"""
         repo = repo.lower()
         p = self.write.push
         if d := _hits(p.deny + self.write.deny + self.read.standing.deny, repo):
-            return Decision(False, f"denied by pattern {d[0]!r}")
+            return Decision(False, f"denied by pattern {d[0]!r}", Code.DENIED)
         if p.policy is not None and repo == p.policy.repo:
-            return Decision(True, "the policy remote, path-restricted (write.push.policy)")
+            return Decision(True, "the policy remote, path-restricted (write.push.policy)", Code.ALLOWED)
         if repo in p.critical:
-            return Decision(True, "listed in write.push.critical")
+            return Decision(True, "listed in write.push.critical", Code.ALLOWED)
         if _hits(self.critical, repo):
-            return Decision(False, "critical repo: needs its own write.push.critical entry")
+            return Decision(False, "critical repo: needs its own write.push.critical entry", Code.CRITICAL_NEEDS_ENTRY)
         if not (a := _hits(p.allow, repo)):
-            return Decision(False, "no write.push.allow pattern matches")
-        return Decision(True, f"allowed by {a[0]!r}")
+            return Decision(False, "no write.push.allow pattern matches", Code.NOT_LISTED)
+        return Decision(True, f"allowed by {a[0]!r}", Code.ALLOWED)
 
     def gate_eligible(self, repo: str) -> Decision:
         """Is `repo` served by the git gate? (Whether it is private is checked at GitHub, per request.) Never a token tier."""
         repo = repo.lower()
         if d := _hits(self.write.push.deny + self.write.deny + self.read.standing.deny, repo):
-            return Decision(False, f"denied by pattern {d[0]!r}")
+            return Decision(False, f"denied by pattern {d[0]!r}", Code.DENIED)
         if repo in self.write.push.gate:
-            return Decision(True, "listed in write.push.gate")
-        return Decision(False, "not in write.push.gate")
+            return Decision(True, "listed in write.push.gate", Code.ALLOWED)
+        return Decision(False, "not in write.push.gate", Code.NOT_LISTED)
 
-    def push_kind(self, repo: str) -> str:
-        """`standard`, `critical` or `policy`: which confinement profile `repo` must meet to get a push token."""
+    def push_kind(self, repo: str) -> Tier:
+        """STANDARD, CRITICAL or POLICY: which confinement profile `repo` must meet to get a push token."""
         repo, p = repo.lower(), self.write.push
-        return "policy" if p.policy is not None and repo == p.policy.repo else "critical" if repo in p.critical else "standard"
+        return Tier.POLICY if p.policy is not None and repo == p.policy.repo else Tier.CRITICAL if repo in p.critical else Tier.STANDARD
 
     def notify_channel(self, repo: str) -> str:
         """The chat channel for this repo's pull-request links, or "" for the controller's default."""
@@ -390,7 +417,7 @@ class Policy(_Strict):
         repo = repo.lower()
         return bool(self._allow_hits(self.read.adhoc.allow, repo)) and not _hits(self.read.standing.deny, repo)
 
-    def clamp_ttl(self, level: Literal["read"], requested: str | None, repo: str) -> int:
+    def clamp_ttl(self, level: Level, requested: str | None, repo: str) -> int:
         """TTL in seconds: the default if none requested, else capped by policy."""
         d = self.decide(repo, level)
         if not d.allowed:

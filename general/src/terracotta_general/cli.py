@@ -14,7 +14,7 @@ from pydantic import ValidationError
 
 from terracotta_general.audit import AuditError, unfinished, verify
 from terracotta_general.lifecycle import digest
-from terracotta_general.policy import Policy, parse_ttl
+from terracotta_general.policy import Policy, Tier, parse_ttl
 from terracotta_general.repo import parse_repo
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="terracotta-general access broker")
@@ -137,7 +137,7 @@ def harden_check(repos: Repos) -> None:
     for out in call("POST", "/admin/repo-onboard", json={"repos": repos, "apply": False})["repos"]:
         repo = out["repo"]
         typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT yet in write.push.allow: ' + out['why']}")
-        if out.get("kind") == "gate":
+        if out.get("kind") == Tier.GATE:
             typer.echo("  profile: gate (private repo without rulesets: no rulesets are written, the git gate enforces ta/** "
                        "for pushes; nothing at GitHub does)")
             typer.echo("  to onboard or repair: scripts/repo-onboard.sh " + repo + " --gate (your own gh login)")
@@ -145,9 +145,9 @@ def harden_check(repos: Repos) -> None:
             for f in out["ci"]:
                 typer.echo(f"  CI exposure: {f}" + ("  (accepted by policy)" if out["ci_accepted"] else ""))
             continue
-        if out.get("kind", "standard") != "standard":
+        if out.get("kind", Tier.STANDARD) != Tier.STANDARD:
             typer.echo(f"  profile: {out['kind']} (admin bypass in pull-request mode only; "
-                       + ("static-only CI" if out["kind"] == "critical" else "agent-paths check required") + ")")
+                       + ("static-only CI" if out["kind"] == Tier.CRITICAL else "agent-paths check required") + ")")
         typer.echo("  to onboard or repair: scripts/repo-onboard.sh " + repo + " (your own gh login; the broker only checks)")
         typer.echo(f"  rulesets now: {', '.join(out['have']) or 'none'}; the script writes: {', '.join(out['will_write'])}")
         typer.echo("  confined: " + ("yes" if out["confined"] is None else f"no, {out['confined']}"))

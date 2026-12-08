@@ -61,7 +61,7 @@ paths:
                 required: [eligible, reason]
                 properties:
                   eligible: { type: boolean }
-                  reason: { type: string }
+                  reason: { type: string, enum: [ok, stopped, not_listed, denied, not_confined, push_tier_off] }
                   kind: { type: string, enum: [gate], description: "Present only for a repo served by the git gate (write.push.gate): pushes go to the gate, no token is minted (ta-git-gate G8)" }
         "403": { description: Caller is not the controller identity }
   /v1/push-eligible:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from terracotta_general.broker import Broker
+from terracotta_general.policy import Code
 from terracotta_general.repo import parse_repo
 
 CLI = "terracotta-general"
@@ -28,7 +29,7 @@ def _write_refused(b: Broker, repo: str, caller: str) -> tuple[int, dict]:
     else:
         reason = d.reason
     b.audit.write("denied", repo=repo, level="write", caller=caller, reason=reason)
-    if d is not None and not d.allowed and not reason.startswith(("no write.push.allow", "critical repo: needs")):
+    if d is not None and not d.allowed and d.code not in (Code.NOT_LISTED, Code.CRITICAL_NEEDS_ENTRY):
         return 403, {"hint": f"write refused by policy: ask the operator ({CLI} check {repo})"}
     return 403, {"hint": f"terracotta: {PUSH_YOURSELF}"}
 

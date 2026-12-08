@@ -18,6 +18,8 @@ from terracotta_general.github import GitHubError
 from terracotta_general.harden import MAX_REPOS
 from terracotta_general.keys import KeysError
 from terracotta_general.lifecycle import digest
+from terracotta_general.policy import Level
+from terracotta_general.pushes import Eligibility
 from terracotta_general.repo import parse_repo
 from terracotta_general.requests import TransitionError
 from terracotta_general.standing import READ_PERMS
@@ -111,7 +113,7 @@ async def apply_policy(b: Broker) -> bool:
         return False
     pol, ok = life.active, True
     for r in b.store.active():
-        if not pol.decide(r.repo, r.level).allowed:
+        if not pol.decide(r.repo, Level(r.level)).allowed:
             try:
                 await _revoke(b, r.repo, r.level)
             except Exception as e:  # noqa: BLE001 - one grant must not stop the others
@@ -186,7 +188,7 @@ def sandbox_app(b: Broker) -> Starlette:
                 return _refuse(b, 400, "query must carry repo=owner/name", caller=who)
             if b.policy().gate_eligible(repo).allowed:  # served by the git gate: no token, the push goes to the gate (ta-git-gate G8)
                 return JSONResponse({"eligible": True, "reason": "ok", "kind": "gate"})
-            ok, why = await b.pushes.eligibility(repo) if b.pushes is not None else (False, "push_tier_off")
+            ok, why = await b.pushes.eligibility(repo) if b.pushes is not None else (False, Eligibility.PUSH_TIER_OFF)
             return JSONResponse({"eligible": ok, "reason": why})
         return handler
 
@@ -260,7 +262,7 @@ def admin_app(b: Broker) -> Starlette:
         """Tokens cannot be limited to a branch, so protection on the default branch is the backstop."""
         if not b.app or b.life and b.life.stopped:
             return "unknown: no GitHub access right now"
-        if not any(pol.decide(repo, lv).allowed for lv in ("standing", "read")) and not pol.push_eligible(repo).allowed:
+        if not any(pol.decide(repo, lv).allowed for lv in Level) and not pol.push_eligible(repo).allowed:
             return "unknown: repo is not in policy"
         try:
             inst = await b.app.installation_for_repo(repo)
@@ -282,9 +284,9 @@ def admin_app(b: Broker) -> Starlette:
         pol = b.policy()
         return JSONResponse({
             "repo": repo,
-            "standing": pol.decide(repo, "standing").reason,
-            "read": pol.decide(repo, "read").reason,
-            "allowed": {lv: pol.decide(repo, lv).allowed for lv in ("standing", "read")},
+            "standing": pol.decide(repo, Level.STANDING).reason,
+            "read": pol.decide(repo, Level.READ).reason,
+            "allowed": {lv: pol.decide(repo, lv).allowed for lv in Level},
             "protection": await protection(repo, pol),
             "push": await b.pushes.explain(repo) if b.pushes else "off (no Pusher App configured)",
             "limits": b.grants.usage() if b.grants else {},

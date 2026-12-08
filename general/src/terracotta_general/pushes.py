@@ -17,12 +17,13 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 
 from terracotta_general import ruleset
 from terracotta_general.audit import AuditLog
 from terracotta_general.github import App, GitHubError, Token
 from terracotta_general.ledger import Ledger
-from terracotta_general.policy import Policy
+from terracotta_general.policy import Code, Policy, Tier
 
 PUSH_PERMS = {"contents": "write", "pull_requests": "write", "metadata": "read"}  # never workflows or administration
 CI_READ = {"checks": "read", "actions": "read", "statuses": "read"}  # added when write.push.ci_read is on; read only
@@ -34,6 +35,17 @@ CLI = "terracotta-general"
 # The fixed first line a CI merger leaves on a pull request (ta-spec-submissions D4); nothing else in a comment is read.
 SPEC_MERGE = re.compile(r"spec-merge: (merged|needs-human|failed)(?:: ([a-z0-9-]{1,40}|HTTP \d{3}))?")
 WATCH_FOR = 7 * DAY
+
+
+class Eligibility(StrEnum):
+    """The fixed words of `/v1/push-eligible` `reason` (the OpenAPI enum is checked against this)."""
+
+    OK = "ok"
+    STOPPED = "stopped"
+    NOT_LISTED = "not_listed"
+    DENIED = "denied"
+    NOT_CONFINED = "not_confined"
+    PUSH_TIER_OFF = "push_tier_off"
 
 
 def _in_ns(branch: str, namespace: str) -> bool:
@@ -72,8 +84,8 @@ class PushGrants:
             hidden_ok = pol.push_eligible(repo).allowed  # exact names only (loader): the PR that listed it is the check
             rulesets = await ruleset.fetch(req, repo)
             files = await ruleset.workflows(req, repo)
-            found = (ruleset.ci_findings(files, ns) if kind == "standard"
-                     else ruleset.static_findings(files, pol.write.push.static_workflows.get(repo.lower(), []), ns) if kind == "critical"
+            found = (ruleset.ci_findings(files, ns) if kind == Tier.STANDARD
+                     else ruleset.static_findings(files, pol.write.push.static_workflows.get(repo.lower(), []), ns) if kind == Tier.CRITICAL
                      else ruleset.ci_findings(files, ns))
             default = (await req("GET", f"/repos/{repo}")).json().get("default_branch")
             br = await req("GET", f"/repos/{repo}/branches?per_page=100")
@@ -96,7 +108,7 @@ class PushGrants:
             return "cannot verify: unexpected GitHub answer"
         if s["confined"]:
             return s["confined"]
-        if s["ci"] and (pol.push_kind(repo) == "critical" or not pol.ci_accepted(repo)):  # critical CI is never accepted
+        if s["ci"] and (pol.push_kind(repo) == Tier.CRITICAL or not pol.ci_accepted(repo)):  # critical CI is never accepted
             return f"ci-exposed: {s['ci'][0]}" + (f" (+{len(s['ci']) - 1} more)" if len(s["ci"]) > 1 else "")
         return None
 
@@ -135,15 +147,15 @@ class PushGrants:
             return f"not eligible: {d.reason}"
         return "eligible and confined" if (why := await self.assess(repo)) is None else f"eligible, but not confined: {why}"
 
-    async def eligibility(self, repo: str) -> tuple[bool, str]:
+    async def eligibility(self, repo: str) -> tuple[bool, Eligibility]:
         """The mint's own checks without a token (`ta-v1-scope-reset` A2): (ok, reason). Reasons are fixed words, never GitHub text."""
         repo = repo.lower()
         if self._paused():
-            return False, "stopped"
+            return False, Eligibility.STOPPED
         d = self._policy().push_eligible(repo)
         if not d.allowed:
-            return False, "not_listed" if d.reason.startswith(("no write.push.allow", "critical repo: needs")) else "denied"
-        return (True, "ok") if await self.assess(repo) is None else (False, "not_confined")
+            return False, Eligibility.NOT_LISTED if d.code in (Code.NOT_LISTED, Code.CRITICAL_NEEDS_ENTRY) else Eligibility.DENIED
+        return (True, Eligibility.OK) if await self.assess(repo) is None else (False, Eligibility.NOT_CONFINED)
 
     # --- serving ------------------------------------------------------------------------------
 

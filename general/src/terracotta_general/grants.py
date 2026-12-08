@@ -12,7 +12,7 @@ from dataclasses import replace
 from terracotta_general.audit import AuditLog
 from terracotta_general.github import App, GitHubError, Token
 from terracotta_general.ledger import Ledger
-from terracotta_general.policy import Policy
+from terracotta_general.policy import Level, Policy
 from terracotta_general.requests import Request, RequestStore, TransitionError
 from terracotta_general.standing import READ_PERMS
 
@@ -53,12 +53,12 @@ class Grants:
         """Authorized by the caller's SSH login (the admin socket is only reachable that way)."""
         repo = repo.lower()
         pol = self._policy()
-        d = pol.decide(repo, "read")
+        d = pol.decide(repo, Level.READ)
         if not d.allowed:
             raise PermissionError(d.reason)
         if self._store.active(repo, "read"):
             raise TransitionError(f"{repo} already has an active read grant; revoke it first")
-        ttl_s = pol.clamp_ttl("read", ttl, repo)
+        ttl_s = pol.clamp_ttl(Level.READ, ttl, repo)
         self.spend("grants")  # before any GitHub call, so probing unknown repos counts too
         self.spend("mints")
         inst = await self._app.installation_for_repo(repo)  # raises GitHubError if not installed

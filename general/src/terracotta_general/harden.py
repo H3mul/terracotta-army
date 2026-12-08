@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from terracotta_general import ruleset
-from terracotta_general.policy import Policy
+from terracotta_general.policy import Policy, Tier
 from terracotta_general.pushes import PushGrants
 
 MAX_REPOS = 20
@@ -32,6 +32,6 @@ class Hardens:
         gate = pol.gate_eligible(repo).allowed
         return {"repo": repo, "eligible": d.allowed, "why": d.reason, "confined": None if gate else s["confined"], "ci": s["ci"],
                 "ci_accepted": pol.ci_accepted(repo), "have": s["rulesets"], "branches": s["branches"],
-                "kind": "gate" if gate else pol.push_kind(repo),
+                "kind": Tier.GATE if gate else pol.push_kind(repo),
                 "will_write": [] if gate else [b["name"] for b in ruleset.build(pol.write.push.profile)],
                 "pusher_installed": await self._pushes.covers(repo)}

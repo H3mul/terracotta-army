@@ -170,3 +170,19 @@ def test_old_apps_key_is_accepted_with_a_warning_and_not_alongside_the_new():
     assert p.github_apps.reader.client_id == "Iv1.r"
     with pytest.raises(ValueError):
         Policy.load("apps: {}\ngithub_apps: {}")
+
+
+def test_decisions_carry_a_code_callers_branch_on():
+    """T9/6.2: callers match `Decision.code`, never the reason text, so rewording a reason changes no behaviour."""
+    from terracotta_general.policy import Code, Policy, Tier
+
+    pol = Policy.load("""
+read: {standing: {allow: ["o/*"], deny: ["o/secret"]}}
+critical: [o/crit]
+write: {push: {allow: [o/a], critical: [o/crit]}}
+""")
+    assert pol.push_eligible("o/a").code is Code.ALLOWED
+    assert pol.push_eligible("o/b").code is Code.NOT_LISTED
+    assert pol.push_eligible("o/secret").code is Code.DENIED
+    assert pol.decide("o/crit", "standing").code is Code.CRITICAL_NEEDS_ENTRY
+    assert pol.push_kind("o/crit") is Tier.CRITICAL and pol.push_kind("o/a") == "standard"
