@@ -141,6 +141,7 @@ class Push(_Strict):
     static_workflows: dict[str, list[str]] = Field(default_factory=dict)  # critical repo -> workflow files that are static (lint, schema, dry run)
     policy: PolicyRemote | None = None
     gate: list[str] = Field(default_factory=list)  # exact private repos served by the git gate instead of rulesets (ta-git-gate)
+    ci_merge: list[str] = Field(default_factory=list)  # repo patterns whose spec PRs a CI workflow merges (ta-spec-submissions): only switches chat notices
     deny: list[str] = Field(default_factory=list)
     accept_ci: list[str] = Field(default_factory=list)  # repos where CI exposure on the namespace is the operator's decision
     per_repo_per_day: int = Field(default=24, ge=1)
@@ -308,7 +309,14 @@ class Policy(_Strict):
                 raise _gate_err("gate-critical", f"write.push.gate lists {r}, a critical repo: the gate is the only barrier, never for critical repos")
             if _hits(pol.write.deny + pol.write.push.deny, r):
                 raise _gate_err("gate-denied", f"write.push.gate lists {r}, which a write deny pattern matches")
+        for pat in pol.write.push.ci_merge:
+            if (hit := [c for c in crit if fnmatch.fnmatchcase(c, pat.lower())]):
+                raise ValueError(f"write.push.ci_merge {pat!r} matches the critical repo {hit[0]}: CI never merges a critical repo [ci-merge-critical]")
         return pol
+
+    def ci_merge(self, repo: str) -> bool:
+        """Does a CI workflow merge this repo's agent PRs (so the broker posts no 'ready for review' notice)?"""
+        return bool(_hits(self.write.push.ci_merge, repo.lower()))
 
     def decide(self, repo: str, level: Level) -> Decision:
         """Is `repo` (owner/name) permitted at `level`? `reason` is a plain-words trace."""

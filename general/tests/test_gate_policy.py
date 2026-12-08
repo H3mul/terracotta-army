@@ -36,3 +36,16 @@ def test_loader_rejections(body, rule):
     with pytest.raises(ValueError, match=rule):
         load(body)
 
+
+
+def test_ci_merge_matches_patterns_and_defaults_off():
+    p = load("write: {push: {ci_merge: ['Octo/openspec', 'org/*-specs']}}")
+    assert p.ci_merge("octo/OpenSpec") and p.ci_merge("org/x-specs") and not p.ci_merge("octo/other")
+    assert not load("{}").ci_merge("octo/openspec")
+
+
+def test_ci_merge_never_reaches_a_critical_repo():
+    with pytest.raises(ValueError, match="ci-merge-critical"):
+        load("critical: [octo/x]\nwrite: {push: {ci_merge: ['octo/*']}}")
+    with pytest.raises(ValueError, match="ci-merge-critical"):
+        load("critical: [octo/x]\nwrite: {push: {ci_merge: [octo/x]}}")
