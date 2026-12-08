@@ -116,6 +116,19 @@ class PolicyRemote(_Strict):
         return v
 
 
+# Why the loader refuses a `write.push.gate` entry (ta-git-gate G9). Each id is named by a test (G13).
+GATE_LOAD_RULES = {
+    "gate-exact": "an entry that is not one exact owner/repo",
+    "gate-in-push-list": "a repo also in write.push.allow, write.push.critical or write.push.policy",
+    "gate-critical": "a repo in the top-level critical set",
+    "gate-denied": "a repo matched by a deny pattern",
+}
+
+
+def _gate_err(rule: str, msg: str) -> ValueError:
+    return ValueError(f"{msg} [{rule}]")
+
+
 class Push(_Strict):
     """The unattended tier: the Pusher App mints a 1h repo-scoped token, only for a confined repo."""
 
@@ -123,6 +136,7 @@ class Push(_Strict):
     critical: list[str] = Field(default_factory=list)  # exact repos on the critical profile (D20): admin bypass in PR mode only, static-only CI
     static_workflows: dict[str, list[str]] = Field(default_factory=dict)  # critical repo -> workflow files that are static (lint, schema, dry run)
     policy: PolicyRemote | None = None
+    gate: list[str] = Field(default_factory=list)  # exact private repos served by the git gate instead of rulesets (ta-git-gate)
     deny: list[str] = Field(default_factory=list)
     accept_ci: list[str] = Field(default_factory=list)  # repos where CI exposure on the namespace is the operator's decision
     per_repo_per_day: int = Field(default=24, ge=1)
@@ -143,6 +157,22 @@ class Push(_Strict):
     @classmethod
     def _critical_exact(cls, v: list[str]) -> list[str]:
         return [_exact_repo(x, "write.push.critical") for x in v]
+
+    @field_validator("gate")
+    @classmethod
+    def _gate_exact(cls, v: list[str]) -> list[str]:
+        try:
+            return [_exact_repo(x, "write.push.gate") for x in v]
+        except ValueError as e:
+            raise _gate_err("gate-exact", str(e)) from None
+
+    @model_validator(mode="after")
+    def _gate_rules(self) -> Push:
+        other = {x.lower() for x in self.allow} | set(self.critical) | ({self.policy.repo} if self.policy else set())
+        if (bad := [r for r in self.gate if r in other]):
+            raise _gate_err("gate-in-push-list", f"{bad[0]} is in write.push.gate and in write.push.allow, critical or policy: "
+                            "list it once; a gate repo has no ruleset and gets no token")
+        return self
 
     @model_validator(mode="after")
     def _critical_rules(self) -> Push:
@@ -268,6 +298,12 @@ class Policy(_Strict):
         if not NAMESPACE.fullmatch(pol.write.push.profile.namespace):
             raise ValueError("write.push.profile.namespace must be a directory prefix such as ta/** (below the floor)")
         parse_ttl(pol.read.adhoc.max_ttl)
+        crit = {c.lower() for c in pol.critical}
+        for r in pol.write.push.gate:
+            if r in crit:
+                raise _gate_err("gate-critical", f"write.push.gate lists {r}, a critical repo: the gate is the only barrier, never for critical repos")
+            if _hits(pol.write.deny + pol.write.push.deny, r):
+                raise _gate_err("gate-denied", f"write.push.gate lists {r}, which a write deny pattern matches")
         return pol
 
     def decide(self, repo: str, level: Level) -> Decision:
@@ -314,6 +350,15 @@ class Policy(_Strict):
         if not (a := _hits(p.allow, repo)):
             return Decision(False, "no write.push.allow pattern matches")
         return Decision(True, f"allowed by {a[0]!r}")
+
+    def gate_eligible(self, repo: str) -> Decision:
+        """Is `repo` served by the git gate? (Whether it is private is checked at GitHub, per request.) Never a token tier."""
+        repo = repo.lower()
+        if d := _hits(self.write.push.deny + self.write.deny + self.read.standing.deny, repo):
+            return Decision(False, f"denied by pattern {d[0]!r}")
+        if repo in self.write.push.gate:
+            return Decision(True, "listed in write.push.gate")
+        return Decision(False, "not in write.push.gate")
 
     def push_kind(self, repo: str) -> str:
         """`standard`, `critical` or `policy`: which confinement profile `repo` must meet to get a push token."""
