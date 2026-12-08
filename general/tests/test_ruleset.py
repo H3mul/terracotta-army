@@ -92,8 +92,10 @@ def test_ci_lint_unparseable_is_a_finding():
 
 def test_new_rulesets_default_to_pull_request_bypass_and_always_is_an_opt_in():
     rs = ruleset.build(Profile())
-    assert {a["bypass_mode"] for r in rs for a in r["bypass_actors"]} == {"pull_request"}  # OQ1
+    modes = {r["target"]: {a["bypass_mode"] for a in r["bypass_actors"]} for r in rs}
+    assert modes == {"branch": {"pull_request"}, "tag": {"always"}}  # OQ1; GitHub's 422: a tag ruleset cannot have pull-request mode
     always = ruleset.build(Profile(bypass_mode="always"))
     assert {a["bypass_mode"] for r in always for a in r["bypass_actors"]} == {"always"}
-    # both modes confine: repos onboarded before OQ1 carry `always`; the sweep reports that, the mint does not refuse it
+    for kind in ("critical", "policy"):  # the tag ruleset's `always` does not break the pull-request-only rule for branches
+        assert ruleset.confined(Profile(), rs, kind=kind) in (None, "the policy remote must require the `agent-paths` status check on its default branch")
     assert ruleset.confined(Profile(), rs) is None and ruleset.confined(Profile(), always) is None
