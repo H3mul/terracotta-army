@@ -242,3 +242,12 @@ Your SSH key can start read grants and onboard repos (with a `gh` token you hold
 ## The spec repo's merge PAT (ta-spec-submissions, `ta-v1-scope-reset` A10)
 
 The deterministic `spec-merge` workflow merges guarded spec PRs with a fine-grained PAT: spec repo only, Contents and Pull requests read/write, nothing else, expiry at most one year. Keep it in a GitHub environment limited to the default branch (Settings > Environments), referenced only by `spec-merge`; never a repo-level secret. Write the expiry date here when you create it and set a calendar reminder 30 days before: **expiry: (not created yet)**. A lapsed token makes `spec-merge` fail with a 401 and the PR waits for you; nothing widens. To renew, create a new PAT, replace the environment secret, delete the old one. The admin role's ruleset bypass must be pull-request mode (the PAT acts as you): check with `repo-onboard check OWNER/openspec`.
+
+
+**The workflows** live in the spec repo (`.github/workflows/`): `spec-validate` (every PR, read-only, no secrets, shows the guard verdict) and `spec-merge` (`workflow_run`, runs from the default branch, holds the PAT secret `SPEC_MERGE_PAT`, serial, never checks out PR content). The guard is `tools/spec_guard.py`; the stores agents may submit to are listed in `stores.yaml` (`specs: true` per store opens `openspec/specs/`, default never).
+
+**Dry-run first.** `spec-merge` only comments `spec-merge: dry-run: would merge (squash)` until you set the repository variable `SPEC_MERGE_LIVE` to `1` (Settings > Secrets and variables > Actions > Variables). Watch a week of dry-run comments, then flip it; set it back to anything else to stop merging at once.
+
+**Enabling `ci_merge`.** Add the spec repo to `write.push.gate` (private repo without rulesets) or the push tier, and to `write.push.ci_merge` (patterns; a critical repo is refused at load). Then `ws pr` posts no "ready for review" notice for it; the broker watches the PR every 60 s and posts one chat notice only if the outcome is `needs-human`, `failed` or closed unmerged. `ws pr --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`.
+
+**A PR that waits.** The newest `spec-merge:` comment names the rule (`needs-human: path-outside`, `size`, ...; the list is `RULES` in `tools/spec_guard.py`) and the PR has the `needs-human` label. Review it as any PR; merge it yourself or close it.
