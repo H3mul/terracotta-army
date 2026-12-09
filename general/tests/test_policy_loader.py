@@ -98,3 +98,23 @@ def test_legacy_keys_are_migrated_inside_the_model_not_by_the_loader():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         Policy.load("github_apps: {reader: {client_id: r}}")
+
+
+@pytest.mark.parametrize("entry", ["stray.txt", "other/f.yaml", ".hidden"])
+def test_an_unknown_top_level_entry_is_an_error(tmp_path, entry):
+    t = tree(tmp_path, {})
+    f = t / entry
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("x")
+    assert any(p.startswith(entry.split("/")[0] + ": unknown entry") for p in problems(tmp_path, {}, None))
+
+
+def test_a_symlinked_repos_dir_or_root_file_is_refused(tmp_path):
+    real = tmp_path / "elsewhere"
+    (real / "o").mkdir(parents=True)
+    (real / "o/a.yaml").write_text(GATE)
+    t = tmp_path / "t"
+    t.mkdir()
+    (t / "broker.yaml").write_text(ROOT)
+    (t / "repos").symlink_to(real)
+    assert any("repos: a symlink" in p for p in problems(t, {}, None))

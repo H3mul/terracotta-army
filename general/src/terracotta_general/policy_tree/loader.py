@@ -19,6 +19,7 @@ from terracotta_general.policy_tree.models import RepoFile, Root
 OWNER = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
 STEM = re.compile(r"[a-z0-9._-]+")  # GitHub repo-name characters; a leading dot is allowed (`.github`)
 _REPO = TypeAdapter(RepoFile)
+KNOWN = {"broker.yaml", "repos"}  # grows when another kind (projects, workflows, ...) gets a model
 
 
 @dataclass(frozen=True)
@@ -95,8 +96,13 @@ def load_tree(directory: str | Path) -> Tree:
     root: Root | None = None
     repos: dict[str, RepoFile] = {}
 
+    for p in sorted(base.iterdir()) if base.is_dir() else []:
+        if p.name not in KNOWN or p.is_symlink():  # an entry nobody reads is a typo or a smuggled file, not something to ship in a release
+            problems.append(Problem(p.name, "", "a symlink is not allowed in a policy tree" if p.is_symlink() else f"unknown entry: a policy tree holds only {', '.join(sorted(KNOWN))}"))
     rp = base / "broker.yaml"
-    if not rp.is_file():
+    if rp.is_symlink():
+        pass  # reported above
+    elif not rp.is_file():
         problems.append(Problem("broker.yaml", "", "the root file is missing"))
     else:
         data, errs = _read(rp, "broker.yaml")
@@ -108,7 +114,7 @@ def load_tree(directory: str | Path) -> Tree:
                 problems += _problems("broker.yaml", e, False)
 
     rdir = base / "repos"
-    for p in sorted(rdir.rglob("*") if rdir.is_dir() else []):
+    for p in sorted(rdir.rglob("*") if rdir.is_dir() and not rdir.is_symlink() else []):
         if p.is_dir() and not p.is_symlink():
             continue  # its files are checked; an empty directory is harmless
         rel = p.relative_to(rdir)

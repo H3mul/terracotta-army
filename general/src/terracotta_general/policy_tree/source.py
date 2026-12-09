@@ -146,6 +146,7 @@ class PolicySource:
         self._api, self._dir, self._pin, self._engine, self._clock = api, Path(state_dir), pin, engine or engine_version(), clock
         self._audit, self._nag = audit or (lambda *a, **k: None), nag or (lambda *a: None)
         self._etag: str | None = None
+        self._seen_etag: str | None = None
         self.applied: Applied | None = None
         self.applied_at: float | None = None
         self.error: str | None = None
@@ -189,7 +190,7 @@ class PolicySource:
             if got is None:  # not modified
                 self.error = None
                 return None
-            rel, tag = got, got.tag
+            rel, tag, self._seen_etag = got, got.tag, etag
             if self.applied and self.applied.version == tag:
                 self._etag, self.error = etag, None
                 return None
@@ -201,6 +202,7 @@ class PolicySource:
             return None
         except BadRelease as e:
             self.error = f"release {tag or '?'} refused: {e}"
+            self._etag = self._seen_etag  # the same refused release answers 304 from now on
             if tag and tag not in self.bad:
                 self.bad[tag] = str(e)
                 self._audit("policy-bad-release", version=tag[:64], reason=str(e)[:200])

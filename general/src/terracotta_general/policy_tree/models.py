@@ -141,7 +141,7 @@ class _RepoBase(_Versioned):
     repo: str | None = Field(default=None, description="Optional echo of the repo name. When present it must equal the file path, lowercase. Default: omitted (the path is the identity).")
     project: str | None = Field(default=None, description="The project this repo belongs to; a project's repo list is derived from these. Default: none.")
     labels: list[str] = Field(default_factory=list, description="Free tags that sweeps and nag vectors select on. Default: none.")
-    standing: bool | None = Field(default=None, description="Whether this repo is readable at all times. Default: inherit the root `read` rules.")
+    standing: bool | None = Field(default=None, description="Whether this repo is readable at all times. true: it is, unless a deny pattern matches; false: it is not, even where a root wildcard allows it (ad hoc reads stay the root's call). Either replaces the root standing rules and `implied` for this repo. Default: inherit the root `read` rules.")
 
     @field_validator("repo")
     @classmethod

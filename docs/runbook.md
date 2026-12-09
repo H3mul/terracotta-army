@@ -127,7 +127,7 @@ this repository public"). Such a repo cannot take the push tier; it takes the gi
    `TG_GATE_MAX_PUSH` (256 MiB), `TG_AUDIT_FILE`. The workspace needs `TG_GATE` (default `http://terracotta-gate:8081`) and egress to it.
 3. Existing checkouts: `ws remote refresh` points their pushes at the gate (new `ws clone`s do it themselves).
 4. Check it: `ta repo-onboard check OWNER/REPO` shows the gate profile; push a `ta/<topic>` branch from the workspace and open the PR
-   with `ws pr`; a push to the default branch must come back `remote: gate: push refused by rule ns-only`.
+   with `ws pr`; a push to the default branch must come back `remote: gate: push refused by rule ref-allowed`.
 
 Cache: nothing to back up. Eviction is automatic (`gate-evict` in the audit log); deleting the volume costs a re-fetch per repo. The
 gate's audit log is its own hash chain; read it like the broker's.

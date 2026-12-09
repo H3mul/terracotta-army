@@ -314,3 +314,12 @@ def test_the_adapter_reports_outages_and_garbage_as_outage_not_as_a_bad_release(
     api, _ = adapter({"/repos/o/policy/releases/latest": route})
     with pytest.raises(ReleaseApiError):
         asyncio.run(api.latest(None))
+
+
+def test_a_refused_release_is_not_refetched_while_latest_is_unchanged(env):
+    api, src, _, _, tmp = env
+    poll(src)
+    api.add("20261208.2", {**build(tmp, "20261208.2"), "manifest.json": b"{"})
+    poll(src)
+    n = api.downloads
+    assert poll(src) is None and api.downloads == n and api.seen_etags[-1] == "e-20261208.2"
