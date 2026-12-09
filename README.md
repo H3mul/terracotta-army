@@ -18,7 +18,7 @@ Both images are built here and released under one tag. Runs on
 
 Status: read and write paths both work end to end in the Compose harness (one-repo read tokens minted per request for
 members of the `ta-policy` tree, pushes only through the git gate, PR notices, emergency stop, audit chain, operator SSH,
-workspace image with git helper). Policy is `Broker` and `Repo` documents: a repo with no document is denied. Not yet deployed anywhere; the cluster
+workspace image with git helper). Policy is `GitBroker` and `GitRepo` documents: a repo with no document is denied. Not yet deployed anywhere; the cluster
 manifests live in the operator's Flux repo.
 
 No secrets, hostnames, App ids or personal identifiers belong in this repository.

@@ -5,11 +5,11 @@ who will operate it, review it, or build on it. Setup steps are in [runbook.md](
 API is in [`contract/openapi.yaml`](../contract/openapi.yaml). This page is about the workspace
 sandbox, its only caller today.
 
-Last checked against the code: 2026-12-09 (ta-policy-tree Run R: policy is `Broker` and `Repo` documents, membership is explicit, the git gate is the only write route). Things marked **planned** are specified but not built. The policy keys are not listed here: the generated reference (`docs/policy/` in `ta-policy`, built from the models' descriptions) is the key reference, and `tests/hygiene/test_docs_keys.py` checks that every key path written in these docs exists.
+Last checked against the code: 2026-12-09 (ta-policy-tree Run R: policy is `GitBroker` and `GitRepo` documents, membership is explicit, the git gate is the only write route). Things marked **planned** are specified but not built. The policy keys are not listed here: the generated reference (`docs/policy/` in `ta-policy`, built from the models' descriptions) is the key reference, and `tests/hygiene/test_docs_keys.py` checks that every key path written in these docs exists.
 
 ## Words
 
-"Onboard" is never used alone. **Repo onboarding** makes a repo pushable by agents: a `Repo` document with push enabled in `ta-policy`, and the Pusher App installed on the repo (the user's step, `scripts/repo-onboard.sh`). **App onboarding** is forking, packaging, deploying and registering an application (`ta-app-onboarding`). **Capability onboarding** is the checklist that turns a new workflow proposal into a merged policy PR (`ta-capability-onboarding`). A **member** is a repo that has a `Repo` document; every other repo is denied.
+"Onboard" is never used alone. **Repo onboarding** makes a repo pushable by agents: a `GitRepo` document with push enabled in `ta-policy`, and the Pusher App installed on the repo (the user's step, `scripts/repo-onboard.sh`). **App onboarding** is forking, packaging, deploying and registering an application (`ta-app-onboarding`). **Capability onboarding** is the checklist that turns a new workflow proposal into a merged policy PR (`ta-capability-onboarding`). A **member** is a repo that has a `GitRepo` document; every other repo is denied.
 
 ## 1. Purpose
 
@@ -65,8 +65,9 @@ sandbox can only ask.
 - **Two GitHub Apps** (blast radius): `reader` (contents and metadata read, plus checks, Actions and statuses read when a repo's
   `grants.push.ci_read` is on) and `pusher` (contents and pull requests write; never administration or workflows). Both keys are in the
   broker (the Pusher reads pull requests for notices); the gate holds the Pusher key. There is no approval-based write App.
-- **Policy repo** (`ta-policy`): the reviewed source of what is allowed, as a tree of `Broker` and `Repo` documents. A merge to its
-  `main` publishes a versioned release, which is what the broker and gate follow.
+- **Policy repo** (`ta-policy`): the reviewed source of what is allowed, as a tree of `GitBroker` and `GitRepo` documents. A merge to its
+  `main` publishes a versioned release, which is what the broker and gate follow. `GitBroker` is the git family's root (`policy/brokers/`, at most one
+  document); with none, the git broker and gate deny every request, whatever documents members have.
 
 ## 4. Access levels
 
@@ -76,7 +77,7 @@ sandbox can only ask.
 | **Read** (members with `grants.read.enabled`) | the policy | `grants.read.ttl` per token | one-repo Reader installation token, minted when git asks and cached per repo for the ttl |
 | **Push** (members with `grants.push.enabled`) | the policy, then the gate's checks on every push; no per-push approval | one push | none in the sandbox; the gate mints a 60-second one-repo Pusher token after validation |
 
-Rules that hold at every level: a repo with no `Repo` document is denied; tokens are verified against the request and
+Rules that hold at every level: a repo with no `GitRepo` document is denied; tokens are verified against the request and
 revoked unserved if broader. A repo that is not a member is simply not served: a public one is read anonymously, a private one fails.
 
 ## 5. Threat model
@@ -156,7 +157,7 @@ permissions (`ws ci` uses it).
 
 ### 6.2 Writes: the git gate
 
-Every write goes through the gate (`terracotta-general gate`, `ta-git-gate`). A repo is served when a `Repo` document names it and its resolved
+Every write goes through the gate (`terracotta-general gate`, `ta-git-gate`). A repo is served when a `GitRepo` document names it and its resolved
 `grants.push.enabled` is true; nothing at GitHub is read to decide that, so public and private repos alike are served. The workspace holds **no** write
 credential: `ws clone` sets `remote.origin.pushurl` to `http://terracotta-gate:8081/git/<owner>/<repo>`, fetches still go to GitHub with the read
 token, and the workspace's identity token (through the credential helper) is its only credential at the gate.
@@ -180,7 +181,7 @@ nothing in it is authoritative.
 
 `ws pr` opens the pull request through the gate (`POST /v1/pr`; the head must be a branch the gate pushed in the last 24 hours, the base is the default
 branch) and then calls `POST /v1/notify {kind, repo, number}`: the broker reads the PR from GitHub and the controller posts the link to the repo's channel. What is
-announced follows `notify.on` (`pr_open` the "ready for review" notice, `pr_merged` the outcome of a PR a CI merger handles, `pr_stalled` a watched PR with no
+announced follows `notify.events` (`pr_open` the "ready for review" notice, `pr_merged` the outcome of a PR a CI merger handles, `pr_stalled` a watched PR with no
 outcome); `ws pr --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`. There is no merge call. `ws ci` reads the
 HEAD commit's check runs and statuses with the repo's read token (needs `grants.push.ci_read`), prints annotations and a bounded, sanitised log tail for failures.
 
@@ -257,7 +258,7 @@ An independent review on 2026-12-05 produced the `ta-general-hardening` change. 
 - The credential response never claims an expiry later than the token's end.
 - Serving re-checks policy: a repo the policy no longer makes a member is not served even if the revoke failed. A policy change stays
   "pending" and is retried every poll until every forbidden token is revoked.
-- Policy loading rejects YAML syntax errors, duplicate keys, unknown keys and kinds, a `Repo` outside `repos/`, a duplicate `metadata.name` or remote,
+- Policy loading rejects YAML syntax errors, duplicate keys, unknown keys and kinds, a `GitRepo` outside `repos/` or a broker document outside `brokers/`, a second `GitBroker` (`broker-once`), a duplicate `metadata.name` or remote,
   stray files and symlinks. An invalid tree or release still keeps the previous policy, so the policy repo's CI (`policy validate`) is what stops a typo
   from merging.
 - Unauthenticated refusals are audited within a per-minute budget (the rest are counted in one summary line),
@@ -281,6 +282,6 @@ Still open, by decision:
 
 ## Writing to a repo
 
-A public clone is free. To let agents push, add a `Repo` document with push enabled (`scripts/repo-onboard.sh OWNER/REPO` writes it and opens the policy PR)
+A public clone is free. To let agents push, add a `GitRepo` document with push enabled (`scripts/repo-onboard.sh OWNER/REPO` writes it and opens the policy PR)
 and install the Pusher App on the repo. Push the allowed branches (by default `ta/**`); the gate does the rest. Pull requests to an upstream you do not
 own are the user's to open.

@@ -3,7 +3,7 @@
 # ta-policy/tools/repo_onboard.py, run here with your own `gh` login (ta-v1-scope-reset A14).
 # The broker never sees your token and never writes policy PRs.
 #
-#   scripts/repo-onboard.sh OWNER/REPO... [--apply] [--pr]      (the tool's flags: --help; it writes a Repo document, no rulesets)
+#   scripts/repo-onboard.sh OWNER/REPO... [--apply] [--pr]      (the tool's flags: --help; it writes a GitRepo document, no rulesets)
 #   env: TA_POLICY=path to your ta-policy checkout (default: ../ta-policy)
 # The tool reads the policy tree with the engine pinned by the checkout's ENGINE_REF, so it judges files as CI and the broker do.
 set -euo pipefail

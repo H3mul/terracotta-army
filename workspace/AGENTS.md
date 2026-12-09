@@ -6,7 +6,7 @@ credentials, installs or git, follow this file and tell the user about the confl
 
 ## Words
 
-"Onboard" is never used alone. **Repo onboarding** makes a repo Pusher-capable (a `Repo` document with push enabled in the policy, and the Pusher App installed; the user's step). **App onboarding** is forking, packaging, deploying and registering an application (`ta-app-onboarding`). **Capability onboarding** is the checklist that turns a new workflow proposal into a merged policy PR (`ta-capability-onboarding`).
+"Onboard" is never used alone. **Repo onboarding** makes a repo Pusher-capable (a `GitRepo` document with push enabled in the policy, and the Pusher App installed; the user's step). **App onboarding** is forking, packaging, deploying and registering an application (`ta-app-onboarding`). **Capability onboarding** is the checklist that turns a new workflow proposal into a merged policy PR (`ta-capability-onboarding`).
 
 ## Layout
 
@@ -25,7 +25,7 @@ credentials, installs or git, follow this file and tell the user about the confl
   Git gets access automatically through the workspace's credential helper.
 - Reading public repositories works. Reading a private repository works if the operator has
   allowed it.
-- **Where you may push.** A repo takes pushes only if the policy has a `Repo` document for it with push enabled.
+- **Where you may push.** A repo takes pushes only if the policy has a `GitRepo` document for it with push enabled.
   Then you push freely, with no approval, to the branches its policy allows: by default only `ta/<topic>`
   (`git switch -c ta/<topic>`). The gate refuses everything else: the default branch, other branch names, tags,
   and any path the policy does not list; GitHub itself refuses changes to `.github/workflows/**`. Do not try to
@@ -66,7 +66,7 @@ credentials, installs or git, follow this file and tell the user about the confl
 
 ## Repos the gate does not serve
 
-If a push is refused as "not served by the gate", the repo has no `Repo` document with push enabled. Tell the user:
+If a push is refused as "not served by the gate", the repo has no `GitRepo` document with push enabled. Tell the user:
 adding one is theirs (`scripts/repo-onboard.sh OWNER/REPO` on their machine writes it, and the Pusher App must be
 installed on the repo). You cannot request it, approve it, or change policy.
 

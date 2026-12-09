@@ -20,7 +20,7 @@ from fake_github import new_keypair
 
 pytestmark = pytest.mark.skipif(not shutil.which("docker"), reason="docker not available")
 
-# The mounted policy tree (Broker + Repo documents, written with the typed factory). Members: the three octo repos the sandbox reads
+# The mounted policy tree (GitBroker + GitRepo documents, written with the typed factory). Members: the three octo repos the sandbox reads
 # and the two gate repos; octo/other and octo/secret have no document, so they are denied. Pushes go only through the gate.
 BROKER = {"github_apps": {"reader": {"client_id": "Iv-it"}, "pusher": {"client_id": "Iv-it"}},
           "grants": {"read": {"enabled": True, "ttl": "1h"},
@@ -144,7 +144,7 @@ def test_02_a_member_gets_a_one_repo_read_token_when_git_asks(h):
     assert "other" not in narrow[0]["repos"] and "secret" not in narrow[0]["repos"]
 
 
-def test_03_non_members_get_hints_not_tokens(h):  # no Repo document: denied, whatever the root defaults say
+def test_03_non_members_get_hints_not_tokens(h):  # no GitRepo document: denied, whatever the root defaults say
     for repo in ("octo/other", "octo/secret"):
         code, body = h.cred(repo)
         assert code == 403 and "not readable" in body["hint"] and "secret-" not in body["hint"] and "password" not in body, (repo, code, body)

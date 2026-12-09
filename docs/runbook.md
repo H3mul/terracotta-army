@@ -12,7 +12,7 @@ On the GitHub account or organisation that owns the repositories:
 4. Where can it be installed: only on this account.
 5. Create, then note the **Client ID** (starts with `Iv`).
 6. Generate a **private key** (PEM). It is the only secret the broker holds. Treat it as read access to every repository the App can see.
-7. Install the App on the account and choose the repositories it may ever see (the policy narrows further, to the repos that have a `Repo` document, but the App's installation is the outer limit).
+7. Install the App on the account and choose the repositories it may ever see (the policy narrows further, to the repos that have a `GitRepo` document, but the App's installation is the outer limit).
    "All repositories" also covers repositories and forks you create later (checked: narrowed tokens still come back as `selected`), but then a leaked key reads every private repository you own, and only the policy (membership) narrows it. "Only select repositories" keeps GitHub's own limit.
 
 ### No Admin App
@@ -33,14 +33,14 @@ A second App, whose **private key the gate holds** (the broker also holds it, to
 
 ## 2. Write the policy
 
-The policy is a tree in `ta-policy`: `policy/broker.yaml` (one `Broker` document: the defaults) and `policy/repos/*.yaml` (one `Repo` document per member; file names are free).
+The policy is a tree in `ta-policy`: `policy/brokers/git.yaml` (one `GitBroker` document, the git family's root: the defaults; with none, everything is denied) and `policy/repos/*.yaml` (one `GitRepo` document per member; file names are free).
 A merge to its protected `main` is the approval: CI publishes a release and the broker and gate apply it within about a minute (an invalid release is ignored, the last good
-policy keeps serving). **A repo with no `Repo` document is denied.** Every key is documented in the generated reference (`docs/policy/` in `ta-policy`); the examples show the shape only.
+policy keeps serving). **A repo with no `GitRepo` document is denied.** Every key is documented in the generated reference (`docs/policy/` in `ta-policy`); the examples show the shape only.
 
 ```yaml
-# policy/broker.yaml
+# policy/brokers/git.yaml
 schema: 1
-kind: Broker
+kind: GitBroker
 metadata: {name: default}
 github_apps: {reader: {client_id: Iv...}, pusher: {client_id: Iv...}}
 grants:
@@ -53,19 +53,19 @@ grants:
     allow_force: true
     allow_delete: true
     limits: {per_repo_per_day: 24, per_day: 100, max_concurrent: 4}   # rolling 24 h; per_day and max_concurrent are root-only
-notify: {on: [pr_open, pr_stalled]}
+notify: {events: [pr_open, pr_stalled]}
 ```
 
 ```yaml
 # policy/repos/openspec.yaml  (any file name; one file may hold several documents)
 schema: 1
-kind: Repo
+kind: GitRepo
 metadata: {name: openspec}
 repo: github.com/me/openspec           # the remote; the only key that is required beyond the header
 grants:
-  read: {ttl: 30m}                     # a key it sets replaces the Broker's; lists replace, they do not append
+  read: {ttl: 30m}                     # a key it sets replaces the GitBroker's; lists replace, they do not append
   push: {allowed_refs: [main], denied_refs: [], paths: [specs/]}   # writing `main` needs `paths`
-notify: {on: [pr_merged, pr_stalled]}  # a repo whose PRs a CI merger handles: no "ready for review" notice
+notify: {events: [pr_merged, pr_stalled]}  # a repo whose PRs a CI merger handles: no "ready for review" notice
 ```
 
 A bare document (`schema`, `kind`, `metadata`, `repo`) inherits every default. `labels` and `project` are metadata; `metadata.annotations` are free-form notes that nothing decides on.
@@ -74,8 +74,8 @@ A bare document (`schema`, `kind`, `metadata`, `repo`) inherits every default. `
 
 ### Onboarding a repo (pushes through the gate)
 
-A member the gate serves needs a `Repo` document with push enabled and the Pusher App installed on the repo. Run `scripts/repo-onboard.sh OWNER/REPO...` on your own computer
-(needs your `ta-policy` checkout, `TA_POLICY=path`, and `gh auth login`). It wraps `ta-policy/tools/repo_onboard.py` (flags: `--help`): a dry run by default; `--apply` writes the `Repo`
+A member the gate serves needs a `GitRepo` document with push enabled and the Pusher App installed on the repo. Run `scripts/repo-onboard.sh OWNER/REPO...` on your own computer
+(needs your `ta-policy` checkout, `TA_POLICY=path`, and `gh auth login`). It wraps `ta-policy/tools/repo_onboard.py` (flags: `--help`): a dry run by default; `--apply` writes the `GitRepo`
 document, validates the tree with the engine your checkout pins, and `--pr` opens the policy pull request. Merging it turns pushes on. It applies and checks **no GitHub rulesets**: protecting
 a repo on GitHub (rulesets, branch protection, required reviews, Actions settings) is your call and the broker never reads it. Your `gh` token never leaves your machine and the broker has no onboarding writer (A14).
 
@@ -84,7 +84,7 @@ Install the Pusher App on the repo by hand, in GitHub (Settings > Applications >
 
 **App setup feedback.** The broker compares the Reader's and the Pusher's real permissions (`GET /app`) and what each installation has accepted with what it will ask for, at start, hourly, and at once (once a minute at most) after a refused token mint. A mismatch shows as `APP SETUP:` lines in `status`, an `app-warning` audit record, and a chat notice, each saying what to change by hand and where: a missing permission (for example Checks, Actions or Commit statuses on the Reader when a repo's `grants.push.ci_read` is on), a permission the Pusher must never hold (Administration, Workflows, Secrets) or the Reader holding write, an installation owner who has not accepted new permissions, or a key GitHub rejects. The sandbox only ever sees the generic refusal.
 
-With `grants.push.ci_read` on for a repo, the agent runs `ws ci` to see its branch's checks and the log tail of failed ones, and fixes them on the same branch (exit codes: 0 passing, 1 failing, 3 running, 4 not readable). After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, an allowed branch) and the controller posts its link to the repo's `notify.channel`, or the default one, if `notify.on` has `pr_open`. Titles are posted as plain text only.
+With `grants.push.ci_read` on for a repo, the agent runs `ws ci` to see its branch's checks and the log tail of failed ones, and fixes them on the same branch (exit codes: 0 passing, 1 failing, 3 running, 4 not readable). After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, an allowed branch) and the controller posts its link to the repo's `notify.channel`, or the default one, if `notify.events` has `pr_open`. Titles are posted as plain text only.
 
 ### The git gate (deployment)
 
@@ -102,7 +102,7 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 | Setting | Meaning |
 |---|---|
 | `TG_POLICY_SOURCE`, `TG_POLICY_REPO`, `TG_POLICY_PIN` | `TG_POLICY_SOURCE=release` makes the broker and gate follow the latest release of the `owner/ta-policy` named by `TG_POLICY_REPO` (read through the Reader App, polled about every 60 s; a release counts only if `github-actions[bot]` published it from a commit on `main`); `TG_POLICY_PIN=<version>` freezes on a release |
-| `TG_POLICY_PATH` | a mounted policy tree (a directory with `broker.yaml` and `repos/`), re-read when anything in it changes; for Compose and development, unused in release mode |
+| `TG_POLICY_PATH` | a mounted policy tree (a directory with `brokers/` and `repos/`), re-read when anything in it changes; for Compose and development, unused in release mode |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
 | `TG_GITHUB_APP_READER_KEY_PATH` | the path to the Reader App's PEM. Its Client ID is `github_apps.reader.client_id` in the policy (the env `TG_GITHUB_APP_READER_CLIENT_ID` is only a fallback while the policy has none) |
 | `TG_GITHUB_APP_PUSHER_KEY_PATH` | the path to the Pusher App's PEM; with it and `github_apps.pusher.client_id` in the policy (or the env fallback `TG_GITHUB_APP_PUSHER_CLIENT_ID`) PR notices are on, else off (the gate has its own copy of this setting) |
@@ -159,7 +159,7 @@ log --since 1h              # recent events (needs the audit file)
 log --verify                # check the audit hash chain
 ```
 
-**Reads and writes.** A member needs nothing from you: git asks for a read token and the gate serves pushes. A repo with no `Repo` document is refused with a hint and the agent tells you; add the document (see "Onboarding a repo"), or fetch the branch on your own machine and push it with your own credentials:
+**Reads and writes.** A member needs nothing from you: git asks for a read token and the gate serves pushes. A repo with no `GitRepo` document is refused with a hint and the agent tells you; add the document (see "Onboarding a repo"), or fetch the branch on your own machine and push it with your own credentials:
 
     git fetch ssh://agent@workspace/workspace/dev/<project> ta/<topic>:ta/<topic>   # then: git push origin ta/<topic>
 
@@ -193,7 +193,7 @@ Your SSH key can `stop`, `resume`, `revoke` and read the audit log (it cannot wi
 
 ## 10. Things to know
 
-- The policy repo (`ta-policy`) holds the live policy, so protect its `main` on GitHub yourself (pull request required, the status check, administrators included); the broker never reads that protection. Agents can push `ta/**` there only if its own `Repo` document enables push (with `paths` limiting them to the kinds you let agents edit); the default is to give it no push at all (`grants.push.enabled: false`) and make policy changes yourself.
+- The policy repo (`ta-policy`) holds the live policy, so protect its `main` on GitHub yourself (pull request required, the status check, administrators included); the broker never reads that protection. Agents can push `ta/**` there only if its own `GitRepo` document enables push (with `paths` limiting them to the kinds you let agents edit); the default is to give it no push at all (`grants.push.enabled: false`) and make policy changes yourself.
 - Network scope is owned by the Flux Cilium policies for the workspace and fetcher pods (public hosts reachable; LAN, cluster ranges, link-local, metadata and the API server not). TA keeps no egress policy, request route or approval environment.
 - Tokens cannot be limited to a branch: the gate's validator is the control, and it is the only barrier (R3). Protect the default branch of every repository the sandbox can write to on GitHub as well; that is your choice and the broker does not check it.
 - Read lets the agent read every member repository and send it to any public host, at least the LLM API. Keep the member set narrow.
@@ -210,6 +210,6 @@ The deterministic `spec-merge` workflow merges guarded spec PRs with a fine-grai
 
 **Dry-run first.** `spec-merge` only comments `spec-merge: dry-run: would merge (squash)` until you set the repository variable `SPEC_MERGE_LIVE` to `1` (Settings > Secrets and variables > Actions > Variables). Watch a week of dry-run comments, then flip it; set it back to anything else to stop merging at once.
 
-**CI-merged repos.** Give the spec repo a `Repo` document with push enabled and `notify: {on: [pr_merged, pr_stalled]}` (no `pr_open`). Then `ws pr` posts no "ready for review" notice for it; the broker watches the PR every 60 s and posts one chat notice only if the outcome is `needs-human`, `failed` or closed unmerged, or when the PR has no outcome after the watch window (`pr_stalled`). `ws pr --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`.
+**CI-merged repos.** Give the spec repo a `GitRepo` document with push enabled and `notify: {events: [pr_merged, pr_stalled]}` (no `pr_open`). Then `ws pr` posts no "ready for review" notice for it; the broker watches the PR every 60 s and posts one chat notice only if the outcome is `needs-human`, `failed` or closed unmerged, or when the PR has no outcome after the watch window (`pr_stalled`). `ws pr --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`.
 
 **A PR that waits.** The newest `spec-merge:` comment names the rule (`needs-human: path-outside`, `size`, ...; the list is `RULES` in `tools/spec_guard.py`) and the PR has the `needs-human` label. Review it as any PR; merge it yourself or close it.
