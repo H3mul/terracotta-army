@@ -7,13 +7,13 @@ import hashlib
 import io
 import json
 import tarfile
-from importlib import metadata
 from pathlib import Path
 
 from pydantic import TypeAdapter
 
 from terracotta_general.policy_tree.loader import load_tree
 from terracotta_general.policy_tree.models import SCHEMA_VERSIONS, RepoFile, Root
+from terracotta_general.policy_tree.source import engine_version
 
 
 def schemas() -> dict[str, str]:
@@ -49,10 +49,7 @@ def pack(root: Path, out: Path, version: str, commit: str) -> Path:
             info.size, info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = len(data), 0, 0o644, 0, 0, "", ""
             tar.addfile(info, io.BytesIO(data))
             sums[rel] = hashlib.sha256(data).hexdigest()
-    try:
-        engine = metadata.version("terracotta-general")
-    except metadata.PackageNotFoundError:
-        engine = "0"
+    engine = engine_version()
     out.mkdir(parents=True, exist_ok=True)
     asset = out / f"policy-{version}.tar.gz"
     asset.write_bytes(buf.getvalue())

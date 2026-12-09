@@ -84,7 +84,9 @@ class Applied:
 
 
 def _engine_tuple(v: str) -> tuple[int, ...]:
-    return tuple(int(x) for x in re.findall(r"\d+", v)) or (0,)
+    """`v0.2.1`, `0.2.1` or `0.2.1.dev3+gabc`: the leading dotted number, which is all a minimum needs."""
+    m = re.match(r"v?(\d+(?:\.\d+)*)", v)
+    return tuple(int(x) for x in m.group(1).split(".")) if m else (0,)
 
 
 def _order(version: str) -> tuple[int, ...] | None:

@@ -323,3 +323,11 @@ def test_a_refused_release_is_not_refetched_while_latest_is_unchanged(env):
     poll(src)
     n = api.downloads
     assert poll(src) is None and api.downloads == n and api.seen_etags[-1] == "e-20261208.2"
+
+
+def test_the_engine_version_is_the_tag_and_a_dev_build_compares_by_its_leading_number(tmp_path):
+    from terracotta_general.policy_tree.source import _engine_tuple, engine_version
+
+    assert _engine_tuple("v0.2.1") == (0, 2, 1) == _engine_tuple("0.2.1.dev15+ged42b86")
+    assert _engine_tuple("0.10.0") > _engine_tuple("0.9.9")
+    assert json.loads(build(tmp_path, "20261208.1")["manifest.json"])["min_engine"] == engine_version() != "0"  # a build that cannot name itself would never refuse anything
