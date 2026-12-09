@@ -14,7 +14,12 @@ import ast
 import re
 from pathlib import Path
 
-from terracotta_general.policy_tree.models import GitBroker, GitRepo, key_paths, vocabulary
+from terracotta_general.policy_tree.models import (
+    GitBroker,
+    GitRepo,
+    key_paths,
+    vocabulary,
+)
 
 SRC = Path(__file__).resolve().parents[2] / "general/src/terracotta_general"
 # The models themselves may spell them.
