@@ -8,6 +8,7 @@
     "@happier-dev/cli": "0.2.21",
     "bun": "1.4.4",
     "claude-mem": "16.0.0",
+    "@lopadova/claude-mem-sync": "github:lopadova/claude-mem-sync#15a6e491837aefe3bc398ed11aacf98f9d0abf06",
     "opencode-ai": "1.19.6"
   }
 }

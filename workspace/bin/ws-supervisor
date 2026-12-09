@@ -39,6 +39,14 @@ PASS_TO_SESSIONS = ("PATH", "TG_BROKER", "TG_TOKEN_FILE", "TG_CONTRACT_FILE", "G
                     "GIT_SSL_CAINFO", "WS_GITHUB_USERS", "WS_GITHUB_WEB", "SSL_CERT_FILE",
                     "WS_GITHUB_API")
 CRASH_WINDOW, CRASH_LIMIT = 60.0, 5
+DOTFILES_URL = "https://github.com/h3mul/dotfiles"
+DOTFILES_DIR = HOME / ".local/share/chezmoi"
+HOME_EVERY, HOME_RETRY, HOME_TIMEOUT = 6 * 3600, 600, 300
+home_status: dict = {}  # last `home sync` result, reported in the status file
+MEM_EVERY, MEM_TIMEOUT = 3600, 900
+MEM_STAMP = HOME / ".claude-mem-sync/last-run"
+MEM_LOG = HOME / ".claude-mem-sync/logs/supervisor.log"
+mem_status: dict = {}  # last mem-sync run, reported in the status file
 
 
 def log(msg: str) -> None:
@@ -99,6 +107,85 @@ def keep_github_keys_fresh(users: list[str]) -> None:
         except (OSError, ValueError, urllib.error.URLError) as e:
             log(f"could not refresh GitHub keys ({e.__class__.__name__}); keeping the previous ones")
             wait = KEYS_RETRY
+        time.sleep(wait)
+
+
+def home_sync(ref: str | None = None, url: str = DOTFILES_URL, src: pathlib.Path = DOTFILES_DIR) -> None:
+    """Apply the operator's dotfiles at the pinned commit (TA_DOTFILES_REF) in workspace mode.
+
+    The pin is a full commit hash, checked out detached: `chezmoi update` would follow the branch
+    and defeat it. Init is re-run each time, so it is the same command on first run and after.
+    Raises on any failure; callers treat that as non-fatal.
+    """
+    ref = ref or os.environ.get("TA_DOTFILES_REF", "")
+    if len(ref) != 40 or any(c not in "0123456789abcdef" for c in ref):
+        raise ValueError("TA_DOTFILES_REF must be a full commit hash")
+    run = lambda *a, **k: subprocess.run(a, check=True, timeout=HOME_TIMEOUT, capture_output=True, text=True, **k)  # noqa: E731
+    if not (src / ".git").is_dir():
+        src.parent.mkdir(parents=True, exist_ok=True)
+        run("git", "clone", "--quiet", url, str(src))
+    run("git", "-C", str(src), "fetch", "--quiet", "origin", ref)
+    run("git", "-C", str(src), "checkout", "--quiet", "--detach", ref)
+    run("chezmoi", "init", "--source", str(src), "--apply", "--force", env={**os.environ, "TA_WORKSPACE": "1"})
+
+
+def mem_sync() -> None:
+    """Import the team store, then export this pod's observations (a push through the gate to `main`).
+
+    One run at a time (flock), each step timed out, output appended to MEM_LOG. Raises on failure;
+    the caller treats that as non-fatal and retries next hour. `maintain` is not run.
+    """
+    import fcntl
+    MEM_LOG.parent.mkdir(parents=True, exist_ok=True)
+    with open(MEM_LOG.parent / "lock", "w") as lock, open(MEM_LOG, "a") as out:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise OSError("another mem-sync run holds the lock") from None
+        for step in ("import", "export"):
+            out.write(f"--- {time.strftime('%F %T')} mem-sync {step} --all\n")
+            out.flush()
+            subprocess.run(["mem-sync", step, "--all"], check=True, timeout=MEM_TIMEOUT, stdout=out, stderr=out)
+    MEM_STAMP.write_text(str(int(time.time())))
+
+
+def mem_wait() -> float:
+    """Seconds until the next run is due: the rest of the hour since the last good run, else now."""
+    try:
+        return max(0, MEM_EVERY - (time.time() - float(MEM_STAMP.read_text())))
+    except (OSError, ValueError):
+        return 0
+
+
+def keep_mem_synced() -> None:
+    while not home_status.get("ok"):  # the config and the git identity come from the home sync
+        time.sleep(5)
+    wait = mem_wait()
+    while True:
+        time.sleep(wait)
+        try:
+            mem_sync()
+            mem_status.update(ok=True, ts=time.time(), error=None)
+            log("mem-sync import and export done")
+            wait = MEM_EVERY
+        except (OSError, subprocess.SubprocessError) as e:
+            mem_status.update(ok=False, ts=time.time(), error=f"{e.__class__.__name__}: see {MEM_LOG}")
+            log(f"mem-sync failed ({e.__class__.__name__}); see {MEM_LOG}")
+            wait = HOME_RETRY
+
+
+def keep_home_fresh() -> None:
+    while True:
+        try:
+            home_sync()
+            home_status.update(ok=True, ts=time.time(), error=None)
+            log("home synced from the dotfiles")
+            wait = HOME_EVERY
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            detail = (getattr(e, "stderr", "") or str(e)).strip()[-300:]
+            home_status.update(ok=False, ts=time.time(), error=f"{e.__class__.__name__}: {detail}")
+            log(f"home sync failed ({e.__class__.__name__}): {detail}")
+            wait = HOME_RETRY
         time.sleep(wait)
 
 
@@ -196,6 +283,13 @@ def main() -> int:
     if "--health" in sys.argv:
         return health()
     users = github_users()
+    if "--home-sync" in sys.argv:
+        try:
+            home_sync()
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"home sync failed: {(getattr(e, 'stderr', '') or str(e)).strip()[-500:]}", file=sys.stderr)
+            return 1
+        return 0
     if "--refresh-keys" in sys.argv:
         if not users:
             print("WS_GITHUB_USERS is not set", file=sys.stderr)
@@ -212,6 +306,10 @@ def main() -> int:
         return 1
     if users:
         threading.Thread(target=keep_github_keys_fresh, args=(users,), daemon=True).start()
+    if os.environ.get("TA_DOTFILES_REF"):
+        threading.Thread(target=keep_home_fresh, daemon=True).start()
+    if os.environ.get("TA_MEM_SYNC") == "1":  # off until the gate entry for the store is live
+        threading.Thread(target=keep_mem_synced, daemon=True).start()
     link_instructions()
     key = host_key()
     cfg = render_sshd_config(key)
@@ -230,7 +328,7 @@ def main() -> int:
                 services.append(happier)
             for s in services:
                 s.tick(now)
-            STATUS.write_text(json.dumps({"ts": now, "sshd": sshd.up(), "happier": happier.up()}))
+            STATUS.write_text(json.dumps({"ts": now, "sshd": sshd.up(), "happier": happier.up(), "home_sync": home_status, "mem_sync": mem_status}))
             time.sleep(1)
     finally:
         for s in services:

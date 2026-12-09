@@ -1,0 +1,26 @@
+name: renovate-checksums
+# Renovate bumps the *_VERSION ARGs in workspace/Dockerfile but cannot compute the *_SHA256 ones:
+# recompute them on its PRs and push the fix to the PR branch.
+on:
+  pull_request:
+    paths: [workspace/Dockerfile]
+permissions:
+  contents: read
+jobs:
+  checksums:
+    if: startsWith(github.head_ref, 'renovate/') && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      # The PAT (not GITHUB_TOKEN) so the pushed commit triggers ci.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          token: ${{ secrets.RENOVATE_TOKEN }}
+      - run: tools/update_dockerfile_checksums.sh
+      - name: Commit
+        run: |
+          git diff --quiet && exit 0
+          git config user.name "renovate-checksums"
+          git config user.email "noreply@github.com"
+          git commit -am "workspace: update Dockerfile checksums"
+          git push

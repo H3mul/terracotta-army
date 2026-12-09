@@ -7,6 +7,7 @@
   ws store sync                register every store under /workspace/openspec with openspec
   ws pr [--title T] [--body B] [--base BRANCH]   push this ta/* branch, open a pull request, announce it in chat
   ws remote refresh            point this checkout's pushes at the git gate (member repos with push enabled)
+  ws home sync                 apply the pinned dotfiles (TA_DOTFILES_REF) to the home directory now
   ws keys refresh              fetch the SSH keys of WS_GITHUB_USERS from GitHub now (ws-supervisor does it every 6 hours)
 
 A project points at its spec store with `store: <id>` in openspec/config.yaml; each machine maps
@@ -31,7 +32,7 @@ ROOT = pathlib.Path(os.environ.get("WS_ROOT", "/workspace"))
 REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 USAGE = ("usage: ws clone OWNER/REPO [NAME] | ws status | ws store clone OWNER/REPO | ws store sync"
-         " | ws keys refresh | ws pr [--title T] [--body B] [--base BRANCH]"
+         " | ws home sync | ws keys refresh | ws pr [--title T] [--body B] [--base BRANCH]"
          " | ws ci | ws remote refresh")
 GATE = os.environ.get("TG_GATE", "http://terracotta-gate:8081")  # the git gate: member repos with push enabled push here (ta-git-gate)
 REGISTRY = pathlib.Path(os.environ.get("OPENSPEC_REGISTRY", pathlib.Path.home() / ".local/share/openspec/stores/registry.yaml"))
@@ -385,6 +386,8 @@ def main(argv: list[str]) -> int:
         return remote_refresh()
     if argv[1:] == ["ci"]:
         return ci()
+    if argv[1:] == ["home", "sync"]:  # apply the pinned dotfiles now (ws-supervisor does it every 6 hours)
+        return subprocess.run(["ws-supervisor", "--home-sync"], check=False).returncode
     if argv[1:] == ["keys", "refresh"]:  # the SSH keys fetched from the owner's GitHub account
         return subprocess.run(["ws-supervisor", "--refresh-keys"], check=False).returncode
     print(USAGE, file=sys.stderr)

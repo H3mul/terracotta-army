@@ -1,13 +1,18 @@
 # Workspace image. Build from the repo root: docker build -f workspace/Dockerfile .
 # Everything external is pinned: base by digest, node and mise by checksum, npm tools by lockfile.
 FROM debian:bookworm-slim@sha256:734a72b3d6142a71993b4bc580ca01d8ca687f77a2c422d96a961d3376b179bc AS base
+# renovate: datasource=node-version depName=node versioning=node
 ARG NODE_VERSION=v22.23.5
 ARG NODE_SHA256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
+# renovate: datasource=github-releases depName=jdx/mise
 ARG MISE_VERSION=v2026.11.9
 ARG MISE_SHA256=23ba592fcbc61f057e2b82c1eafd085832712ba0c759b714ca16cd06babca378
+# renovate: datasource=github-releases depName=twpayne/chezmoi extractVersion=^v(?<version>.*)$
+ARG CHEZMOI_VERSION=2.74.2
+ARG CHEZMOI_SHA256=5f2024119a1860f18f2243b892dd43a79f0fefe2ebef9786ee143f4d5fd69ccb
 # amd64 only for now (the homelab nodes); add the arm64 checksums to build for arm.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        git ca-certificates python3 curl openssh-server openssh-client tini xz-utils \
+        git ca-certificates python3 curl openssh-server openssh-client tini xz-utils jq \
     && rm -rf /var/lib/apt/lists/* \
     && curl -fsSL -o /tmp/node.tar.xz https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz \
     && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
@@ -15,7 +20,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && curl -fsSL -o /tmp/mise.tar.gz https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz \
     && echo "${MISE_SHA256}  /tmp/mise.tar.gz" | sha256sum -c - \
     && tar -xzf /tmp/mise.tar.gz -C /usr/local --strip-components=1 \
-    && rm /tmp/node.tar.xz /tmp/mise.tar.gz \
+    && curl -fsSL -o /tmp/chezmoi.tar.gz https://github.com/twpayne/chezmoi/releases/download/v${CHEZMOI_VERSION}/chezmoi_${CHEZMOI_VERSION}_linux_amd64.tar.gz \
+    && echo "${CHEZMOI_SHA256}  /tmp/chezmoi.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/chezmoi.tar.gz -C /usr/local/bin chezmoi \
+    && rm /tmp/node.tar.xz /tmp/mise.tar.gz /tmp/chezmoi.tar.gz \
     && useradd --create-home --uid 1000 --shell /bin/bash agent \
     # sshd (not root) hands a login pty to group `tty` and aborts the session if it cannot chown it; under
     # gVisor the pty is already agent:agent. With no `tty` group sshd keeps the user's own group instead.
@@ -30,15 +38,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends build-essential
 COPY workspace/tools/ /opt/tools/
 # No GPU in the workspace: skip onnxruntime's CUDA download (it 404s and is unwanted anyway).
 ENV ONNXRUNTIME_NODE_INSTALL_CUDA=skip
-RUN cd /opt/tools && npm ci --no-audit --no-fund \
+RUN cd /opt/tools && npm ci --allow-git=root --no-audit --no-fund \
     # npm installs the musl builds too; this image is glibc, so they are dead weight (~1 GB).
     && find node_modules -maxdepth 2 -type d -name '*-musl' -prune -exec rm -rf {} +
 
 FROM base
 COPY --from=tools /opt/tools /opt/tools
 # `claude` is not linked here: workspace/bin/claude is the launcher that adds the credential
-RUN for b in opencode happier claude-mem bun openspec; do ln -s /opt/tools/node_modules/.bin/$b /usr/local/bin/$b; done \
-    && /opt/tools/node_modules/.bin/claude --version && opencode --version && happier --version && bun --version && openspec --version && mise --version
+RUN for b in opencode happier claude-mem mem-sync bun openspec; do ln -s /opt/tools/node_modules/.bin/$b /usr/local/bin/$b; done \
+    && /opt/tools/node_modules/.bin/claude --version && opencode --version && happier --version && bun --version && openspec --version && mem-sync --version && mise --version && chezmoi --version
 
 COPY workspace/bin/ /usr/local/bin/
 COPY workspace/AGENTS.md /etc/terracotta-workspace/AGENTS.md
