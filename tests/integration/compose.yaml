@@ -138,7 +138,7 @@ services:
     build: {context: ../.., dockerfile: workspace/Dockerfile}
     environment:
       TG_BROKER: http://broker:8080
-      TG_GATE: http://terracotta-gate:8081
+      TG_GIT_GATE: http://terracotta-gate:8081
       TG_WAIT_SECONDS: "25"  # a push waits this long for the (test) phone, not the production 5 minutes
       TG_TOKEN_FILE: /run/identity/token
       GIT_SSL_CAINFO: /keys/tls.crt  # trust the stub's certificate for github.com

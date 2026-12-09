@@ -67,7 +67,7 @@ class GateSettings:
             pusher_key_path=env["TG_GITHUB_APP_PUSHER_KEY_PATH"],
             pusher_client_id=env.get("TG_GITHUB_APP_PUSHER_CLIENT_ID") or None,
             audience=env.get("TG_AUDIENCE", cls.audience), listen_host=env.get("TG_LISTEN_HOST", cls.listen_host),
-            listen_port=int(env.get("TG_GATE_PORT", cls.listen_port)), audit_file=env.get("TG_AUDIT_FILE") or None,
+            listen_port=int(env.get("TG_GIT_GATE_PORT", cls.listen_port)), audit_file=env.get("TG_AUDIT_FILE") or None,
             cache_dir=env.get("TG_GATE_CACHE_DIR", cls.cache_dir),
             cache_max=int(env.get("TG_GATE_CACHE_MAX", cls.cache_max)), repo_max=int(env.get("TG_GATE_REPO_MAX", cls.repo_max)),
             max_push=int(env.get("TG_GATE_MAX_PUSH", cls.max_push)),

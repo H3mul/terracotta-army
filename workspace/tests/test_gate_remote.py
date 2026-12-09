@@ -43,7 +43,7 @@ def rig(tmp_path):
     (tmp_path / "token").write_text("sa-token\n")
     (tmp_path / "contract").write_text("1\n")
     url = f"http://127.0.0.1:{srv.server_port}"
-    env = {"TG_BROKER": url, "TG_GATE": url, "TG_TOKEN_FILE": str(tmp_path / "token"),
+    env = {"TG_BROKER": url, "TG_GIT_GATE": url, "TG_TOKEN_FILE": str(tmp_path / "token"),
            "TG_CONTRACT_FILE": str(tmp_path / "contract"), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path),
            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
     repo = tmp_path / "clone"

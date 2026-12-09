@@ -24,7 +24,7 @@ def pod(gate, tmp_path):
     git("config", f"credential.{base}.helper", f"!{sys.executable} {BIN / 'git-credential-terracotta'}", cwd=ws)
     git("switch", "-q", "-c", "ta/e2e", cwd=ws)
     (tmp_path / "contract").write_text("1\n")
-    env = {**os.environ, "TG_CONTRACT_FILE": str(tmp_path / "contract"), "TG_GATE": base, "TG_TOKEN_FILE": str(tmp_path / "token"), "TG_BROKER": "http://127.0.0.1:9",
+    env = {**os.environ, "TG_CONTRACT_FILE": str(tmp_path / "contract"), "TG_GIT_GATE": base, "TG_TOKEN_FILE": str(tmp_path / "token"), "TG_BROKER": "http://127.0.0.1:9",
            "HOME": str(tmp_path), "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"}
     assert host
     return gate, env

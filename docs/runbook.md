@@ -89,7 +89,7 @@ With `grants.push.ci_read` on for a repo, the agent runs `ws ci` to see its bran
 ### The git gate (deployment)
 
 1. Run it: the `terracotta-gate` HelmRelease (homelab repo) runs `terracotta-general gate` with the Pusher key and the same policy source as the broker (`TG_POLICY_SOURCE=release` with `TG_POLICY_REPO`, or a mounted `TG_POLICY_PATH`).
-   Settings: `TG_GATE_PORT` (8081), `TG_GATE_CACHE_DIR`, `TG_GATE_CACHE_MAX` (bytes, 20 GiB), `TG_GATE_REPO_MAX` (5 GiB), `TG_GATE_MAX_PUSH` (256 MiB), `TG_AUDIT_FILE`. The workspace needs `TG_GATE` (default `http://terracotta-gate:8081`) and egress to it.
+   Settings: `TG_GIT_GATE_PORT` (8081), `TG_GATE_CACHE_DIR`, `TG_GATE_CACHE_MAX` (bytes, 20 GiB), `TG_GATE_REPO_MAX` (5 GiB), `TG_GATE_MAX_PUSH` (256 MiB), `TG_AUDIT_FILE`. The workspace needs `TG_GIT_GATE`, the gate base URL (default `http://terracotta-gate:8081`; the dotfiles `pushInsteadOf` rule and `ws` read it) and egress to it.
 2. Existing checkouts: `ws remote refresh` points their pushes at the gate (new `ws clone`s do it themselves).
 3. Check it: `check OWNER/REPO` over SSH shows membership; push a `ta/<topic>` branch from the workspace and open the PR with `ws pr`; a push to the default branch must come back `remote: gate: push refused by rule denied-ref`.
 
