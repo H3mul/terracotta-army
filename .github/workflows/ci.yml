@@ -53,15 +53,16 @@ jobs:
           echo "CONTROLLER=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-controller" >> "$GITHUB_ENV"
       - uses: docker/login-action@v3
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
+      # Same cache scopes as the integration job: the layers it just built are reused, not rebuilt.
       - id: general
         uses: docker/build-push-action@v6
-        with: { context: ., file: general/Dockerfile, push: true, tags: "${{ env.GENERAL }}:${{ github.ref_name }}", build-args: "ENGINE_VERSION=${{ github.ref_name }}" }
+        with: { context: ., file: general/Dockerfile, push: true, tags: "${{ env.GENERAL }}:${{ github.ref_name }}", build-args: "ENGINE_VERSION=${{ github.ref_name }}", cache-from: "type=gha,scope=it-broker" }
       - id: workspace
         uses: docker/build-push-action@v6
-        with: { context: ., file: workspace/Dockerfile, push: true, tags: "${{ env.WORKSPACE }}:${{ github.ref_name }}" }
+        with: { context: ., file: workspace/Dockerfile, push: true, tags: "${{ env.WORKSPACE }}:${{ github.ref_name }}", cache-from: "type=gha,scope=it-workspace" }
       - id: controller
         uses: docker/build-push-action@v6
-        with: { context: ., file: controller/Dockerfile, push: true, tags: "${{ env.CONTROLLER }}:${{ github.ref_name }}" }
+        with: { context: ., file: controller/Dockerfile, push: true, tags: "${{ env.CONTROLLER }}:${{ github.ref_name }}", cache-from: "type=gha,scope=it-controller" }
       - uses: sigstore/cosign-installer@v3
       - name: Sign both images by digest (keyless)
         run: |
