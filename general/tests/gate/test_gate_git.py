@@ -236,7 +236,7 @@ def test_pr_refusals(gate):
     assert gate.pr(head=7, title="T").status_code == 400
     assert not gate.app.pulls
     bad = gate.pr(head="ta/x", title="T", repo="octo/other")
-    assert bad.status_code == 200 and b"not served" in bad.content        # not in write.push.gate
+    assert bad.status_code == 200 and b"not served" in bad.content        # no Repo document with push enabled
     import httpx
     assert httpx.post(gate.url.rsplit("/git/", 1)[0] + "/v1/pr", json={}).status_code == 401
 
