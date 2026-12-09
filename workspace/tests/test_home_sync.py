@@ -52,3 +52,21 @@ def test_unknown_commit_raises(remote, tmp_path):
     r, _, _ = remote
     with pytest.raises(subprocess.CalledProcessError):
         load().home_sync("0" * 40, str(r), tmp_path / "src")
+
+
+def test_mem_sync_runs_import_then_export_and_stamps(tmp_path, monkeypatch):
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    out = tmp_path / "calls"
+    (bin_ / "mem-sync").write_text(f'#!/bin/sh\necho "$@" >> {out}\n')
+    (bin_ / "mem-sync").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_}:{os.environ['PATH']}")
+    m = load()
+    monkeypatch.setattr(m, "MEM_LOG", tmp_path / "logs/supervisor.log")
+    monkeypatch.setattr(m, "MEM_STAMP", tmp_path / "last-run")
+    m.mem_sync()
+    assert out.read_text().split("\n")[:2] == ["import --all", "export --all"]
+    assert (tmp_path / "last-run").read_text().isdigit()
+    (bin_ / "mem-sync").write_text("#!/bin/sh\nexit 3\n")
+    with pytest.raises(subprocess.CalledProcessError):
+        m.mem_sync()
