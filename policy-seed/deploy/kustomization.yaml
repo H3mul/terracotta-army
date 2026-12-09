@@ -1,8 +1,0 @@
-apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-namespace: terracotta-army
-configMapGenerator:
-  - name: terracotta-general-policy   # stable name: the HelmRelease mounts it as a directory
-    files: [broker.yaml]
-    options:
-      disableNameSuffixHash: true

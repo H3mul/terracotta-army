@@ -4,5 +4,4 @@ RUN pip install --no-cache-dir starlette uvicorn httpx pyjwt cryptography pydant
 WORKDIR /stub
 COPY general/tests/fake_github.py tests/integration/stub/server.py ./
 COPY general/src/terracotta_general /stub/terracotta_general
-COPY policy-seed /seed
 CMD ["python", "server.py"]
