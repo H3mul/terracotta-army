@@ -44,9 +44,9 @@ def problems(path: Path, text: str, dotted: set[str], leaves: set[str]) -> list[
     inside_path = {id(a) for n in ast.walk(tree) if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "path" for a in n.args}
     marked = lambda n: bool(MARK.search(lines[n.lineno - 1]))
     for n in ast.walk(tree):
-        if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and id(n) not in inside_path and not marked(n):
-            if hit := next((d for d in sorted(dotted, key=len, reverse=True) if re.search(rf"(?<![\w.]){re.escape(d)}(?![\w])", n.value)), None):
-                out.append(f"{path}:{n.lineno}: {hit!r} is spelled in a string: build it with path(Model, {hit!r}) or mark `# policy-key: why`")
+        plain = isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in docs and id(n) not in inside_path and not marked(n)
+        if plain and (hit := next((d for d in sorted(dotted, key=len, reverse=True) if re.search(rf"(?<![\w.]){re.escape(d)}(?![\w])", n.value)), None)):  # type: ignore[attr-defined]
+            out.append(f"{path}:{n.lineno}: {hit!r} is spelled in a string: build it with path(Model, {hit!r}) or mark `# policy-key: why`")
         key = recv = None
         if isinstance(n, ast.Subscript) and isinstance(n.slice, ast.Constant) and isinstance(n.slice.value, str):
             key, recv = n.slice.value, n.value
