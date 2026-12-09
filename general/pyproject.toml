@@ -35,4 +35,4 @@ ignore_missing_imports = true
 warn_unused_ignores = true
 
 [tool.pytest.ini_options]
-markers = ["cache_cap(bytes): gate fixture cache size cap", "max_push(bytes): gate fixture push size cap", "covers(id): names the policy rule, policy key, loader rejection or audit event this test covers (tests/hygiene policy-coverage check)"]
+markers = ["cache_cap(bytes): gate fixture cache size cap", "max_push(bytes): gate fixture push size cap", "gate_policy(Gate): gate fixture resolved gate policy (G16)", "covers(id): names the policy rule, policy key, loader rejection or audit event this test covers (tests/hygiene policy-coverage check)"]

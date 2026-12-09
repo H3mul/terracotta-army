@@ -10,7 +10,7 @@ from collections.abc import Callable
 from terracotta_general.audit import AuditLog
 from terracotta_general.github import App, GitHubError, Token
 from terracotta_general.ledger import Ledger, key_for
-from terracotta_general.policy import Installed, Policy
+from terracotta_general.policy import Installed, Level, Policy
 
 READ_PERMS = {"contents": "read", "metadata": "read"}
 LISTING_PERMS = {"metadata": "read"}
@@ -34,7 +34,7 @@ class StandingRead:
         if not (t and t.expires_at > self._clock()):
             return None
         # policy is checked when serving too: a denied repo is never served, whatever the refresh state
-        return t if self._policy().decide(repo, "standing").allowed else None
+        return t if self._policy().decide(repo, Level.STANDING).allowed else None
 
     async def _keep(self, token: Token) -> Token:
         try:
@@ -71,7 +71,7 @@ class StandingRead:
                 fresh.repos |= {f"{inst.login}/{n}".lower() for n in names}
                 fresh.selection[inst.login] = inst.selection
                 allowed = sorted(
-                    n for n in names if policy.decide(f"{inst.login}/{n}", "standing").allowed)
+                    n for n in names if policy.decide(f"{inst.login}/{n}", Level.STANDING).allowed)
                 for i in range(0, len(allowed), MAX_REPOS_PER_TOKEN):
                     chunk = allowed[i:i + MAX_REPOS_PER_TOKEN]
                     held = {id(t): t for t in (self._by_repo.get(f"{inst.login}/{n}".lower()) for n in chunk)}

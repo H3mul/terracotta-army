@@ -6,7 +6,7 @@ from typing import Annotated
 
 from pydantic import AfterValidator
 
-from terracotta_general.gate.validator import _ref_rule
+from terracotta_general.gate.validator import _ref_rule, matches_path, matches_ref  # noqa: F401  (re-exported: the matchers live with the validator)
 
 DEFAULT_TOKEN = "$default"  # in `protected` only: the repo's live default branch
 _BAD_PATH_CHARS = set("\\*?[]") | {chr(c) for c in range(32)} | {chr(127)}
@@ -40,15 +40,6 @@ def _path(v: str) -> str:
             or any(p in ("", ".", "..") or p.startswith(".git") for p in parts)):
         raise RuleError("path-grammar", f"{v!r} is not an exact file or a `dir/` prefix (no `..`, `.git*`, wildcards or absolute paths)")
     return v
-
-
-def matches_ref(pattern: str, name: str) -> bool:
-    """Does branch `name` (short form) match `pattern`? `dir/**` needs at least one more component."""
-    return name.startswith(pattern[:-2]) and len(name) > len(pattern) - 2 if pattern.endswith("/**") else name == pattern
-
-
-def matches_path(scope: str, path: str) -> bool:
-    return path.startswith(scope) if scope.endswith("/") else path == scope
 
 
 Ref = Annotated[str, AfterValidator(lambda v: _ref(v, allow_default=False))]

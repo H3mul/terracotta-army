@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from terracotta_general.broker import Broker
-from terracotta_general.policy import Code
+from terracotta_general.policy import Code, Level
 from terracotta_general.repo import parse_repo
 
 CLI = "terracotta-general"
@@ -62,7 +62,7 @@ async def serve_credential(b: Broker, host: str, path: str, username: str, calle
         b.audit.write("served", repo=repo, level=level, caller=caller)
         return 200, {"username": "x-access-token", "password": token.value, "expires_at": int(token.expires_at)}
 
-    d = b.policy().decide(repo, "read")
+    d = b.policy().decide(repo, Level.READ)
     hint = f"{CLI} grant read {repo}" if d.allowed else f"not readable: ask the operator ({CLI} check {repo})"
     b.audit.write("denied", repo=repo, level="read", caller=caller, reason=d.reason)
     return 403, {"hint": hint}

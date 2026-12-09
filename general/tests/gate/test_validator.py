@@ -2,7 +2,7 @@ import fnmatch
 
 import pytest
 
-from terracotta_general.gate.validator import RULES, RefUpdate, check
+from terracotta_general.gate.validator import RULES, Gate, RefUpdate, check
 
 A, B, Z = "a" * 40, "b" * 40, "0" * 40
 
@@ -29,12 +29,12 @@ def test_accepts_inside_namespace(update):
 
 
 @pytest.mark.parametrize("ref,rule", [
-    R("refs/heads/main", "ns-only"),
-    R("refs/heads/master", "ns-only"),
-    R("refs/heads/ta", "ns-only"),                        # no slash: not inside ta/**
-    R("refs/heads/tax/y", "ns-only"),
-    R("refs/heads/TA/x", "ns-only"),
-    R("refs/heads/other/ta/x", "ns-only"),
+    R("refs/heads/main", "ref-allowed"),
+    R("refs/heads/master", "ref-allowed"),
+    R("refs/heads/ta", "ref-allowed"),                        # no slash: not inside ta/**
+    R("refs/heads/tax/y", "ref-allowed"),
+    R("refs/heads/TA/x", "ref-allowed"),
+    R("refs/heads/other/ta/x", "ref-allowed"),
     R("refs/heads/ta/../main", "no-dotdot"),
     R("refs/heads/ta/..", "no-dotdot"),
     R("refs/heads/ta//x", "ref-format"),
@@ -81,7 +81,7 @@ def test_refuses_empty_push():
 
 def test_all_or_nothing():
     v = check([u("refs/heads/ta/x"), u("refs/heads/main"), u("refs/heads/ta/y")])
-    assert (v.ok, v.rule) == (False, "ns-only")
+    assert (v.ok, v.rule) == (False, "ref-allowed")
 
 
 @pytest.mark.covers("duplicate-ref", case="refuse")
@@ -90,11 +90,11 @@ def test_refuses_duplicate_ref():
 
 
 def test_custom_namespace_and_bad_namespace():
-    assert check([u("refs/heads/bot/x")], namespace="bot/**").ok
-    assert check([u("refs/heads/ta/x")], namespace="bot/**").rule == "ns-only"
+    assert check([u("refs/heads/bot/x")], gate=Gate.namespace("bot/**")).ok
+    assert check([u("refs/heads/ta/x")], gate=Gate.namespace("bot/**")).rule == "ref-allowed"
     for bad in ("**", "*", "ta/*", "ta"):
         with pytest.raises(ValueError):
-            check([u("refs/heads/ta/x")], namespace=bad)
+            Gate.namespace(bad)
 
 
 # Parity (G1): whatever the gate accepts, the ruleset profile would also leave unlocked. GitHub's
@@ -108,3 +108,38 @@ def test_gate_never_accepts_what_the_ruleset_locks(ref):
     unlocked = fnmatch.fnmatchcase(ref, "refs/heads/ta/*")
     if check([u(ref)]).ok:
         assert unlocked
+
+
+STORE = Gate(refs=("main", "ta/**"), protected=("$default", "release/**"), force=False, delete=False, paths=("export/",))
+
+
+@pytest.mark.parametrize("update,rule", [
+    pytest.param(u("refs/heads/main", Z, B), "protected-ref", marks=pytest.mark.covers("protected-ref", case="refuse")),            # creating a protected ref
+    pytest.param(u("refs/heads/release/1.0"), "protected-ref", marks=pytest.mark.covers("protected-ref", case="refuse")),          # a glob never opens one
+    pytest.param(u("refs/heads/main", A, Z), "no-delete-protected", marks=pytest.mark.covers("no-delete-protected", case="refuse")),
+    pytest.param(u("refs/heads/ta/x", A, Z), "no-delete", marks=pytest.mark.covers("no-delete", case="refuse")),
+    pytest.param(u("refs/heads/other"), "ref-allowed", marks=pytest.mark.covers("ref-allowed", case="refuse")),
+])
+def test_gate_policy_refusals(update, rule):
+    assert check([update], STORE, "main").rule == rule
+
+
+@pytest.mark.parametrize("update,entry", [(u("refs/heads/main"), "main"), (u("refs/heads/ta/x", Z, B), "ta/**"), (u("refs/heads/ta/x", A, B), "ta/**")])
+def test_gate_policy_accepts_and_names_the_entry(update, entry):
+    v = check([update], STORE, "main")
+    assert v.ok and v.entries == ((update.ref, entry),)
+
+
+def test_a_protected_ref_needs_paths_and_an_exact_entry():
+    no_paths = Gate(refs=("main",), protected=("$default",), paths=None)
+    assert check([u("refs/heads/main")], no_paths, "main").rule == "protected-ref"
+    assert check([u("refs/heads/main")], Gate(refs=("m**/**",), protected=("main",), paths=("a/",)), "main").rule == "protected-ref"
+    assert check([u("refs/heads/trunk")], Gate(refs=("trunk",), protected=("$default",), paths=("a/",)), "trunk").ok
+
+
+def test_the_default_branch_follows_the_live_one_and_unknown_fails_closed():
+    g = Gate(refs=("main", "dev"), protected=("$default",), paths=("a/",))
+    assert check([u("refs/heads/dev")], g, "main").ok                           # dev is not the default here
+    assert check([u("refs/heads/dev")], g, "dev").ok and check([u("refs/heads/dev", Z, B)], g, "dev").rule == "protected-ref"
+    assert check([u("refs/heads/dev")], g, None).rule == "protected-ref"        # unknown while `$default` is protected: nothing passes
+    assert check([u("refs/heads/dev")], Gate(refs=("dev",), paths=("a/",)), None).ok

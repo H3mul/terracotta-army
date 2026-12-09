@@ -10,9 +10,24 @@ import fnmatch
 from collections.abc import Callable
 from pathlib import Path
 
+from terracotta_general.gate.validator import DEFAULT_TOKEN, Gate
 from terracotta_general.policy import Code, Decision, Level, Tier, _hits, parse_ttl
 from terracotta_general.policy_tree.loader import Problem, Tree, TreeError, load_tree
-from terracotta_general.policy_tree.models import CriticalRepo, GateRepo, PolicyRepo, StandardRepo
+from terracotta_general.policy_tree.models import (
+    CriticalRepo,
+    GateRepo,
+    PolicyRepo,
+    Root,
+    StandardRepo,
+)
+
+
+def resolve_gate(root: Root, repo: GateRepo | None) -> Gate:
+    """The repo's gate policy: the root `defaults` with the repo file laid over them, key by key (G15, G16). `None`: a repo with no file."""
+    d = root.gate.defaults
+    refs, protected, paths = (repo.refs if repo else None) or d.refs, (repo.protected if repo else None) or d.protected, (repo.paths if repo else None) or d.paths
+    force, delete = (d.force if repo is None or repo.force is None else repo.force), (d.delete if repo is None or repo.delete is None else repo.delete)
+    return Gate(refs=tuple(refs), protected=tuple(protected), force=force, delete=delete, paths=None if paths is None else tuple(paths))
 
 
 def check_invariants(tree: Tree) -> list[Problem]:
@@ -25,6 +40,11 @@ def check_invariants(tree: Tree) -> list[Problem]:
     for n, r in tree.repos.items():
         if isinstance(r, GateRepo) and (d := _hits(root.deny + root.push.deny, n)):
             out.append(Problem(f"repos/{n}.yaml", "tier", f"a gate repo matched by the deny pattern {d[0]!r}: the gate is the only barrier [gate-denied]"))
+    for n, r in tree.repos.items():
+        if isinstance(r, GateRepo):
+            g = resolve_gate(tree.root, r)
+            if (bad := [x for x in g.refs if g.paths is None and any(x == p for p in g.protected if p != DEFAULT_TOKEN)]):
+                out.append(Problem(f"repos/{n}.yaml", "refs", f"{bad[0]!r} is protected and the repo has no `paths`: a protected branch opens only with a path scope [protected-needs-paths]"))
     if len(pol := [n for n, r in tree.repos.items() if isinstance(r, PolicyRepo)]) > 1:
         out.append(Problem(f"repos/{pol[1]}.yaml", "tier", f"{pol[0]} is already the policy remote: there is one [policy-once]"))
     return out
@@ -114,6 +134,11 @@ class PolicySet:
         if isinstance(self.repos.get(repo), GateRepo):
             return Decision(True, "tier gate", Code.ALLOWED)
         return Decision(False, "no repo file with tier gate", Code.NOT_LISTED)
+
+    def gate(self, repo: str) -> Gate:
+        """The resolved gate policy for `repo`: its file over the root defaults. A repo without a gate file gets the defaults (the gate still refuses it at `gate_eligible`)."""
+        rf = self.repos.get(repo.lower())
+        return resolve_gate(self.root, rf if isinstance(rf, GateRepo) else None)
 
     def push_kind(self, repo: str) -> Tier:
         """STANDARD, CRITICAL or POLICY: which confinement profile `repo` must meet to get a push token."""

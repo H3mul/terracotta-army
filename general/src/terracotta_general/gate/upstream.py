@@ -24,7 +24,7 @@ class Upstream:
     def __init__(self, app: App, remote: Callable[[str], str] = lambda repo: f"https://github.com/{repo}.git",
                  clock: Callable[[], float] = time.time):
         self._app, self._remote, self._clock = app, remote, clock
-        self._private: dict[str, tuple[float, bool]] = {}
+        self._info: dict[str, tuple[float, bool, str | None]] = {}  # repo -> (expires, private, default branch)
 
     @asynccontextmanager
     async def token(self, repo: str, perms: Mapping[str, str]) -> AsyncIterator[Token]:
@@ -36,18 +36,28 @@ class Upstream:
             with contextlib.suppress(GitHubError):
                 await self._app.revoke(tok)
 
-    async def is_private(self, repo: str, tok: Token) -> bool:
-        """Is `repo` private, per GitHub now (cached 5 min)? Anything unclear counts as not private."""
-        hit = self._private.get(repo)
+    async def _repo_info(self, repo: str, tok: Token) -> tuple[bool, str | None]:
+        hit = self._info.get(repo)
         if hit and hit[0] > self._clock():
-            return hit[1]
+            return hit[1], hit[2]
         try:
             r = await self._app.requester(tok)("GET", f"/repos/{repo}")
-            ok = r.status_code == 200 and r.json().get("private") is True
+            body = r.json() if r.status_code == 200 else {}
+            private, default = body.get("private") is True, body.get("default_branch")
+            default = default if isinstance(default, str) and default else None
         except (GitHubError, ValueError, AttributeError):
-            ok = False
-        self._private[repo] = (self._clock() + PRIVATE_TTL, ok)
-        return ok
+            private, default = False, None
+        self._info[repo] = (self._clock() + PRIVATE_TTL, private, default)
+        return private, default
+
+    async def is_private(self, repo: str, tok: Token) -> bool:
+        """Is `repo` private, per GitHub now (cached 5 min)? Anything unclear counts as not private."""
+        return (await self._repo_info(repo, tok))[0]
+
+    async def default_branch(self, repo: str) -> str | None:
+        """The repo's live default branch (cached 5 min), or None when GitHub cannot say: callers fail closed."""
+        async with self.token(repo, CHECK_PERMS) as tok:
+            return (await self._repo_info(repo, tok))[1]
 
     def api(self, tok: Token):
         """GitHub API calls with `tok` bound: (method, path, **kw) -> response."""

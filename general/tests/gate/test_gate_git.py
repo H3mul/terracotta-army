@@ -36,9 +36,9 @@ def test_fast_forward_force_and_delete(gate):
 
 
 @pytest.mark.parametrize("refspec,rule", [
-    pytest.param("HEAD:refs/heads/main", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
-    pytest.param("HEAD:refs/heads/other", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
-    pytest.param("HEAD:refs/heads/ta", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
+    pytest.param("HEAD:refs/heads/main", "ref-allowed", marks=pytest.mark.covers("ref-allowed", case="refuse")),
+    pytest.param("HEAD:refs/heads/other", "ref-allowed", marks=pytest.mark.covers("ref-allowed", case="refuse")),
+    pytest.param("HEAD:refs/heads/ta", "ref-allowed", marks=pytest.mark.covers("ref-allowed", case="refuse")),
     pytest.param("HEAD:refs/tags/v1", "no-tags", marks=pytest.mark.covers("no-tags", case="refuse")),
     pytest.param("HEAD:refs/notes/x", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
     pytest.param("HEAD:refs/pull/1/head", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
@@ -60,7 +60,7 @@ def test_default_branch_refused_even_with_force(gate):
     before = gate.up_ref("refs/heads/main")
     gate.commit(gate.ws)
     r = gate.push("HEAD:refs/heads/main", "--force")
-    assert r.returncode != 0 and "ns-only" in r.stderr
+    assert r.returncode != 0 and "ref-allowed" in r.stderr
     assert gate.up_ref("refs/heads/main") == before
 
 
@@ -154,7 +154,7 @@ def test_no_credential_reaches_the_audit_log(gate):
     pytest.param("refs/heads/ta/x y", "ref-charset", marks=pytest.mark.covers("ref-charset", case="refuse")),
     pytest.param("HEAD", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
     pytest.param("refs/remotes/origin/ta/x", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
-    pytest.param("refs/heads/TA/x", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
+    pytest.param("refs/heads/TA/x", "ref-allowed", marks=pytest.mark.covers("ref-allowed", case="refuse")),
 ])
 def test_crafted_ref_commands_are_refused(gate, ref, rule):
     main = gate.up_ref("refs/heads/main")
@@ -172,7 +172,7 @@ def test_crafted_all_or_nothing_and_bad_sha(gate):
     main, zero = gate.up_ref("refs/heads/main"), "0" * 40
     gate.raw([(zero, main, "refs/heads/ta/a"), (zero, main, "refs/heads/main2")])
     assert gate.up_ref("refs/heads/ta/a") is None
-    assert {r["reason"] for r in gate.events("gate-refused")} == {"ns-only"}
+    assert {r["reason"] for r in gate.events("gate-refused")} == {"ref-allowed"}
     gate.raw([(zero, main, "refs/heads/ta/a"), (zero, main, "refs/heads/ta/a")])
     assert gate.up_ref("refs/heads/ta/a") is None
     assert "duplicate-ref" in {r["reason"] for r in gate.events("gate-refused")}

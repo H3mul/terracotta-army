@@ -155,7 +155,8 @@ def gate(tmp_path, request):
     gone: list[str] = []
     cache = Cache(tmp_path / "cache", **({"cap": m.args[0]} if m else {}), on_evict=lambda r, why: (gone.append(r), audit.write("gate-evict", repo=r, reason=why)))
     upstream = Upstream(app, remote=lambda repo: str(tmp_path / "gh" / (repo + ".git")))  # type: ignore[arg-type]
-    rx = Receive(upstream, audit, install_hooks(tmp_path / "cache"))
+    gp = request.node.get_closest_marker("gate_policy")  # a resolved gate policy (G16); default: the `ta/**` profile
+    rx = Receive(upstream, audit, install_hooks(tmp_path / "cache"), gate_for=(lambda _repo: gp.args[0]) if gp else None)
     pol = Policy.load(f"write: {{push: {{gate: [{REPO}]}}}}")
     asgi = make_app(lambda: pol, StubAuth(), "system:serviceaccount:ws:agent", cache, upstream, rx, audit,  # type: ignore[arg-type]
                     max_push=mp.args[0] if mp else 50 * 1024 * 1024)

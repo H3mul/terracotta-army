@@ -139,3 +139,27 @@ def test_a_set_loads_from_a_directory(tmp_path):
     (tmp_path / "repos/o/a.yaml").write_text("schema: 1\ntier: critical\n")
     p = PolicySet.load(tmp_path)
     assert p.is_critical("O/A") and p.push_kind("o/a") is Tier.CRITICAL
+
+
+DEFAULTS = {"gate": {"defaults": {"refs": ["ta/**"], "protected": ["$default", "release/**"], "paths": ["export/"], "force": False, "delete": False}}}
+
+
+def test_a_repo_files_gate_keys_override_the_root_defaults_one_by_one():
+    p = policy_set(DEFAULTS, **{"o/store": {"tier": "gate", "refs": ["ta/**", "main"]}, "o/free": {"tier": "gate", "paths": ["docs/"], "force": True}, "o/plain": {"tier": "gate"}})
+    s, f, d = p.gate("o/store"), p.gate("O/FREE"), p.gate("o/plain")
+    assert (s.refs, s.paths, s.protected, s.force, s.delete) == (("ta/**", "main"), ("export/",), ("$default", "release/**"), False, False)
+    assert (f.refs, f.paths, f.force, f.delete) == (("ta/**",), ("docs/",), True, False)
+    assert d == p.gate("nobody/x")                                  # defaults, for a repo with no file
+
+
+@pytest.mark.covers("protected-needs-paths", case="refuse")
+def test_a_literal_protected_branch_opens_only_with_paths():
+    no_paths = {"gate": {"defaults": {"refs": ["ta/**"], "protected": ["main"], "force": False, "delete": False}}}
+    with pytest.raises(TreeError, match="protected-needs-paths"):
+        policy_set(no_paths, **{"o/a": {"tier": "gate", "refs": ["main"]}})
+
+
+@pytest.mark.covers("protected-needs-paths", case="accept")
+def test_a_literal_protected_branch_opens_with_paths_and_a_glob_never_needs_them():
+    no_paths = {"gate": {"defaults": {"refs": ["ta/**"], "protected": ["main"], "force": False, "delete": False}}}
+    policy_set(no_paths, **{"o/a": {"tier": "gate", "refs": ["main"], "paths": ["x/"]}, "o/b": {"tier": "gate"}})
