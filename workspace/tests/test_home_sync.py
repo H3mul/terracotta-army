@@ -105,3 +105,16 @@ def test_mem_loop_waits_for_home_then_retries_in_ten_minutes(tmp_path, monkeypat
         m.keep_mem_synced()
     assert sleeps[0] == 5 and calls  # waited for home, then ran at once
     assert sleeps[2] == m.HOME_RETRY  # and a failure retries in ten minutes, not an hour
+
+
+def test_session_env_passes_extras_but_never_a_secret(tmp_path, monkeypatch):
+    ws = load()
+    for k, v in {"TG_GATE": "http://gate", "TA_GIT_NAME": "bot", "MY_FLAG": "1", "OPENAI_API_KEY": "sk-x", "BAD NAME": "x"}.items():
+        monkeypatch.setenv(k, v)
+    monkeypatch.setenv("WS_SESSION_ENV", "MY_FLAG, OPENAI_API_KEY BAD-NAME")
+    tpl = tmp_path / "tpl"
+    tpl.write_text("Port 2222\n")
+    monkeypatch.setattr(ws, "SSHD_TEMPLATE", tpl)
+    out = ws.render_sshd_config(tmp_path / "hostkey", tmp_path / "out").read_text()
+    assert "TG_GATE=http://gate" in out and "TA_GIT_NAME=bot" in out and "MY_FLAG=1" in out
+    assert "sk-x" not in out and "BAD" not in out
