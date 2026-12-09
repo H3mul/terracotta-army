@@ -226,3 +226,11 @@ def test_vocabulary_is_derived():
     v = vocabulary()
     assert "broker.grants.push.allowed_refs" in v["key"] and "repo.grants.push.denied_refs" in v["key"] and "repo.metadata.annotations" in v["key"]
     assert "ref-grammar" in v["rule"] and "default-needs-paths" in v["rule"]
+
+
+@pytest.mark.parametrize("on", [["pr_open", "pr_open"], ["pr_bogus"]])
+def test_notify_on_refuses_duplicates_and_unknown_events(on):
+    with pytest.raises(ValidationError, match="notify"):
+        Broker.model_validate({**BROKER_FULL, "notify": {"on": on}})
+    with pytest.raises(ValidationError, match="notify"):
+        Repo.model_validate({"schema": 1, "kind": "Repo", "metadata": {"name": "r"}, "repo": "github.com/o/r", "notify": {"on": on}})
