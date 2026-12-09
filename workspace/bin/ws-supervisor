@@ -10,6 +10,7 @@ as failed. The happier daemon is optional (it needs pairing first) and is retrie
 import json
 import os
 import pathlib
+import re
 import signal
 import base64
 import binascii
@@ -33,11 +34,15 @@ KEY_TYPES = ("ssh-ed25519", "sk-ssh-ed25519@openssh.com", "ecdsa-sha2-nistp256",
 KEYS_EVERY, KEYS_RETRY = 6 * 3600, 60
 SSHD_TEMPLATE = pathlib.Path("/etc/terracotta-workspace/sshd_config")
 PORT = 2222
-# What git and ws need inside SSH sessions (sshd does not pass the container environment).
-# Never an API key.
-PASS_TO_SESSIONS = ("PATH", "TG_BROKER", "TG_TOKEN_FILE", "TG_CONTRACT_FILE", "GIT_TERMINAL_PROMPT", "WS_ROOT",
-                    "GIT_SSL_CAINFO", "WS_GITHUB_USERS", "WS_GITHUB_WEB", "SSL_CERT_FILE",
-                    "WS_GITHUB_API", "TA_DOTFILES_REF", "TA_GIT_NAME", "TA_GIT_EMAIL")
+# What git, ws and chezmoi need inside SSH sessions (sshd does not pass the container environment).
+# Names only: an allowlist, so an API key in the pod environment stays out of agent shells by default.
+PASS_TO_SESSIONS = ("PATH", "TG_BROKER", "TG_GATE", "TG_TOKEN_FILE", "TG_CONTRACT_FILE", "GIT_TERMINAL_PROMPT",
+                    "WS_ROOT", "GIT_SSL_CAINFO", "SSL_CERT_FILE", "WS_GITHUB_USERS", "WS_GITHUB_WEB",
+                    "WS_GITHUB_API", "OPENSPEC_REGISTRY", "TA_WORKSPACE", "TA_DOTFILES_REF", "TA_GIT_NAME",
+                    "TA_GIT_EMAIL")
+# More names, set by the pod manifest (WS_SESSION_ENV="A B,C"): no release to add a variable.
+# Names that look like secrets are refused, so a typo there cannot leak a key into every shell.
+SECRET_NAME = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL", re.I)
 CRASH_WINDOW, CRASH_LIMIT = 60.0, 5
 DOTFILES_URL = "https://github.com/h3mul/dotfiles"
 DOTFILES_DIR = HOME / ".local/share/chezmoi"
@@ -202,8 +207,16 @@ def host_key() -> pathlib.Path:
     return key
 
 
+def session_env_names() -> list[str]:
+    extra = os.environ.get("WS_SESSION_ENV", "").replace(",", " ").split()
+    refused = [n for n in extra if SECRET_NAME.search(n) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", n)]
+    if refused:
+        log(f"WS_SESSION_ENV: not passing {', '.join(refused)} (looks like a secret, or not a variable name)")
+    return [*PASS_TO_SESSIONS, *(n for n in extra if n not in refused)]
+
+
 def render_sshd_config(key: pathlib.Path, out: pathlib.Path = pathlib.Path("/tmp/sshd_config")) -> pathlib.Path:
-    env = " ".join(f"{k}={os.environ[k]}" for k in PASS_TO_SESSIONS if k in os.environ)
+    env = " ".join(f"{k}={os.environ[k]}" for k in session_env_names() if k in os.environ)
     out.write_text(SSHD_TEMPLATE.read_text() + f"HostKey {key}\n" + (f"SetEnv {env}\n" if env else ""))
     return out
 
