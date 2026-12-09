@@ -116,13 +116,10 @@ def test_chunked_5mb_push(gate):
     assert gate.up_ref("refs/heads/ta/big")
 
 
-def test_public_repo_is_refused(gate):
-    gate.app.private = False
+def test_a_public_repo_is_served_like_any_member(gate):
     gate.commit(gate.ws)
-    r = gate.push("HEAD:refs/heads/ta/x")
-    assert r.returncode != 0 and "private" in r.stderr
-    assert gate.up_ref("refs/heads/ta/x") is None
-    assert gate.events("gate-refused")[0]["reason"] == "not-private"
+    assert gate.push("HEAD:refs/heads/ta/x").returncode == 0      # no visibility check: membership decides (ta-policy-tree 10.4)
+    assert gate.up_ref("refs/heads/ta/x")
 
 
 def test_repo_not_in_gate_list_is_refused(gate):

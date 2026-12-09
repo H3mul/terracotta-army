@@ -16,14 +16,15 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from factory import policy_set
 
 from terracotta_general.audit import AuditLog
 from terracotta_general.gate.app import make_app
 from terracotta_general.gate.cache import Cache
 from terracotta_general.gate.receive import Receive, install_hooks
 from terracotta_general.gate.upstream import Upstream
+from terracotta_general.gate.validator import Gate as GateRules
 from terracotta_general.github import Token
-from terracotta_general.policy import Policy
 
 REPO = "octo/spec"
 TOKEN = "ws-token"
@@ -89,7 +90,6 @@ class Gate:
     app: StubApp
     audit_buf: io.StringIO
     cache: Cache
-    policy_text: str = f"write: {{push: {{gate: [{REPO}]}}}}"
     up: Upstream | None = None
     gone: list[str] = field(default_factory=list)
 
@@ -156,8 +156,8 @@ def gate(tmp_path, request):
     cache = Cache(tmp_path / "cache", **({"cap": m.args[0]} if m else {}), on_evict=lambda r, why: (gone.append(r), audit.write("gate-evict", repo=r, reason=why)))
     upstream = Upstream(app, remote=lambda repo: str(tmp_path / "gh" / (repo + ".git")))  # type: ignore[arg-type]
     gp = request.node.get_closest_marker("gate_policy")  # a resolved gate policy (G16); default: the `ta/**` profile
-    rx = Receive(upstream, audit, install_hooks(tmp_path / "cache"), gate_for=(lambda _repo: gp.args[0]) if gp else None)
-    pol = Policy.load(f"write: {{push: {{gate: [{REPO}]}}}}")
+    rx = Receive(upstream, audit, install_hooks(tmp_path / "cache"), gate_for=(lambda _repo: gp.args[0]) if gp else lambda _repo: GateRules())
+    pol = policy_set(**{REPO: {}})
     asgi = make_app(lambda: pol, StubAuth(), "system:serviceaccount:ws:agent", cache, upstream, rx, audit,  # type: ignore[arg-type]
                     max_push=mp.args[0] if mp else 50 * 1024 * 1024)
 

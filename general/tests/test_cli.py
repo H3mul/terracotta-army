@@ -26,28 +26,23 @@ def test_parse_repo_accepts():
 
 
 def test_repo_arguments_are_validated_before_the_daemon_is_asked():
-    assert runner.invoke(app, ["grant", "write", "not-a-repo"]).exit_code == 2  # usage error
-    assert runner.invoke(app, ["grant", "write", "octo/repo", "soon"]).exit_code == 2
+    assert runner.invoke(app, ["revoke", "not-a-repo"]).exit_code == 2  # usage error
     assert runner.invoke(app, ["setup", "not-a-repo"]).exit_code == 2
+    assert runner.invoke(app, ["grant", "read", "octo/repo"]).exit_code == 2  # the command is gone: membership replaced grants
     r = runner.invoke(app, ["check", "a/b/c"])
     assert r.exit_code != 0 and "not an owner/repo" in r.output
 
 
-def test_policy_check_validates_offline(tmp_path):
-    f = tmp_path / "b.yaml"
-    for text, code in (('read: {standing: {allow: ["${TA_ADMIN,,}/x"]}}', 0), ("read: {nonsense: 1}", 1),
-                       ("read: [unclosed", 1)):
-        f.write_text(text)
-        assert runner.invoke(app, ["policy", "check", str(f)]).exit_code == code, text
-    assert runner.invoke(app, ["policy", "check", str(tmp_path / "missing")]).exit_code == 1
+def test_policy_validate_checks_a_tree_offline(tmp_path):
+    from factory import write_tree
+    write_tree(tmp_path, None, **{"octo/x": {}})
+    r = runner.invoke(app, ["policy", "validate", str(tmp_path)])
+    assert r.exit_code == 0 and "ok: 1 member repos" in r.output
+    (tmp_path / "repos" / "bad.yaml").write_text("schema: 1\nkind: Repo\nmetadata: {name: bad}\nrepo: github.com/octo/x\n")
+    r = runner.invoke(app, ["policy", "validate", str(tmp_path)])
+    assert r.exit_code == 1 and "[repo-once]" in r.output, r.output
 
 
-def test_policy_check_names_the_gate_rule_that_refused_an_entry(tmp_path):
-    """ta-git-gate 3.1: the message says what is wrong and carries the rule id, not just "1 validation error"."""
-    f = tmp_path / "p.yaml"
-    f.write_text("write: {push: {allow: [o/x], gate: [o/x]}}")
-    r = runner.invoke(app, ["policy", "check", str(f)])
-    assert r.exit_code == 1 and "write.push" in r.output and "[gate-in-push-list]" in r.output, r.output
-    f.write_text("critical: [o/x]\nwrite: {push: {gate: [o/x]}}")
-    r = runner.invoke(app, ["policy", "check", str(f)])
-    assert r.exit_code == 1 and "[gate-critical]" in r.output, r.output
+def test_policy_schema_writes_a_file_per_kind(tmp_path):
+    r = runner.invoke(app, ["policy", "schema", str(tmp_path)])
+    assert r.exit_code == 0 and sorted(p.name for p in tmp_path.iterdir()) == ["broker.schema.json", "repo.schema.json"]

@@ -1,20 +1,49 @@
-"""Typed policy builders for tests (ta-policy-tree 6.8): a root and repo files as dicts, validated by the real models."""
+"""Typed policy builders for tests (ta-policy-tree 6.8): a `Broker` and `Repo` documents as dicts, validated by the real models."""
 
 from __future__ import annotations
 
+import copy
 from typing import Any
 
-from pydantic import TypeAdapter
-
 from terracotta_general.policy_tree.loader import Tree
-from terracotta_general.policy_tree.models import RepoFile, Root
+from terracotta_general.policy_tree.models import Broker, Repo
 from terracotta_general.policy_tree.policyset import PolicySet
 
-_GATE = {"defaults": {"refs": ["ta/**"], "protected": ["$default"], "force": False, "delete": False}}
-_REPO = TypeAdapter(RepoFile)
+BROKER: dict[str, Any] = {
+    "schema": 1, "kind": "Broker", "metadata": {"name": "default"},
+    "grants": {"read": {"enabled": True, "ttl": "30m"},
+               "push": {"enabled": True, "ci_read": False, "allowed_refs": ["ta/**"], "denied_refs": ["$default"], "allow_force": False, "allow_delete": False,
+                        "limits": {"per_repo_per_day": 100, "per_day": 1000, "max_concurrent": 10}}},
+    "notify": {"on": ["pr_open", "pr_stalled"]},
+}
 
 
-def policy_set(root: dict[str, Any] | None = None, **repos: dict[str, Any]) -> PolicySet:
-    """`policy_set({"deny": [...]}, **{"octo/a": {"tier": "standard"}})`: keys of `repos` are `owner/repo` names."""
-    r = Root.model_validate({"schema": 1, "gate": _GATE, **(root or {})})
-    return PolicySet(Tree(r, {n: _REPO.validate_python({"schema": 1, **f}) for n, f in repos.items()}))
+def merge(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    """`over` laid over `base`, dicts key by key, anything else replaced (what the loader's overlay does, for building documents)."""
+    out = copy.deepcopy(base)
+    for k, v in over.items():
+        out[k] = merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+def repo_doc(name: str, fields: dict[str, Any] | None = None) -> dict[str, Any]:
+    """The `Repo` document for `owner/name`: a bare one unless `fields` add `grants`, `notify`, `project`, `metadata`."""
+    return merge({"schema": 1, "kind": "Repo", "metadata": {"name": name.replace("/", "-")}, "repo": f"github.com/{name}"}, fields or {})
+
+
+def policy_set(broker: dict[str, Any] | None = None, **repos: dict[str, Any]) -> PolicySet:
+    """`policy_set({"grants": {...}}, **{"octo/a": {"grants": {...}}})`: `broker` is laid over the test defaults; keys of `repos` are `owner/name`."""
+    return PolicySet(Tree(Broker.model_validate(merge(BROKER, broker or {})), {n: Repo.model_validate(repo_doc(n, f)) for n, f in repos.items()}))
+
+
+def write_tree(directory: Any, broker: dict[str, Any] | None = None, **repos: dict[str, Any]) -> Any:
+    """Write a policy tree (`broker.yaml`, `repos/<owner>-<name>.yaml`) under `directory` and return it, for code that loads from disk."""
+    from pathlib import Path
+
+    import yaml
+    d = Path(directory)
+    (d / "repos").mkdir(parents=True, exist_ok=True)
+    (d / "broker.yaml").write_text(yaml.safe_dump(merge(BROKER, broker or {})))
+    for n, f in repos.items():
+        (d / "repos" / (n.replace("/", "-") + ".yaml")).write_text(yaml.safe_dump(repo_doc(n, f)))
+    return d

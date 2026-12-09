@@ -12,6 +12,8 @@ from pathlib import Path
 
 import httpx
 import pytest
+import yaml
+from factory import BROKER, repo_doc
 
 from terracotta_general.policy_tree.pack import pack
 from terracotta_general.policy_tree.source import (
@@ -22,7 +24,12 @@ from terracotta_general.policy_tree.source import (
     ReleaseApiError,
 )
 
-ROOT = "schema: 1\ngate: {defaults: {refs: [ta/**], protected: [$default], force: false, delete: false}}\n"
+ROOT = yaml.safe_dump(BROKER)
+
+
+def repo_text(name: str) -> str:
+    return yaml.safe_dump(repo_doc(name))
+
 SHA = "a" * 40
 
 
@@ -75,12 +82,12 @@ def build(tmp: Path, tag: str, repos: dict[str, str] | None = None, commit: str 
     src = tmp / f"src-{tag}"
     (src / "policy/repos").mkdir(parents=True, exist_ok=True)
     (src / "policy/broker.yaml").write_text(root)
-    for rel, text in (repos or {"o/a.yaml": "schema: 1\ntier: critical\n"}).items():
+    for rel, text in (repos or {"a.yaml": repo_text("o/a")}).items():
         f = src / "policy/repos" / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(text)
     (src / "schema").mkdir(exist_ok=True)
-    (src / "schema/root.schema.json").write_text("{}\n")
+    (src / "schema/broker.schema.json").write_text("{}\n")
     out = tmp / f"out-{tag}"
     pack(src, out, tag, commit)
     return {f"policy-{tag}.tar.gz": (out / f"policy-{tag}.tar.gz").read_bytes(), "manifest.json": (out / "manifest.json").read_bytes()}
@@ -120,7 +127,7 @@ def poll(src):
 def test_a_good_release_is_applied_audited_and_reported(env):
     _api, src, log, _, _ = env
     a = poll(src)
-    assert a and a.version == "20261208.1" and src.current.is_critical("o/a")
+    assert a and a.version == "20261208.1" and src.current.member("o/a")
     st = src.status()
     assert (st["version"], st["commit"], st["error"], st["pin"]) == ("20261208.1", SHA, None, None) and st["manifest"] == a.manifest
     assert log == [("policy-applied", {"version": "20261208.1", "commit": SHA, "manifest": a.manifest})]
@@ -144,8 +151,8 @@ def test_the_same_version_with_a_new_etag_changes_nothing(env):
 def test_a_newer_release_replaces_the_applied_one(env):
     api, src, _log, _, tmp = env
     poll(src)
-    api.add("20261208.2", build(tmp, "20261208.2", {"o/b.yaml": "schema: 1\ntier: critical\n"}))
-    assert poll(src).version == "20261208.2" and src.current.is_critical("o/b") and not src.current.is_critical("o/a")
+    api.add("20261208.2", build(tmp, "20261208.2", {"b.yaml": repo_text("o/b")}))
+    assert poll(src).version == "20261208.2" and src.current.member("o/b") and not src.current.member("o/a")
 
 
 @pytest.mark.parametrize("how", ["bad-hash", "hand-made", "draft", "not-on-main", "engine-too-old", "schema-too-new", "no-manifest", "tag-mismatch", "bad-tree", "bad-manifest-json"])
@@ -171,12 +178,12 @@ def test_a_bad_release_is_ignored_the_last_good_keeps_serving_and_it_is_nagged_o
     elif how == "tag-mismatch":
         api.add(tag, manifest_edit(good, tag, version="20261208.9"))
     elif how == "bad-tree":
-        body = b"schema: 1\ntier: wat\n"
-        api.add(tag, evil_tar(tag, [(tarfile.TarInfo("policy/broker.yaml"), ROOT.encode()), (tarfile.TarInfo("policy/repos/o/a.yaml"), body)], good))
+        body = b"schema: 1\nkind: Nope\n"
+        api.add(tag, evil_tar(tag, [(tarfile.TarInfo("policy/broker.yaml"), ROOT.encode()), (tarfile.TarInfo("policy/repos/a.yaml"), body)], good))
     else:
         api.add(tag, {**good, "manifest.json": b"{not json"})
     assert poll(src) is None
-    assert src.status()["version"] == "20261208.1" and src.current.is_critical("o/a")
+    assert src.status()["version"] == "20261208.1" and src.current.member("o/a")
     assert tag in src.status()["bad"] and "refused" in src.status()["error"]
     assert poll(src) is None and len(nags) == 1 and [e for e, _ in log].count("policy-bad-release") == 1   # once per bad release
     assert nags[0][0] == tag
@@ -235,34 +242,34 @@ def test_a_restart_during_an_outage_serves_the_saved_policy(env):
     api.down = True
     again = PolicySource(api, tmp / "state", engine="1.0")
     a = again.start()
-    assert a and a.version == "20261208.1" and again.current.is_critical("o/a") and poll(again) is None and again.current is not None
+    assert a and a.version == "20261208.1" and again.current.member("o/a") and poll(again) is None and again.current is not None
 
 
 def test_a_saved_file_that_changed_on_the_volume_is_not_trusted(env):
     api, src, _, _, tmp = env
     poll(src)
-    f = next((tmp / "state/versions").glob("*/policy/repos/o/a.yaml"))
-    f.write_text("schema: 1\ntier: standard\n")
+    f = next((tmp / "state/versions").glob("*/policy/repos/a.yaml"))
+    f.write_text(repo_text("o/zzz"))
     again = PolicySource(api, tmp / "state", engine="1.0")
     assert again.start() is None and "no usable saved policy" in again.status()["error"]
 
 
 def test_moving_latest_backwards_is_applied_and_audited_as_a_downgrade(env):
     api, src, log, _, tmp = env
-    api.add("20261208.2", build(tmp, "20261208.2", {"o/b.yaml": "schema: 1\ntier: critical\n"}))
+    api.add("20261208.2", build(tmp, "20261208.2", {"b.yaml": repo_text("o/b")}))
     poll(src)
     log.clear()
     api.latest_tag, api.etag = "20261208.1", "moved"
     a = poll(src)
-    assert a.version == "20261208.1" and a.downgrade and src.current.is_critical("o/a")
+    assert a.version == "20261208.1" and a.downgrade and src.current.member("o/a")
     assert log == [("policy-applied", {"version": "20261208.1", "commit": SHA, "manifest": a.manifest, "reason": "downgrade"})]
 
 
 def test_a_pin_freezes_the_version_whatever_latest_says(env):
     api, _, _, _, tmp = env
-    api.add("20261208.2", build(tmp, "20261208.2", {"o/b.yaml": "schema: 1\ntier: critical\n"}))
+    api.add("20261208.2", build(tmp, "20261208.2", {"b.yaml": repo_text("o/b")}))
     pinned = PolicySource(api, tmp / "pinstate", pin="20261208.1", engine="1.0")
-    assert poll(pinned).version == "20261208.1" and pinned.current.is_critical("o/a") and poll(pinned) is None and pinned.status()["pin"] == "20261208.1"
+    assert poll(pinned).version == "20261208.1" and pinned.current.member("o/a") and poll(pinned) is None and pinned.status()["pin"] == "20261208.1"
 
 
 def test_old_trees_are_pruned_to_a_few(env):

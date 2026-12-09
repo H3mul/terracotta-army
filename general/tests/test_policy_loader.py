@@ -1,22 +1,22 @@
-"""ta-policy-tree 2.2, 2.5, 6.1, 6.5: the tree loader's path rules, per-file errors and schema versions."""
+"""ta-policy-tree 2.2, 2.5, 6.1, 6.5, 10.2: the multi-document loader, kinds by directory, names, remotes and schema versions."""
 
 from __future__ import annotations
 
-import warnings
 from pathlib import Path
 
 import pytest
+import yaml
+from factory import BROKER, repo_doc
 
-from terracotta_general.policy import Policy
 from terracotta_general.policy_tree.loader import TreeError, load_tree
 
-ROOT = "schema: 1\ngate: {defaults: {refs: [ta/**], protected: [$default], force: false, delete: false}}\n"
-GATE = "schema: 1\ntier: gate\n"
+
+def dump(*docs: dict) -> str:
+    return yaml.safe_dump_all(docs)
 
 
-def tree(tmp_path: Path, files: dict[str, str], root: str | None = ROOT) -> Path:
-    if root is not None:
-        (tmp_path / "broker.yaml").write_text(root)
+def tree(tmp_path: Path, files: dict[str, str], broker: str | None = None) -> Path:
+    (tmp_path / "broker.yaml").write_text(dump(BROKER) if broker is None else broker)
     for rel, text in files.items():
         f = tmp_path / "repos" / rel
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -24,80 +24,108 @@ def tree(tmp_path: Path, files: dict[str, str], root: str | None = ROOT) -> Path
     return tmp_path
 
 
-def problems(tmp_path: Path, files: dict[str, str], root: str | None = ROOT) -> list[str]:
+def problems(tmp_path: Path, files: dict[str, str], broker: str | None = None) -> list[str]:
     with pytest.raises(TreeError) as e:
-        load_tree(tree(tmp_path, files, root))
+        load_tree(tree(tmp_path, files, broker))
     return [str(p) for p in e.value.problems]
 
 
-def test_a_clean_tree_loads_and_is_keyed_by_path(tmp_path):
-    t = load_tree(tree(tmp_path, {"o/a.yaml": GATE, "o/.github.yaml": GATE + "repo: o/.github\n", "p-q/b.c.yaml": "schema: 1\ntier: critical\n"}))
-    assert sorted(t.repos) == ["o/.github", "o/a", "p-q/b.c"]
-    assert t.repos["o/a"].tier == "gate"
+A = dump(repo_doc("o/a"))
+
+
+def test_a_clean_tree_loads_and_is_keyed_by_remote_whatever_the_file_names_are(tmp_path):
+    t = load_tree(tree(tmp_path, {"anything.yaml": A, "deep/er/b.yaml": dump(repo_doc("o/.github")), "c.yaml": dump(repo_doc("p-q/b.c"))}))
+    assert sorted(t.repos) == ["o/.github", "o/a", "p-q/b.c"] and t.broker.metadata.name == "default"
+
+
+def test_one_file_may_hold_several_documents(tmp_path):
+    t = load_tree(tree(tmp_path, {"both.yaml": dump(repo_doc("o/a"), repo_doc("o/b"))}))
+    assert sorted(t.repos) == ["o/a", "o/b"]
 
 
 def test_an_empty_repos_dir_or_no_repos_dir_is_a_valid_tree(tmp_path):
     assert load_tree(tree(tmp_path, {})).repos == {}
 
 
-@pytest.mark.parametrize("rel", ["O/a.yaml", "o/A.yaml", "o/a.YAML", "o/a.yml", "o/a.yaml~", "o/.a.yaml.swp", "o/.gitkeep", "o/..yaml", "o/...yaml", "o/a.git.yaml", "a.yaml", "o/x/a.yaml", "o/a b.yaml", "-o/a.yaml"])
-def test_a_path_that_is_not_a_lowercase_repo_file_is_an_error_not_ignored(tmp_path, rel):
-    out = problems(tmp_path, {rel: GATE})
-    assert len(out) == 1 and out[0].startswith(f"repos/{rel}:")
+@pytest.mark.parametrize("rel", ["a.yml", "a.yaml~", ".a.yaml.swp", ".gitkeep", "a.YAML"])
+def test_a_file_that_is_not_yaml_is_an_error_not_ignored(tmp_path, rel):
+    out = problems(tmp_path, {rel: A})
+    assert len(out) == 1 and out[0].startswith(f"repos/{rel}:") and "only `.yaml`" in out[0]
 
 
 def test_a_symlink_is_refused(tmp_path):
-    t = tree(tmp_path, {"o/a.yaml": GATE})
-    (t / "repos/o/b.yaml").symlink_to(t / "repos/o/a.yaml")
-    assert any("symlink" in p for p in problems(tmp_path, {}, None))
+    t = tree(tmp_path, {"a.yaml": A})
+    (t / "repos/b.yaml").symlink_to(t / "repos/a.yaml")
+    assert any("symlink" in p for p in problems(tmp_path, {}, dump(BROKER)))
 
 
-def test_repo_key_must_equal_the_path(tmp_path):
-    assert any("does not match the path 'o/a'" in p for p in problems(tmp_path, {"o/a.yaml": GATE + "repo: o/b\n"}))
-    assert any("lowercase" in p for p in problems(tmp_path, {"o/a.yaml": GATE + "repo: O/a\n"}))
+@pytest.mark.covers("repo-remote", case="refuse")
+@pytest.mark.parametrize("remote", ["octo/a", "github.com/O/a", "gitlab.com/o/a", "github.com/o/*", "github.com/o", "github.com/o/a/b", "github.com/o/a.git", ""])
+def test_repo_must_be_a_lowercase_host_qualified_github_remote(tmp_path, remote):
+    out = problems(tmp_path, {"a.yaml": dump({**repo_doc("o/a"), "repo": remote})})
+    assert any("[repo-remote]" in p for p in out), out
 
 
-def test_every_file_is_reported_with_file_and_key_path_before_anything_else(tmp_path):
+@pytest.mark.covers("repo-once", case="refuse")
+def test_a_remote_is_claimed_once_across_files(tmp_path):
+    out = problems(tmp_path, {"a.yaml": A, "b.yaml": dump({**repo_doc("o/a"), "metadata": {"name": "second"}})})
+    assert any("[repo-once]" in p and "repos/b.yaml" in p for p in out), out
+
+
+@pytest.mark.covers("name-once", case="refuse")
+def test_a_name_is_used_once_per_kind(tmp_path):
+    out = problems(tmp_path, {"a.yaml": A, "b.yaml": dump({**repo_doc("o/b"), "metadata": {"name": "o-a"}})})
+    assert any("[name-once]" in p for p in out), out
+
+
+@pytest.mark.covers("name-grammar", case="refuse")
+@pytest.mark.parametrize("name", ["O-a", "a b", "-a", "", "a/b", "x" * 64])
+def test_a_name_is_lowercase_and_plain(tmp_path, name):
+    out = problems(tmp_path, {"a.yaml": dump({**repo_doc("o/a"), "metadata": {"name": name}})})
+    assert any("metadata.name" in p for p in out), out
+
+
+@pytest.mark.covers("kind-directory", case="refuse")
+def test_a_kind_must_match_its_directory(tmp_path):
+    out = problems(tmp_path, {"a.yaml": dump({**repo_doc("o/a"), "kind": "Broker"})})
+    assert any("[kind-directory]" in p and "expected `Repo`" in p for p in out), out
+    out = problems(tmp_path, {}, dump({**BROKER, "kind": "Repo"}))
+    assert any("[kind-directory]" in p and "broker.yaml" in p for p in out), out
+    out = problems(tmp_path, {}, dump(BROKER, {**BROKER, "metadata": {"name": "two"}}))
+    assert any("2 Broker documents" in p for p in out), out
+    out = problems(tmp_path, {"a.yaml": dump({**repo_doc("o/a"), "kind": "Project"})})
+    assert any("Project" in p for p in out), out
+
+
+def test_every_document_is_reported_with_file_document_index_and_key_path(tmp_path):
+    bad_ref = {**repo_doc("o/a"), "grants": {"push": {"allowed_refs": ["refs/tags/v1"]}}}
     out = problems(tmp_path, {
-        "o/a.yaml": "schema: 1\ntier: gate\nrefs: [refs/tags/v1]\nbogus: 1\n",
-        "o/b.yaml": "schema: 1\ntier: standard\nper_repo_per_day: 0\n",
-        "o/c.yaml": "schema: 1\ntier: wat\n",
-        "o/d.yaml": "schema: 1\ntier: gate\nrefs: [a\nx",
-        "o/e.yaml": "schema: 1\nschema: 1\n",
-        "o/f.yaml": "- a\n- b\n",
-    }, root="schema: 1\n")
+        "a.yaml": dump(repo_doc("o/ok"), bad_ref, {**repo_doc("o/b"), "bogus": 1}),
+        "b.yaml": dump({**repo_doc("o/c"), "grants": {"push": {"limits": {"per_repo_per_day": 0}}}}),
+        "d.yaml": "schema: 1\nkind: Repo\nrepo: [a\nx",
+        "e.yaml": "schema: 1\nschema: 1\n",
+        "f.yaml": "- a\n- b\n",
+        "g.yaml": "",
+    }, broker=dump({"schema": 1, "kind": "Broker", "metadata": {"name": "default"}}))
     text = "\n".join(out)
-    assert "broker.yaml: gate: required key is missing" in text
-    assert "repos/o/a.yaml: refs.0: " in text and "[ref-grammar]" in text
-    assert "repos/o/a.yaml: bogus: unknown key" in text
-    assert "repos/o/b.yaml: per_repo_per_day: " in text
-    assert "repos/o/c.yaml: " in text
-    assert "repos/o/d.yaml: not valid YAML (line " in text
-    assert "duplicate key" in text and "repos/o/f.yaml" in text
-    assert len(out) >= 8
+    assert "broker.yaml: grants: required key is missing" in text and "broker.yaml: notify: required key is missing" in text
+    assert "repos/a.yaml: [1].grants.push.allowed_refs.0: " in text and "[ref-grammar]" in text
+    assert "repos/a.yaml: [2].bogus: unknown key" in text
+    assert "repos/b.yaml: grants.push.limits.per_repo_per_day: " in text
+    assert "repos/d.yaml: not valid YAML (line " in text
+    assert "duplicate key" in text and "repos/f.yaml" in text and "repos/g.yaml: the file holds no document" in text
 
 
 @pytest.mark.covers("schema-version", case="refuse")
-@pytest.mark.parametrize("head", ["", "schema: 2\n", "schema: '1'\n", "schema: true\n", "schema: null\n"])
-def test_a_missing_or_unknown_schema_is_refused_with_its_own_message(tmp_path, head):
-    body = ROOT.removeprefix("schema: 1\n")
-    assert any("[schema-version]" in p for p in problems(tmp_path, {"o/a.yaml": head + "tier: gate\n"}, root=head + body))
+@pytest.mark.parametrize("schema", ["", "schema: 2\n", "schema: '1'\n", "schema: true\n", "schema: null\n"])
+def test_a_missing_or_unknown_schema_is_refused_with_its_own_message(tmp_path, schema):
+    body = "kind: Repo\nmetadata: {name: o-a}\nrepo: github.com/o/a\n"
+    assert any("[schema-version]" in p for p in problems(tmp_path, {"a.yaml": schema + body}))
 
 
 @pytest.mark.covers("schema-version", case="accept")
 def test_schema_one_is_read(tmp_path):
-    load_tree(tree(tmp_path, {"o/a.yaml": GATE}))
-
-
-def test_legacy_keys_are_migrated_inside_the_model_not_by_the_loader():
-    """6.1: `apps:` renames, removed write keys refuse, no raw-dict code outside the model."""
-    with pytest.warns(UserWarning, match="github_apps"):
-        assert Policy.load("apps: {reader: {client_id: r}}").github_apps.reader.client_id == "r"
-    with pytest.raises(ValueError, match=r"write\.allow, write\.max_ttl removed"):
-        Policy.load("write: {allow: [o/a], max_ttl: 1h}")
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-        Policy.load("github_apps: {reader: {client_id: r}}")
+    load_tree(tree(tmp_path, {"a.yaml": A}))
 
 
 @pytest.mark.parametrize("entry", ["stray.txt", "other/f.yaml", ".hidden"])
@@ -106,15 +134,21 @@ def test_an_unknown_top_level_entry_is_an_error(tmp_path, entry):
     f = t / entry
     f.parent.mkdir(parents=True, exist_ok=True)
     f.write_text("x")
-    assert any(p.startswith(entry.split("/")[0] + ": unknown entry") for p in problems(tmp_path, {}, None))
+    assert any(p.startswith(entry.split("/")[0] + ": unknown entry") for p in problems(tmp_path, {}))
 
 
 def test_a_symlinked_repos_dir_or_root_file_is_refused(tmp_path):
     real = tmp_path / "elsewhere"
-    (real / "o").mkdir(parents=True)
-    (real / "o/a.yaml").write_text(GATE)
+    real.mkdir()
+    (real / "a.yaml").write_text(A)
     t = tmp_path / "t"
     t.mkdir()
-    (t / "broker.yaml").write_text(ROOT)
+    (t / "broker.yaml").write_text(dump(BROKER))
     (t / "repos").symlink_to(real)
-    assert any("repos: a symlink" in p for p in problems(t, {}, None))
+    assert any("repos: a symlink" in p for p in problems(t, {}))
+
+
+def test_a_missing_broker_file_is_an_error(tmp_path):
+    (tmp_path / "repos").mkdir()
+    with pytest.raises(TreeError, match="Broker document file is missing"):
+        load_tree(tmp_path)

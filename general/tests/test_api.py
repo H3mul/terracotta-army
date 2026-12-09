@@ -2,6 +2,7 @@ import io
 import json
 
 import pytest
+from factory import policy_set
 from starlette.testclient import TestClient
 
 from terracotta_general import CONTRACT_VERSION
@@ -9,8 +10,6 @@ from terracotta_general.api import admin_app, sandbox_app
 from terracotta_general.audit import AuditLog
 from terracotta_general.broker import Broker
 from terracotta_general.config import Settings
-from terracotta_general.policy import Policy
-from terracotta_general.requests import RequestStore
 
 SANDBOX = "system:serviceaccount:ws:sandbox"
 
@@ -23,7 +22,7 @@ class FakeAuth:
 @pytest.fixture
 def parts():
     buf = io.StringIO()
-    b = Broker(lambda: Policy(), RequestStore(), AuditLog(buf), FakeAuth(), SANDBOX)
+    b = Broker(lambda: policy_set(), AuditLog(buf), FakeAuth(), SANDBOX)
     return b, buf
 
 
@@ -59,10 +58,8 @@ def test_status_requires_auth_and_healthz_does_not(parts):
 
 def test_admin_status(parts):
     b, _ = parts
-    r = b.store.create("o/r", "read", 60)
-    b.store.approve(r.id)
     out = TestClient(admin_app(b)).get("/admin/status").json()
-    assert out["grants"][0]["repo"] == "o/r"
+    assert out["members"] == 0 and out["reads"] == [] and out["notices"] is False
 
 
 def test_settings_require_policy_and_identity():

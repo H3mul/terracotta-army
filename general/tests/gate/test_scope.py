@@ -13,7 +13,7 @@ from terracotta_general.gate.validator import Gate, RefUpdate
 
 from .conftest import git
 
-STORE = Gate(refs=("main", "ta/**"), protected=("$default",), force=False, delete=False, paths=("export/",))
+STORE = Gate(allowed_refs=("main", "ta/**"), denied_refs=(), allow_force=False, allow_delete=False, paths=("export/",))
 
 
 class Repo:
@@ -87,12 +87,12 @@ def test_a_symlink_a_gitlink_and_a_git_component_are_refused_inside_scope(repo):
     assert repo.check(repo.base, repo.commit("export/.github/w.yml")).rule == "special-entry"
 
 
-@pytest.mark.covers("ff-only-protected", case="refuse")
+@pytest.mark.covers("ff-only-default", case="refuse")
 def test_a_protected_ref_must_fast_forward(repo):
     first = repo.commit("export/a")
     git("branch", "-q", "-f", "main", first, cwd=repo.path)
     sibling = repo.commit("export/b", parent=repo.base)
-    assert repo.check(first, sibling).rule == "ff-only-protected"
+    assert repo.check(first, sibling).rule == "ff-only-default"
     assert repo.check(first, repo.commit("export/c", parent=first)).ok
 
 
@@ -101,10 +101,10 @@ def test_force_off_refuses_a_rewrite_of_an_unprotected_branch(repo):
     a = repo.commit("export/a")
     b = repo.commit("export/b", parent=repo.base)
     assert repo.check(a, b, "refs/heads/ta/x").rule == "no-force"
-    assert repo.check(a, b, "refs/heads/ta/x", Gate(refs=("ta/**",), force=True, paths=("export/",))).ok
+    assert repo.check(a, b, "refs/heads/ta/x", Gate(allowed_refs=("ta/**",), allow_force=True, paths=("export/",))).ok
 
 
-@pytest.mark.covers("no-merge-protected", case="refuse")
+@pytest.mark.covers("no-merge-default", case="refuse")
 def test_a_merge_commit_on_a_protected_ref_is_refused_but_allowed_on_a_scoped_branch(repo):
     one, two = repo.commit("export/one"), repo.commit("export/two", parent=repo.base)
     git("checkout", "-q", "--detach", one, cwd=repo.path)
@@ -112,7 +112,7 @@ def test_a_merge_commit_on_a_protected_ref_is_refused_but_allowed_on_a_scoped_br
     merged = git("rev-parse", "HEAD", cwd=repo.path).stdout.strip()
     git("branch", "-q", "-f", "main", one, cwd=repo.path)
     repo.rest()
-    assert repo.check(one, merged).rule == "no-merge-protected"
+    assert repo.check(one, merged).rule == "no-merge-default"
     assert repo.check("0" * 40, merged, "refs/heads/ta/m").ok
 
 

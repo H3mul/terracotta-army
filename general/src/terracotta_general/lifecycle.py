@@ -1,9 +1,9 @@
 """The policy in force, and the emergency-stop flag.
 
-The mounted policy file is `ta-policy`'s `broker.yaml`: a merge there is the approval, so a valid
-file is applied as soon as `reload()` sees it. The last applied policy (with the stop flag) is kept
-in a small state file so it survives a restart, and an invalid file never replaces it. A broker with
-no state and no valid file denies everything.
+The policy is `ta-policy`'s tree: a release (the normal source) or a mounted directory. A merge there is the approval, so a valid
+tree is applied as soon as `reload()` sees it, and an invalid one never replaces the one in force. The state file keeps the stop flag
+and the suspended installations across a restart; a release is re-verified from its own state volume. A broker with no valid
+policy denies everything.
 """
 
 from __future__ import annotations
@@ -15,11 +15,11 @@ import pathlib
 import time
 from collections.abc import Callable
 
-from terracotta_general.policy import Policy, PolicyView
+from terracotta_general.policy_tree.policyset import PolicySet
 from terracotta_general.policy_tree.source import Applied, PolicySource
 
 
-def digest(p: PolicyView) -> str:
+def digest(p: PolicySet) -> str:
     """Of the parsed policy, so comments and formatting changes are not a change. A release is named by its version."""
     return p.version() or hashlib.sha256(p.model_dump_json().encode()).hexdigest()[:12]
 
@@ -37,29 +37,25 @@ class Lifecycle:
         self.suspended: list[int] = []  # installations `stop` suspended, so `resume` undoes only those
         try:
             saved = json.loads(self._path.read_text())
-            text, self.stopped = saved["policy"], bool(saved["stopped"])
+            self.stopped = bool(saved["stopped"])
             self.suspended = [int(i) for i in saved.get("suspended", [])]
         except FileNotFoundError:
-            text, self.stopped = "{}", False
+            self.stopped = False
         except (ValueError, KeyError, TypeError) as e:  # corrupt state is not silently reset
             raise SystemExit(f"state file {self._path} is unreadable: {e}") from None
-        self.active: PolicyView
-        if source is not None:  # the saved text is a single-file policy; a release is re-verified from the state volume instead
-            self.active, self._active_text = Policy(), "{}"
+        self.active: PolicySet = PolicySet.deny_all()
+        if source is not None:  # a release is re-verified from the state volume
             if source.start():
                 self._take(source.applied)
             else:
                 self.invalid = (self._clock(), source.error or "no policy yet")
             return
         try:
-            self.active, self._active_text = Policy.load(text), text
-        except (ValueError, TypeError) as e:
-            # A policy saved by an older release can use keys this one removed. It is only a restart
-            # fallback, so deny everything (the stop flag is kept) until `reload()` reads the file.
-            self.active, self._active_text = Policy(), "{}"
-            self.invalid = (self._clock(), f"saved policy no longer loads: {str(e).splitlines()[0]}")
+            self.active = PolicySet.load(self._file)
+        except (OSError, ValueError) as e:  # a tree that does not load: deny everything until `reload()` reads a good one
+            self.invalid = (self._clock(), str(e).splitlines()[0])
 
-    def policy(self) -> PolicyView:
+    def policy(self) -> PolicySet:
         return self.active
 
     def _take(self, a: Applied | None) -> None:
@@ -67,7 +63,7 @@ class Lifecycle:
         a.set.release = a.version
         self.active, self._seen = a.set, a
 
-    def _reload_source(self) -> PolicyView | None:
+    def _reload_source(self) -> PolicySet | None:
         src = self._source
         assert src is not None
         a = src.applied
@@ -83,27 +79,25 @@ class Lifecycle:
         self.pending = True
         return old
 
-    def reload(self) -> PolicyView | None:
-        """Apply the policy file if it parses and differs; return the replaced policy, else None.
+    def reload(self) -> PolicySet | None:
+        """Apply the policy tree if it loads and differs; return the replaced policy, else None.
 
-        An unreadable or invalid file keeps the last good policy and sets `invalid` (cleared by the
+        An unreadable or invalid tree keeps the last good policy and sets `invalid` (cleared by the
         next good read). From a source, "the file" is the source's last good release.
         """
         if self._source is not None:
             return self._reload_source()
         try:
-            text = self._file.read_text()
-            new = Policy.load(text)
-        except (OSError, ValueError) as e:  # pydantic's ValidationError is a ValueError
+            new = PolicySet.load(self._file)
+        except (OSError, ValueError) as e:  # a TreeError is a ValueError
             self.invalid = self.invalid or (self._clock(), str(e).splitlines()[0])
             return None
         self.invalid = None
         if digest(new) == digest(self.active):
             return None
-        old, self.active, self._active_text = self.active, new, text
+        old, self.active = self.active, new
         self.applied_at = self._clock()
         self.pending = True
-        self._try_save()  # in force either way; a failed save only costs the restart fallback
         return old
 
     def set_stopped(self, stopped: bool) -> bool:
@@ -125,5 +119,5 @@ class Lifecycle:
     def _save(self) -> None:
         tmp = self._path.with_suffix(".tmp")
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps({"policy": self._active_text, "stopped": self.stopped, "suspended": self.suspended}))
+        tmp.write_text(json.dumps({"stopped": self.stopped, "suspended": self.suspended}))
         os.replace(tmp, self._path)

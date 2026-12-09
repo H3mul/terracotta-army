@@ -4,11 +4,11 @@ Seeded, so a failure reproduces. Properties, not examples: no input may crash a 
 token for a repo the policy does not allow.
 """
 
-import asyncio
 import io
 import random
 
 import pytest
+from factory import policy_set
 from fake_github import FakeGitHub, new_keypair
 from starlette.testclient import TestClient
 
@@ -17,15 +17,12 @@ from terracotta_general.api import admin_app, sandbox_app
 from terracotta_general.audit import AuditLog
 from terracotta_general.broker import Broker
 from terracotta_general.github import App
-from terracotta_general.grants import Grants
-from terracotta_general.policy import Policy, parse_ttl
+from terracotta_general.policy import parse_ttl
 from terracotta_general.repo import parse_repo
-from terracotta_general.requests import RequestStore
-from terracotta_general.standing import StandingRead
 
 PRIV, PUB = new_keypair()
 SANDBOX = "system:serviceaccount:ws:sandbox"
-POLICY = Policy.load('read: {standing: {allow: ["octo/mine"], deny: ["octo/secret"]}, adhoc: {allow: ["octo/*"]}}')
+POLICY = policy_set(**{"octo/mine": {}, "octo/other": {"grants": {"read": {"enabled": False}}}})
 H = {"X-Contract-Version": str(CONTRACT_VERSION), "Authorization": "Bearer good"}
 ALPHABET = ["a", "b", "o", "c", "t", "m", "i", "n", "e", "0", "9", "/", "/", ".", "..", "-", "_", "%2e", "%2f", "\\",
             "\x00", "\n", " ", "é", "𝕩", "@", ":", "*", "?", "octo", "mine", "secret", ".git", "https://", "\u202e"]
@@ -42,12 +39,12 @@ class Auth:
 
 @pytest.fixture(scope="module")
 def client():
+    from terracotta_general.ledger import Ledger
+    from terracotta_general.reads import ReadTokens
     fake = FakeGitHub(PUB, {1: ("octo", ["mine", "other", "secret"])})
     app = App(fake.client_id, PRIV, fake.client())
-    store, audit = RequestStore(), AuditLog(io.StringIO())
-    b = Broker(lambda: POLICY, store, audit, Auth(), SANDBOX, StandingRead(app, lambda: POLICY, audit),
-               Grants(app, store, lambda: POLICY, audit))
-    asyncio.run(b.standing.refresh())
+    audit = AuditLog(io.StringIO())
+    b = Broker(lambda: POLICY, audit, Auth(), SANDBOX, ReadTokens(app, lambda: POLICY, audit, Ledger(None, app, audit)))
     return TestClient(sandbox_app(b), raise_server_exceptions=True), TestClient(admin_app(b))
 
 
@@ -102,35 +99,34 @@ def test_parse_repo_and_parse_ttl_never_raise_anything_but_valueerror():
             assert out and (fn is parse_ttl or "/" in out and ".." not in out and not out.endswith(".git"))
 
 
-def test_policy_decide_is_total_and_deny_always_wins():
+def test_policy_decide_is_total_and_membership_always_decides():
     rng = random.Random(7)
-    pol = Policy.load('read: {standing: {allow: ["*/*"], deny: ["octo/secret*"]}, adhoc: {allow: ["*/*"]}}\n'
-                      'write: {deny: ["octo/secret*"], push: {allow: ["octo/secret", "octo/ok"]}}')
     for _ in range(2000):
         repo = junk(rng, 8)
-        for d in (pol.decide(repo, "standing"), pol.decide(repo, "read"), pol.push_eligible(repo)):
+        for d in (POLICY.decide_read(repo), POLICY.gate_eligible(repo)):
             assert isinstance(d.allowed, bool) and d.reason
-            if repo.lower().startswith("octo/secret"):
-                assert not d.allowed
+            if repo.lower() not in ("octo/mine", "octo/other"):
+                assert not d.allowed  # no document, no access
+    assert not POLICY.decide_read("octo/other").allowed and POLICY.gate_eligible("octo/other").allowed
 
 
 @pytest.mark.parametrize("text", [
-    "read: {nonsense: 1}", "read: 5", "write: {max_ttl: 3d}", "write: {allow: [a/b]}",
-    "- a\n- b", "read: {standing: {allow: [1, 2]}}", "!!python/object/apply:os.system ['id']", "{{{{",
-    "write: {permissions: 7}", "write: {push: {allow: ['octo/*']}}", "write: {push: {allow: ['*/*']}}", "write: {push: {allow: ['a']}}", "read: {adhoc: {max_ttl: 0s}}",
+    "- a\n- b", "!!python/object/apply:os.system ['id']", "{{{{", "schema: 1", "schema: 1\nkind: Nope\nmetadata: {name: x}",
+    "schema: 1\nkind: Repo\nmetadata: {name: x}\nrepo: github.com/octo/*", "schema: 1\nkind: Repo\nmetadata: {name: x}\nrepo: octo/x",
+    "schema: 1\nkind: Repo\nmetadata: {name: X}\nrepo: github.com/octo/x", "schema: 1\nkind: Repo\nmetadata: {name: x}\nrepo: github.com/octo/x\nextra: 1",
 ])
-def test_bad_policies_are_rejected_not_executed(text):
+def test_bad_policies_are_rejected_not_executed(text, tmp_path):
+    from factory import write_tree
+
+    from terracotta_general.policy_tree import PolicySet
+    write_tree(tmp_path)
+    (tmp_path / "repos" / "bad.yaml").write_text(text)
     with pytest.raises(Exception) as e:
-        Policy.load(text)
+        PolicySet.load(tmp_path)
     assert not isinstance(e.value, (SystemExit, KeyboardInterrupt, MemoryError))
 
 
-@pytest.mark.parametrize("body", [{}, {"repo": 5}, {"repo": "../x"}, {"repo": "octo/mine", "ttl": "forever"},
-                                  {"repo": "octo/other", "ttl": "forever"}, {"repo": "octo/other", "ttl": 5}])
-def test_admin_grant_rejects_bad_input_without_a_crash(client, body):
+@pytest.mark.parametrize("body", [{}, {"repo": 5}, {"repo": "../x"}, {"repo": "octo/mine", "ttl": "forever"}])
+def test_removed_admin_routes_answer_404_not_a_crash(client, body):
     _, adm = client
-    try:
-        r = adm.post("/admin/grant", json={"level": "read", **body})
-    except (KeyError, ValueError, TypeError, AttributeError):
-        pytest.fail(f"admin grant crashed on {body}")
-    assert r.status_code in (400, 403, 409, 422, 501)
+    assert adm.post("/admin/grant", json={"level": "read", **body}).status_code in (404, 405)

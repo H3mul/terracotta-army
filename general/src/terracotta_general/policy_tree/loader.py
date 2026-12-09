@@ -1,31 +1,26 @@
-"""Load a policy tree from a directory (ta-policy-tree T1, T7).
+"""Load a policy tree from a directory (ta-policy-tree T1, T7, T11).
 
-`<dir>/broker.yaml` is the root; `<dir>/repos/<owner>/<repo>.yaml` is one repo, lowercase, nothing else under `repos/`.
-Every file is checked on its own and all file problems are reported together; global invariants run only on a clean tree (2.3).
+`<dir>/broker.yaml` holds the one `Broker` document; every `*.yaml` under `<dir>/repos/` holds one or more `Repo` documents
+(`---` separated), file names free. Each document is checked on its own and all problems are reported together; the invariants
+that span documents (`name-once`, `repo-once`, then the set's own) run only on a clean tree (2.3).
 """
 
 from __future__ import annotations
 
-import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
 from terracotta_general.policy import _UniqueKeys
-from terracotta_general.policy_tree.models import RepoFile, Root
-
-OWNER = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?")
-STEM = re.compile(r"[a-z0-9._-]+")  # GitHub repo-name characters; a leading dot is allowed (`.github`)
-_REPO = TypeAdapter(RepoFile)
-KNOWN = {"broker.yaml", "repos"}  # grows when another kind (projects, workflows, ...) gets a model
+from terracotta_general.policy_tree.models import KINDS, Broker, Document, Repo, path
 
 
 @dataclass(frozen=True)
 class Problem:
     file: str  # path relative to the tree
-    key: str  # dotted key path inside the file, "" for the file itself
+    key: str  # dotted key path inside the file, `[n]`-prefixed in a file of several documents; "" for the file itself
     msg: str
 
     def __str__(self) -> str:
@@ -40,103 +35,99 @@ class TreeError(ValueError):
 
 @dataclass(frozen=True)
 class Tree:
-    root: Root
-    repos: dict[str, RepoFile]  # keyed by lowercase `owner/repo`, from the path
+    broker: Broker
+    repos: dict[str, Repo]  # keyed by `owner/name` (lowercase), from the document's `repo`
 
 
-def _read(path: Path, rel: str) -> tuple[object, list[Problem]]:
+def _read(path: Path, rel: str) -> tuple[list[object], list[Problem]]:
     try:
-        return yaml.load(path.read_text(encoding="utf-8"), _UniqueKeys) or {}, []
+        return list(yaml.load_all(path.read_text(encoding="utf-8"), _UniqueKeys)), []
     except yaml.YAMLError as e:
         mark = getattr(e, "problem_mark", None)
         where = f" (line {mark.line + 1})" if mark else ""
-        return None, [Problem(rel, "", f"not valid YAML{where}: {str(getattr(e, 'problem', None) or e).splitlines()[0]}")]
+        return [], [Problem(rel, "", f"not valid YAML{where}: {str(getattr(e, 'problem', None) or e).splitlines()[0]}")]
     except (ValueError, UnicodeDecodeError) as e:  # duplicate key, bad bytes
-        return None, [Problem(rel, "", str(e))]
+        return [], [Problem(rel, "", str(e))]
 
 
-def _problems(rel: str, e: ValidationError, tier_tag: bool) -> list[Problem]:
+def _problems(rel: str, prefix: str, e: ValidationError) -> list[Problem]:
     out = []
     for err in e.errors():
-        loc = list(err["loc"])
-        if tier_tag and loc and loc[0] in ("gate", "standard", "critical", "policy"):
-            loc = loc[1:]  # the discriminated-union tag is not a key
         msg = err["msg"].removeprefix("Value error, ")
         if err["type"] == "extra_forbidden":
             msg = "unknown key"
         elif err["type"] == "missing":
             msg = "required key is missing"
-        out.append(Problem(rel, ".".join(map(str, loc)), msg))
+        out.append(Problem(rel, prefix + ".".join(map(str, err["loc"])), msg))
     return out
 
 
-def _check_path(rel: Path, p: Path) -> str | None:
-    """T1: the path is the identity. None if `rel` (relative to repos/) is a valid repo file path, else why not."""
-    if p.is_symlink():
-        return "a symlink is not allowed in a policy tree"
-    if len(rel.parts) != 2:
-        return "a repo file lives at repos/<owner>/<repo>.yaml, no deeper or shallower"
-    owner, name = rel.parts
-    if str(rel) != str(rel).lower():
-        return "the path must be lowercase (the path is the repo's identity)"
-    if not name.endswith(".yaml"):
-        return "only `.yaml` files are read (editor and backup files are not ignored: remove it)"
-    stem = name.removesuffix(".yaml")
-    if not OWNER.fullmatch(owner):
-        return f"{owner!r} is not a GitHub owner name"
-    if stem in (".", "..") or not STEM.fullmatch(stem) or stem.endswith(".git"):
-        return f"{stem!r} is not a repo name"
-    return None
+def _documents(path: Path, rel: str, kind: str) -> tuple[list[Document], list[Problem]]:
+    """Every document in one file, parsed as the `kind` that belongs in it (T11: the directory decides)."""
+    raw, problems = _read(path, rel)
+    docs: list[Document] = []
+    for i, data in enumerate(raw):
+        prefix = f"[{i}]." if len(raw) > 1 else ""
+        if not isinstance(data, dict):
+            problems.append(Problem(rel, prefix.rstrip("."), "a document is a mapping with `schema`, `kind` and `metadata`"))
+        elif data.get("kind") != kind:  # policy-key: the loader dispatches on `kind` before any model parses the document
+            problems.append(Problem(rel, prefix + "kind", f"expected `{kind}` here, got {data.get('kind')!r}: a document's kind must match its directory [kind-directory]"))  # policy-key: same
+        else:
+            try:
+                docs.append(KINDS[kind].model.model_validate(data))
+            except ValidationError as e:
+                problems += _problems(rel, prefix, e)
+    if not raw and not problems:
+        problems.append(Problem(rel, "", "the file holds no document"))
+    return docs, problems
 
 
 def load_tree(directory: str | Path) -> Tree:
     """Load and check every file. Raises `TreeError` listing every per-file problem found."""
     base = Path(directory)
     problems: list[Problem] = []
-    root: Root | None = None
-    repos: dict[str, RepoFile] = {}
-
+    known = {k.place for k in KINDS.values()} | {a for k in KINDS.values() for a in k.attachments}
     for p in sorted(base.iterdir()) if base.is_dir() else []:
-        if p.name not in KNOWN or p.is_symlink():  # an entry nobody reads is a typo or a smuggled file, not something to ship in a release
-            problems.append(Problem(p.name, "", "a symlink is not allowed in a policy tree" if p.is_symlink() else f"unknown entry: a policy tree holds only {', '.join(sorted(KNOWN))}"))
+        if p.name not in known or p.is_symlink():  # an entry nobody reads is a typo or a smuggled file, not something to ship in a release
+            problems.append(Problem(p.name, "", "a symlink is not allowed in a policy tree" if p.is_symlink() else f"unknown entry: a policy tree holds only {', '.join(sorted(known))}"))
+
+    brokers: list[Broker] = []
     rp = base / "broker.yaml"
     if rp.is_symlink():
         pass  # reported above
     elif not rp.is_file():
-        problems.append(Problem("broker.yaml", "", "the root file is missing"))
+        problems.append(Problem("broker.yaml", "", "the Broker document file is missing"))
     else:
-        data, errs = _read(rp, "broker.yaml")
+        docs, errs = _documents(rp, "broker.yaml", "Broker")
         problems += errs
-        if not errs:
-            try:
-                root = Root.model_validate(data)
-            except ValidationError as e:
-                problems += _problems("broker.yaml", e, False)
+        brokers = [d for d in docs if isinstance(d, Broker)]
+        if not errs and len(brokers) != 1:
+            problems.append(Problem("broker.yaml", "", f"holds {len(brokers)} Broker documents: there is exactly one [kind-directory]"))
 
+    repos: dict[str, Repo] = {}
+    names: dict[str, str] = {}
     rdir = base / "repos"
     for p in sorted(rdir.rglob("*") if rdir.is_dir() and not rdir.is_symlink() else []):
         if p.is_dir() and not p.is_symlink():
             continue  # its files are checked; an empty directory is harmless
-        rel = p.relative_to(rdir)
-        shown = f"repos/{rel}"
-        if (why := _check_path(rel, p)):
-            problems.append(Problem(shown, "", why))
+        shown = f"repos/{p.relative_to(rdir)}"
+        if p.is_symlink():
+            problems.append(Problem(shown, "", "a symlink is not allowed in a policy tree"))
             continue
-        name = f"{rel.parts[0]}/{rel.parts[1].removesuffix('.yaml')}"
-        data, errs = _read(p, shown)
+        if p.suffix != ".yaml":
+            problems.append(Problem(shown, "", "only `.yaml` files are read (editor and backup files are not ignored: remove it)"))
+            continue
+        docs, errs = _documents(p, shown, "Repo")
         problems += errs
-        if errs:
-            continue
-        try:
-            repo = _REPO.validate_python(data)
-        except ValidationError as e:
-            problems += _problems(shown, e, True)
-            continue
-        if repo.repo is not None and repo.repo != name:
-            problems.append(Problem(shown, "repo", f"{repo.repo!r} does not match the path {name!r}: remove the key or fix the path"))
-            continue
-        repos[name] = repo
+        for d in docs:
+            assert isinstance(d, Repo)
+            if (first := names.get(d.metadata.name)) is not None:
+                problems.append(Problem(shown, path(Repo, "metadata.name"), f"{d.metadata.name!r} is already a Repo in {first} [name-once]"))
+            elif d.key in repos:
+                problems.append(Problem(shown, "repo", f"{d.repo!r} is already claimed by {repos[d.key].metadata.name!r} [repo-once]"))
+            else:
+                names[d.metadata.name], repos[d.key] = shown, d
 
-    if problems or root is None:
+    if problems or not brokers:
         raise TreeError(problems)
-    return Tree(root, repos)
+    return Tree(brokers[0], repos)

@@ -10,8 +10,8 @@ def collect():
 
 def test_original_command_is_split_without_a_shell():
     seen, d = collect()
-    assert main(d, env={"SSH_ORIGINAL_COMMAND": 'grant read "octo/my repo" 30m'}) == 0
-    assert seen == [["grant", "read", "octo/my repo", "30m"]]
+    assert main(d, env={"SSH_ORIGINAL_COMMAND": 'check "octo/my repo"'}) == 0
+    assert seen == [["check", "octo/my repo"]]
 
 
 def test_only_operator_commands_are_dispatched():
@@ -23,14 +23,14 @@ def test_only_operator_commands_are_dispatched():
 
 def test_unbalanced_quote_is_a_usage_error_not_a_crash():
     seen, d = collect()
-    assert run_line('grant read "oops', d) == 2 and seen == []
+    assert run_line('check "oops', d) == 2 and seen == []
 
 
 def test_interactive_prompt_loop():
     seen, d = collect()
-    stdin = io.StringIO("status\nhelp\n\ngrant read o/r\nexit\nstatus\n")
+    stdin = io.StringIO("status\nhelp\n\ncheck o/r\nexit\nstatus\n")
     assert main(d, env={}, stdin=stdin) == 0
-    assert seen == [["status"], ["grant", "read", "o/r"]]  # nothing after exit
+    assert seen == [["status"], ["check", "o/r"]]  # nothing after exit
 
 
 def test_exit_code_of_last_failing_command_is_kept_in_prompt():

@@ -14,18 +14,19 @@ import ast
 import re
 from pathlib import Path
 
-from terracotta_general.policy import Policy
-from terracotta_general.policy_tree.models import Root, key_paths, vocabulary
+from terracotta_general.policy_tree.models import Broker, Repo, key_paths, vocabulary
 
 SRC = Path(__file__).resolve().parents[2] / "general/src/terracotta_general"
-# The models themselves, and the legacy reader/migrator that must name old keys, may spell them.
-ALLOWED = {"policy.py", "policy_tree/models.py", "policy_tree/migrate.py"}
+# The models themselves may spell them.
+ALLOWED = {"policy.py", "policy_tree/models.py"}
+# `annotations` are notes for people and tools (T11): nothing may branch on them, so only the models and the operator display name them.
+DISPLAY = {"cli.py"}
 RAW_NAMES = {"data", "raw", "cfg", "doc", "toml"}
 MARK = re.compile(r"#\s*policy-key:")
 
 
 def key_sets() -> tuple[set[str], set[str]]:
-    keys = {k.split(".", 1)[1] for k in vocabulary()["key"] if "." in k} | set(key_paths(Policy)) | set(key_paths(Root))
+    keys = {k.split(".", 1)[1] for k in vocabulary()["key"] if "." in k} | set(key_paths(Broker)) | set(key_paths(Repo))
     return {k for k in keys if "." in k}, {k.rsplit(".", 1)[-1] for k in keys}
 
 
@@ -67,9 +68,28 @@ def test_no_hand_spelled_policy_keys_outside_the_models():
     assert not found, "\n" + "\n".join(found)
 
 
+def annotation_reads(path: Path, text: str) -> list[str]:
+    """T11: an enforcement module (anything but the models and the display) may not read `.annotations` or `["annotations"]`."""
+    out = []
+    for n in ast.walk(ast.parse(text)):
+        if (isinstance(n, ast.Attribute) and n.attr == "annotations") or (isinstance(n, ast.Constant) and n.value == "annotations"):
+            out.append(f"{path}:{n.lineno}: `annotations` read: they are notes, never decisive (T11)")
+    return out
+
+
+def test_no_enforcement_module_reads_annotations():
+    found = []
+    for f in sorted(SRC.rglob("*.py")):
+        rel = f.relative_to(SRC).as_posix()
+        if rel not in ALLOWED | DISPLAY:
+            found += annotation_reads(Path(rel), f.read_text())
+    assert not found, "\n" + "\n".join(found)
+    assert len(annotation_reads(Path("m.py"), "x = repo.metadata.annotations\ny = doc['annotations']\nz = 1\n")) == 2  # the lint catches what it is for
+
+
 def test_the_lint_catches_what_it_is_for():
     dotted, leaves = key_sets()
-    bad = 'msg = "put write.push.allow in the policy"\nx = data.get("write")\ny = raw["deny"]\nok = path(Policy, "write.push.allow")\nz = other.get("write")\nm = "write.push.allow"  # policy-key: legacy\n'
+    bad = 'msg = "put grants.push.allowed_refs in the policy"\nx = data.get("grants")\ny = raw["notify"]\nok = path(Broker, "grants.push.allowed_refs")\nz = other.get("grants")\nm = "grants.push.allowed_refs"  # policy-key: legacy\n'
     out = problems(Path("m.py"), bad, dotted, leaves)
-    assert len(out) == 3 and "write.push.allow" in out[0] and "'write'" in out[1] and "'deny'" in out[2], out
-    assert problems(Path("m.py"), '"""write.push.allow in a docstring is prose."""\n', dotted, leaves) == []
+    assert len(out) == 3 and "grants.push.allowed_refs" in out[0] and "'grants'" in out[1] and "'notify'" in out[2], out
+    assert problems(Path("m.py"), '"""grants.push.allowed_refs in a docstring is prose."""\n', dotted, leaves) == []

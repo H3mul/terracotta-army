@@ -12,7 +12,7 @@ from terracotta_general.gate.validator import Gate
 
 from .conftest import git
 
-STORE = Gate(refs=("main", "ta/**"), protected=("$default",), force=False, delete=False, paths=("export/",))
+STORE = Gate(allowed_refs=("main", "ta/**"), denied_refs=(), allow_force=False, allow_delete=False, paths=("export/",))
 pytestmark = pytest.mark.gate_policy(STORE)
 
 
@@ -46,7 +46,7 @@ def head(g) -> str:
 
 # --- the store case -------------------------------------------------------------------------------------------------
 
-@pytest.mark.covers("path-scope", "protected-ref", "ff-only-protected", case="accept")
+@pytest.mark.covers("path-scope", "ff-only-default", case="accept")
 @pytest.mark.covers("gate-push")
 def test_main_push_touching_only_the_export_folder_is_accepted(gate):
     sha = put(gate, "export/index.json", "{}")
@@ -54,14 +54,14 @@ def test_main_push_touching_only_the_export_folder_is_accepted(gate):
     assert r.returncode == 0, r.stderr
     assert head(gate) == sha
     (rec,) = gate.events("gate-push")
-    assert rec["entry"] == "main" and rec["widened"] == 1               # the base profile (`ta/**`) would have refused it
+    assert rec["entry"] == "main"
 
 
-def test_a_ta_push_is_not_widened(gate):
+def test_a_ta_push_names_its_entry(gate):
     put(gate, "export/a.json")
     assert gate.push("HEAD:refs/heads/ta/x").returncode == 0
     (rec,) = gate.events("gate-push")
-    assert rec["entry"] == "ta/**" and rec["widened"] == 0
+    assert rec["entry"] == "ta/**"
 
 
 @pytest.mark.covers("path-scope", case="refuse")
@@ -76,7 +76,7 @@ def test_a_prefix_lookalike_is_out_of_scope(gate):
     refused(gate, gate.push("HEAD:refs/heads/main"), "path-scope")
 
 
-@pytest.mark.covers("ff-only-protected", case="refuse")
+@pytest.mark.covers("ff-only-default", case="refuse")
 def test_a_force_push_to_main_is_refused(gate):
     before = head(gate)
     put(gate, "export/a")
@@ -85,12 +85,12 @@ def test_a_force_push_to_main_is_refused(gate):
     git("reset", "-q", "--hard", before, cwd=gate.ws)
     put(gate, "export/b")
     r = gate.push("HEAD:refs/heads/main", "--force")
-    assert r.returncode != 0 and gate.events("gate-refused")[0]["reason"] == "ff-only-protected"
+    assert r.returncode != 0 and gate.events("gate-refused")[0]["reason"] == "ff-only-default"
 
 
-@pytest.mark.covers("no-delete-protected", case="refuse")
+@pytest.mark.covers("no-delete-default", case="refuse")
 def test_deleting_main_is_refused(gate):
-    refused(gate, gate.push(":refs/heads/main"), "no-delete-protected", "refs/heads/main")
+    refused(gate, gate.push(":refs/heads/main"), "no-delete-default", "refs/heads/main")
 
 
 @pytest.mark.covers("no-tags", case="refuse")
@@ -99,24 +99,24 @@ def test_a_tag_is_refused(gate):
     refused(gate, gate.push("HEAD:refs/tags/v1"), "no-tags")
 
 
-@pytest.mark.covers("no-merge-protected", case="refuse")
+@pytest.mark.covers("no-merge-default", case="refuse")
 def test_a_merge_commit_to_main_is_refused_even_inside_scope(gate):
     put(gate, "export/one", cwd=gate.ws)
     git("checkout", "-q", "-b", "side", "HEAD~1", cwd=gate.ws)
     put(gate, "export/two")
     git("checkout", "-q", "main", cwd=gate.ws)
     git("merge", "-q", "--no-ff", "-m", "m", "side", cwd=gate.ws)
-    refused(gate, gate.push("HEAD:refs/heads/main"), "no-merge-protected", "refs/heads/main")
+    refused(gate, gate.push("HEAD:refs/heads/main"), "no-merge-default", "refs/heads/main")
 
 
-@pytest.mark.covers("no-merge-protected", case="refuse")
+@pytest.mark.covers("no-merge-default", case="refuse")
 def test_a_merge_that_brings_in_other_paths_is_refused_on_main(gate):
     git("checkout", "-q", "-b", "side", cwd=gate.ws)
     put(gate, "other/x")
     git("checkout", "-q", "main", cwd=gate.ws)
     git("merge", "-q", "--no-ff", "-m", "m", "side", cwd=gate.ws)
     r = gate.push("HEAD:refs/heads/main")
-    assert r.returncode != 0 and gate.events("gate-refused")[0]["reason"] in ("no-merge-protected", "path-scope")
+    assert r.returncode != 0 and gate.events("gate-refused")[0]["reason"] in ("no-merge-default", "path-scope")
     assert head(gate) == git("rev-parse", "main", cwd=gate.seed).stdout.strip()
 
 
@@ -316,11 +316,19 @@ def test_the_gate_builds_the_refspec_itself_from_validated_refs(old, new, delete
     assert args == ("push", "--quiet", "--atomic", lease, "REMOTE", ":refs/heads/main" if deletes else f"{new}:refs/heads/main")
 
 
-@pytest.mark.covers("protected-ref", case="refuse")
-@pytest.mark.gate_policy(Gate(refs=("ta/**", "release/**"), protected=("release/**",), paths=("export/",)))
-def test_a_glob_never_opens_a_protected_ref(gate):
+@pytest.mark.covers("denied-ref", case="refuse")
+@pytest.mark.gate_policy(Gate(allowed_refs=("ta/**", "release/**"), denied_refs=("release/**",), paths=("export/",)))
+def test_a_denied_ref_is_refused_though_a_glob_allows_it(gate):
     put(gate, "export/a")
-    refused(gate, gate.push("HEAD:refs/heads/release/1"), "protected-ref")
+    refused(gate, gate.push("HEAD:refs/heads/release/1"), "denied-ref")
+
+
+@pytest.mark.covers("default-needs-paths", case="refuse")
+@pytest.mark.gate_policy(Gate(allowed_refs=("ta/**", "$default"), denied_refs=()))
+def test_the_default_branch_opens_only_with_a_path_scope(gate):
+    put(gate, "export/a")
+    refused(gate, gate.push("HEAD:refs/heads/main"), "default-needs-paths", "refs/heads/main")
+    assert gate.push("HEAD:refs/heads/ta/x").returncode == 0  # the rest of the repo is unaffected
 
 
 @pytest.mark.covers("no-delete", case="refuse")

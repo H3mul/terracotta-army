@@ -22,7 +22,7 @@ from terracotta_general.audit import AuditLog
 from terracotta_general.gate.gitrun import Result, config_env, git
 from terracotta_general.gate.scope import check_scope
 from terracotta_general.gate.upstream import Upstream
-from terracotta_general.gate.validator import DEFAULT_TOKEN, Gate, RefUpdate, check, matches_ref
+from terracotta_general.gate.validator import Gate, RefUpdate, check
 
 MAX_PUSH = 256 * 1024 * 1024
 SCOPE_TIMEOUT = 120.0
@@ -39,12 +39,9 @@ def install_hooks(root: Path) -> Path:
 
 
 class Receive:
-    def __init__(self, upstream: Upstream, audit: AuditLog, hooks: Path, namespace: Callable[[], str] = lambda: "ta/**",
-                 max_push: int = MAX_PUSH, gate_for: Callable[[str], Gate] | None = None):
-        """`namespace` is the base profile: a push to a ref outside it is marked `widened` in the audit record.
-        `gate_for(repo)` is the repo's resolved gate policy (G16); without it the base profile alone applies."""
-        self._up, self._audit, self._hooks, self._ns, self._max = upstream, audit, hooks, namespace, max_push
-        self._gate_for = gate_for or (lambda _repo: Gate.namespace(self._ns()))
+    def __init__(self, upstream: Upstream, audit: AuditLog, hooks: Path, gate_for: Callable[[str], Gate], max_push: int = MAX_PUSH):
+        """`gate_for(repo)` is the repo's resolved gate policy (G16)."""
+        self._up, self._audit, self._hooks, self._max, self._gate_for = upstream, audit, hooks, max_push, gate_for
         self.pushed: dict[tuple[str, str], float] = {}  # (repo, branch) -> when the gate last pushed it (G7); lost on restart
 
     def gate(self, repo: str) -> Gate:
@@ -55,8 +52,7 @@ class Receive:
         if reason:
             f["reason"] = reason[:200]  # a refusal: the rule id
         if entries is not None and (entry := entries.get(u.ref)):
-            f["entry"] = entry[:200]  # the gate policy's `refs` entry that let the ref through
-            f["widened"] = int(not matches_ref(self._ns(), u.ref.removeprefix("refs/heads/")))  # 1: the base profile would have refused it (G16)
+            f["entry"] = entry[:200]  # the policy's `allowed_refs` entry that let the ref through
         self._audit.write(event, **f)
 
     async def advertise(self, cache_dir: Path) -> bytes:
@@ -93,7 +89,7 @@ class Receive:
     async def _decide(self, repo: str, cache_dir: Path, msg: dict[str, Any], caller: str) -> dict[str, Any]:
         updates = [RefUpdate(o, n, r) for o, n, r in msg["cmds"]]
         gate = self._gate_for(repo)
-        default = await self._up.default_branch(repo) if DEFAULT_TOKEN in gate.protected or gate.paths is not None else None
+        default = await self._up.default_branch(repo)
         verdict = check(updates, gate, default)
         if not verdict.ok:
             for u in updates:  # every ref command is recorded, the one that broke a rule and its siblings alike

@@ -52,12 +52,12 @@ async def check_scope(updates: Sequence[RefUpdate], gate: Gate, default_branch: 
         if u.deletes:
             continue
         name = u.ref.removeprefix("refs/heads/")
-        protected = gate.is_protected(name, default_branch)
-        if not u.creates and (protected or not gate.force):
+        is_default = name == default_branch
+        if not u.creates and (is_default or not gate.allow_force):
             rc, _ = await run("merge-base", "--is-ancestor", u.old, u.new)
             if rc != 0:
-                return _refuse("ff-only-protected" if protected else "no-force", u.ref)
-        if gate.paths is None and not protected:
+                return _refuse("ff-only-default" if is_default else "no-force", u.ref)
+        if gate.paths is None and not is_default:
             continue  # no scope: the whole repo, as `ta/**` always was
         if default_branch is None:
             return _refuse("path-scope", u.ref, "default branch unknown")
@@ -69,8 +69,8 @@ async def check_scope(updates: Sequence[RefUpdate], gate: Gate, default_branch: 
         if len(commits) > MAX_COMMITS:
             return _refuse("size-per-push", u.ref, f"more than {MAX_COMMITS} commits")
         for commit, *parents in commits:
-            if len(parents) > 1 and protected:
-                return _refuse("no-merge-protected", u.ref, commit)
+            if len(parents) > 1 and is_default:
+                return _refuse("no-merge-default", u.ref, commit)
             changed: dict[str, str] | None = None
             for p in parents or [""]:
                 args = ("diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-commit-id", *((p,) if p else ("--root",)), commit)

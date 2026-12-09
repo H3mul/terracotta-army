@@ -1,220 +1,354 @@
-"""Models of the policy tree (ta-policy-tree T2, T3, T10; gate grammar from ta-git-gate G16).
+"""Models of the policy documents (ta-policy-tree T1 to T3, T10, T11; gate grammar from ta-git-gate G16).
 
-`Root` is `policy/broker.yaml`; `RepoFile` is one file under `policy/repos/<owner>/<repo>.yaml`. Every model and
-field states its behaviour in `description`: that text is the schema's hover help and the generated reference.
+Every document has `schema`, `kind` and a `metadata` block. `Broker` (`policy/broker.yaml`) is the root: its `grants` and
+`notify` blocks are the defaults every member inherits. `Repo` (any file under `policy/repos/`) makes a repo a member and
+overrides those blocks key by key. Every model and field states its behaviour in `description`: that text is the schema's hover help
+and the generated reference.
 """
 
 from __future__ import annotations
 
+import re
 import typing
-from typing import Annotated, Literal
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
-from terracotta_general.policy import (
-    NAMESPACE,
-    Apps,
-    Limits,
-    Notify,
-    Profile,
-    Read,
-    _exact_repo,
-    _Strict,
-    parse_ttl,
-    policy_paths_floor,
-)
-from terracotta_general.policy_tree.types import PathScope, ProtectedRef, Ref, RuleError
+from terracotta_general.audit import looks_like_credential
+from terracotta_general.policy import _Strict, parse_remote_repo, parse_ttl
+from terracotta_general.policy_tree.types import PathScope, Ref, RuleError
 
 RULES: dict[str, str] = {
-    "ref-grammar": "a gate ref that is not a branch name or a `dir/**` prefix, or `$default` outside `protected`",
+    "ref-grammar": "a gate ref that is not a branch name, a `dir/**` prefix or `$default`",
     "path-grammar": "a gate path that is not an exact file or a `dir/` prefix, or reaches `..`, `.git*` or a wildcard",
     "paths-empty": "`paths: []`: omit the key for the whole repo, or list at least one path",
-    "policy-paths-floor": "a policy-remote path that reaches a path agents may never write",
-    "namespace": "a push namespace that is not a `dir/**` prefix",
-    "protected-needs-paths": "an exact `refs` entry that is also a literal `protected` branch, on a repo with no `paths` (a protected ref opens only with a path scope)",
-    "gate-denied": "a gate repo matched by a deny pattern",
-    "ci-merge-critical": "a `push.ci_merge` pattern that matches a critical repo",
-    "policy-once": "more than one `policy` tier file: there is one policy remote",
-    "schema-version": "a file whose `schema` is missing or not a version this engine reads",
+    "default-needs-paths": "an `allowed_refs` entry that opens the default branch on a repo with no `paths` (the default branch opens only with a path scope)",
+    "schema-version": "a document whose `schema` is missing or not a version this engine reads",
     "ttl": "a duration that is not a number plus s, m or h",
+    "root-only": "a key that only the Broker document may set, in a Repo document",
+    "name-grammar": "a `metadata.name` that is not lowercase letters, digits, `.`, `_` or `-`",
+    "name-once": "two documents of one kind with the same `metadata.name`",
+    "repo-remote": "a `repo` that is not a lowercase host-qualified remote the broker serves (`github.com/owner/name`)",
+    "repo-once": "two Repo documents naming the same remote",
+    "kind-directory": "a document whose kind does not match the directory it is in, or a broker.yaml that does not hold exactly one Broker document",
+    "list-unique": "a label or notification event listed twice",
+    "label-grammar": "a label that is not lowercase letters, digits, `.`, `_` or `-`",
+    "annotation-limits": "an annotation key, value or total over the size caps, or a key that is not lowercase with an optional namespace",
+    "annotation-secret": "an annotation value that looks like a credential (the policy repo is public)",
 }
 
-
 SCHEMA_VERSIONS = (1,)  # versions this engine reads; a bump adds a migration here (ta-policy-tree 2.5)
+NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,62}")
+ANNOTATION_KEY = re.compile(r"(?:[a-z0-9][a-z0-9.-]*/)?[a-z0-9][a-z0-9._-]*")
+KEY_MAX, VALUE_MAX, TOTAL_MAX = 63, 1024, 8192  # characters per key, per value, per document
 
 
 def _check_schema(data: object) -> object:
-    """`before` hook of every file model: a missing or unknown `schema` is refused with its own message, before field errors."""
+    """`before` hook of every document: a missing or unknown `schema` is refused with its own message, before field errors."""
     if isinstance(data, dict):
         v = data.get("schema")
         if v is None:
             raise RuleError("schema-version", f"`schema` is required (this engine reads {', '.join(map(str, SCHEMA_VERSIONS))})")
         if v not in SCHEMA_VERSIONS or isinstance(v, bool):
-            raise RuleError("schema-version", f"`schema: {v}` is not supported (this engine reads {', '.join(map(str, SCHEMA_VERSIONS))}): upgrade the engine or run `policy migrate`")
+            raise RuleError("schema-version", f"`schema: {v}` is not supported (this engine reads {', '.join(map(str, SCHEMA_VERSIONS))}): upgrade the engine")
     return data
 
 
-class GatePolicy(_Strict):
-    """What the git gate allows on one repo (`ta-git-gate` G15, G16). A repo file overrides the root `defaults` key by key."""
+def _unique(v: list[Any], what: str) -> list[Any]:
+    if len(set(v)) != len(v):
+        raise RuleError("list-unique", f"{what} lists a value twice")
+    return v
 
-    refs: list[Ref] | None = Field(default=None, description=(
-        "Branches the gate lets agents create and update: exact names (`main`) or `dir/**` prefixes (`ta/**`). Never a tag, "
-        "a bare `*` or a mid-name wildcard [ref-grammar]. A protected branch opens only through an exact entry here. "
-        "Default: inherit the root default."))
-    paths: list[PathScope] | None = Field(default=None, description=(
-        "Where a push may change files: exact files or `dir/` prefixes, checked on every commit the push adds, renames and mode changes counted. "
-        "Applies to every ref in `refs`. Omitted: inherit the root default (itself omitted means the whole repo). Required when `refs` opens a protected branch. "
-        "An empty list is refused [paths-empty]."))
-    protected: list[ProtectedRef] | None = Field(default=None, description=(
-        "Branches that `refs` globs never open: `$default` (the live default branch) and patterns such as `release/**`. Tags are always protected by the gate itself. "
-        "A protected branch is fast-forward only and cannot be deleted, whatever `force` and `delete` say. Default: inherit the root default."))
-    force: bool | None = Field(default=None, description="Whether a non-protected ref may be force-pushed. Default: inherit the root default.")
-    delete: bool | None = Field(default=None, description="Whether a non-protected ref may be deleted. Default: inherit the root default.")
 
-    @field_validator("paths")
+class Metadata(_Strict):
+    """The header block every document carries."""
+
+    name: str = Field(description=(
+        "The unique identifier other documents reference this one by: lowercase letters, digits, `.`, `_` and `-`, at most 63 characters, "
+        "unique among documents of the same kind. Required."))
+    labels: list[str] = Field(default_factory=list, description=(
+        "Free tags, and the only thing a selector reads (lowercase letters, digits, `.`, `_`, `-`). The broker and gate give them no meaning. Default: none."))
+    annotations: dict[str, str] = Field(default_factory=dict, description=(
+        "Ad hoc notes for tools and people (a tool's record, an owner, a link): never selected on and never decisive, so no enforcement code reads them. "
+        "Keys are lowercase with an optional namespace (`onboard.ta/verified-at`), at most 63 characters; values at most 1 KiB; 8 KiB per document; "
+        "a value that looks like a credential is refused because the policy repo is public. Default: none."))
+
+    @field_validator("name")
     @classmethod
-    def _not_empty(cls, v: list[str] | None) -> list[str] | None:
-        if v is not None and not v:
-            raise RuleError("paths-empty", "paths is an empty list: omit it or list a path")
+    def _name(cls, v: str) -> str:
+        if not NAME.fullmatch(v):
+            raise RuleError("name-grammar", f"{v!r} is not a name: lowercase letters, digits, `.`, `_`, `-`, at most 63 characters, not starting with a symbol")
+        return v
+
+    @field_validator("labels")
+    @classmethod
+    def _labels(cls, v: list[str]) -> list[str]:
+        for x in v:
+            if not NAME.fullmatch(x):
+                raise RuleError("label-grammar", f"{x!r} is not a label: lowercase letters, digits, `.`, `_`, `-`, at most 63 characters")
+        return _unique(v, "labels")
+
+    @field_validator("annotations")
+    @classmethod
+    def _annotations(cls, v: dict[str, str]) -> dict[str, str]:
+        total = 0
+        for k, x in v.items():
+            if len(k) > KEY_MAX or not ANNOTATION_KEY.fullmatch(k):
+                raise RuleError("annotation-limits", f"annotation key {k!r} is not lowercase with an optional namespace, or is over {KEY_MAX} characters")
+            if len(x) > VALUE_MAX:
+                raise RuleError("annotation-limits", f"annotation {k!r} is over {VALUE_MAX} characters")
+            if looks_like_credential(x):
+                raise RuleError("annotation-secret", f"annotation {k!r} looks like a credential: the policy repo is public")
+            total += len(k) + len(x)
+        if total > TOTAL_MAX:
+            raise RuleError("annotation-limits", f"annotations total {total} characters, over {TOTAL_MAX}")
         return v
 
 
-class GateDefaults(GatePolicy):
-    """The gate's explicit defaults: nothing is implied, so `refs`, `protected`, `force` and `delete` are all required."""
+class Selector(_Strict):
+    """Chooses repos by their metadata: the one way a kind other than `Repo` may name a set of repos."""
 
-    refs: list[Ref] = Field(description="Branches agents may write on every gate repo unless its file says otherwise. Required (for example `[ta/**]`).")
-    protected: list[ProtectedRef] = Field(description="Protected branches on every gate repo unless its file says otherwise. Required (for example `[$default, release/**]`).")
-    force: bool = Field(description="Whether non-protected refs may be force-pushed. Required.")
-    delete: bool = Field(description="Whether non-protected refs may be deleted. Required.")
+    labels: list[str] = Field(default_factory=list, description="Labels a repo must carry, all of them. Default: none, so any repo.")
+    project: str | None = Field(default=None, description="The project a repo must belong to. Default: any project.")
 
 
-class GateRoot(_Strict):
-    """The gate's root policy."""
+class NotifyEvent(StrEnum):
+    """The pull-request events a repo can notify on."""
 
-    defaults: GateDefaults = Field(description="The explicit gate policy every gate repo starts from. Required: a policy without it is refused.")
-
-
-class PushDefaults(_Strict):
-    """Push-tier knobs at root. A repo file of the `standard` or `critical` tier overrides the per-repo ones."""
-
-    deny: list[str] = Field(default_factory=list, description="Repo patterns refused for every push tier (and the gate). Default: none.")
-    ci_merge: list[str] = Field(default_factory=list, description="Repo patterns whose spec PRs a CI workflow merges, which only switches off the chat notice. Never matches a critical repo [ci-merge-critical]. Default: none.")
-    profile: Profile = Field(default_factory=Profile, description="The confinement profile a repo must show before it gets a push token. Root only.")
-    per_repo_per_day: int = Field(default=24, ge=1, description="Push tokens per repo per day; a repo file may override it. Default: 24.")
-    per_day: int = Field(default=100, ge=1, description="Push tokens per day across all repos. Root only. Default: 100.")
-    max_concurrent: int = Field(default=4, ge=1, description="Push tokens live at once. Root only. Default: 4.")
-    ci_read: bool = Field(default=False, description="Whether push tokens also read checks, Actions runs and statuses (the Pusher App must have those permissions); a repo file may override it. Default: false.")
+    PR_OPEN = "pr_open"  # an agent opened a pull request: the "ready for review" notice
+    PR_MERGED = "pr_merged"  # a pull request a CI merger handles has an outcome
+    PR_STALLED = "pr_stalled"  # a watched pull request had no outcome by the end of the watch window
 
 
-class _Versioned(_Strict):
+class Notify(_Strict):
+    """Which pull-request notices a repo posts, and where."""
+
+    channel: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$", description=(
+        "The chat channel for this repo's notices. Default: none, which is the controller's default channel."))
+    on: list[NotifyEvent] = Field(description=(
+        "The events that post a notice: `pr_open` (a pull request is ready for review), `pr_merged` (the outcome of a pull request a CI merger handles), "
+        "`pr_stalled` (a watched pull request had no outcome in the watch window). A list replaces the inherited one; `[]` is silence. Required at the root."))
+
+    @field_validator("on")
+    @classmethod
+    def _on(cls, v: list[NotifyEvent]) -> list[NotifyEvent]:
+        return _unique(v, "notify.on")
+
+
+class NotifyOverride(_Strict):
+    """A repo's notification settings: each key it sets overrides the Broker's."""
+
+    channel: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$", description="Overrides the root channel for this repo. Default: inherit the root value.")
+    on: list[NotifyEvent] | None = Field(default=None, description="Overrides the root event list for this repo (it replaces it; `[]` is silence). Default: inherit the root value.")
+
+    @field_validator("on")
+    @classmethod
+    def _on(cls, v: list[NotifyEvent] | None) -> list[NotifyEvent] | None:
+        return v if v is None else _unique(v, "notify.on")
+
+
+def _ttl(v: str | None) -> str | None:
+    if v is not None:
+        try:
+            parse_ttl(v)
+        except ValueError as e:
+            raise RuleError("ttl", str(e)) from None
+    return v
+
+
+def _paths(v: list[str] | None) -> list[str] | None:
+    if v is not None and not v:
+        raise RuleError("paths-empty", "paths is an empty list: omit it or list a path")
+    return v
+
+
+class ReadGrant(_Strict):
+    """Whether the sandbox may read the repo, and how long the credential lives."""
+
+    enabled: bool = Field(description=(
+        "Whether the sandbox may read this member: when git asks, the broker mints a one-repo read token. A repo that is not a member is never served. Required at the root."))
+    ttl: str = Field(description=(
+        "How long the read credential the broker hands out lives, as a number plus s, m or h (`30m`). A request cannot ask for another; "
+        "GitHub's own 1 hour limit on installation tokens caps anything longer. Required at the root."))
+
+    _check = field_validator("ttl")(_ttl)
+
+
+class PushLimits(_Strict):
+    """Rate limits on pushes through the gate."""
+
+    per_repo_per_day: int = Field(ge=1, description="Pushes the gate accepts for one repo in a rolling 24 hours. Required at the root.")
+    per_day: int = Field(ge=1, description="Pushes the gate accepts across all repos in a rolling 24 hours. Root only. Required.")
+    max_concurrent: int = Field(ge=1, description="Pushes the gate processes at once. Root only. Required.")
+
+
+class PushGrant(_Strict):
+    """Whether agents may push to the repo through the git gate, and where."""
+
+    enabled: bool = Field(description="Whether the gate accepts pushes for this member. Required at the root.")
+    ci_read: bool = Field(description="Whether the read tokens for this member also read checks, Actions runs and statuses (the Reader App must have those permissions). Required at the root.")
+    allowed_refs: list[Ref] = Field(description=(
+        "Branches the gate lets agents create and update: exact names (`main`), `dir/**` prefixes (`ta/**`), or `$default` (the live default branch). "
+        "Never a tag, a bare `*` or a mid-name wildcard [ref-grammar]. The default branch opens only through an exact entry or `$default`, and only with `paths`. Required at the root."))
+    denied_refs: list[Ref] = Field(description=(
+        "Branches taken out of `allowed_refs`, same grammar; a ref is pushable when it matches `allowed_refs` and not `denied_refs`. "
+        "The root default `[$default]` keeps agents off the default branch. Required at the root."))
+    paths: list[PathScope] | None = Field(default=None, description=(
+        "Where a push may change files: exact files or `dir/` prefixes, checked on every commit the push adds, renames and mode changes counted. "
+        "Applies to every allowed ref. Default: absent, the whole repo. Required (non-empty) when `allowed_refs` opens the default branch [default-needs-paths]. An empty list is refused [paths-empty]."))
+    allow_force: bool = Field(description="Whether a non-default ref may be force-pushed. The default branch is always fast-forward only. Required at the root.")
+    allow_delete: bool = Field(description="Whether a non-default ref may be deleted. The default branch is never deleted. Required at the root.")
+    limits: PushLimits = Field(description="Rate limits on pushes. Required at the root.")
+
+    _paths = field_validator("paths")(_paths)
+
+
+class Grants(_Strict):
+    """What agents may do with a repo: read it, push to it."""
+
+    read: ReadGrant = Field(description="Read access. Required at the root.")
+    push: PushGrant = Field(description="Push access through the git gate. Required at the root.")
+
+
+class ReadOverride(_Strict):
+    """A repo's read settings: each key it sets overrides the root's."""
+
+    enabled: bool | None = Field(default=None, description="Overrides whether the sandbox may read this repo. Default: inherit the root value.")
+    ttl: str | None = Field(default=None, description="Overrides the read credential lifetime for this repo. Default: inherit the root value.")
+
+    _check = field_validator("ttl")(_ttl)
+
+
+class PushLimitsOverride(_Strict):
+    """A repo's push limits: only the per-repo one may be overridden."""
+
+    per_repo_per_day: int | None = Field(default=None, ge=1, description="Overrides the pushes per rolling 24 hours for this repo. Default: inherit the root value.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _root_only(cls, data: object) -> object:
+        if isinstance(data, dict) and (bad := [k for k in ("per_day", "max_concurrent") if k in data]):
+            raise RuleError("root-only", f"`{bad[0]}` is set in the Broker document only")
+        return data
+
+
+class PushOverride(_Strict):
+    """A repo's push settings: each key it sets overrides the root's."""
+
+    enabled: bool | None = Field(default=None, description="Overrides whether the gate accepts pushes for this repo. Default: inherit the root value.")
+    ci_read: bool | None = Field(default=None, description="Overrides whether read tokens for this repo also read checks and runs. Default: inherit the root value.")
+    allowed_refs: list[Ref] | None = Field(default=None, description="Overrides (replaces) the allowed refs for this repo. Default: inherit the root value.")
+    denied_refs: list[Ref] | None = Field(default=None, description="Overrides (replaces) the denied refs for this repo; `[]` clears the root's. Default: inherit the root value.")
+    paths: list[PathScope] | None = Field(default=None, description="Overrides (replaces) the path scope for this repo. Default: inherit the root value, which may be the whole repo.")
+    allow_force: bool | None = Field(default=None, description="Overrides whether non-default refs may be force-pushed on this repo. Default: inherit the root value.")
+    allow_delete: bool | None = Field(default=None, description="Overrides whether non-default refs may be deleted on this repo. Default: inherit the root value.")
+    limits: PushLimitsOverride | None = Field(default=None, description="Overrides this repo's push limits. Default: inherit the root values.")
+
+    _paths = field_validator("paths")(_paths)
+
+
+class GrantsOverride(_Strict):
+    """A repo's grants: a block it omits, or a key it leaves out, is inherited from the Broker."""
+
+    read: ReadOverride | None = Field(default=None, description="Overrides read settings for this repo, key by key. Default: inherit the root block.")
+    push: PushOverride | None = Field(default=None, description="Overrides push settings for this repo, key by key. Default: inherit the root block.")
+
+
+class AppRef(_Strict):
+    """One GitHub App, as the policy names it: public identifiers only (the key stays in the deployment)."""
+
+    client_id: str = Field(default="", description="The App's public client id. Default: empty (the App is off).")
+    slug: str = Field(default="", description="The App's URL name; onboarding finds its installation by it. Default: empty.")
+
+
+class Apps(_Strict):
+    """The two GitHub Apps the broker acts as."""
+
+    reader: AppRef = Field(default_factory=AppRef, description="The read-only App that mints members' read tokens. Default: off.")
+    pusher: AppRef = Field(default_factory=AppRef, description="The App whose key the git gate uses to push, open pull requests and look at repos. Default: off.")
+
+
+class Document(_Strict):
+    """The header every document carries; the loader dispatches on `kind` before parsing the rest."""
+
+    schema_version: Literal[1] = Field(alias="schema", description="Schema version of this document. Required; an unknown version is refused.")
+    metadata: Metadata = Field(description="The document's name, labels and annotations. Required.")
+
     @model_validator(mode="before")
     @classmethod
     def _schema(cls, data: object) -> object:
         return _check_schema(data)
 
 
-class Root(_Versioned):
-    """`policy/broker.yaml`: everything that is not per repo, plus the defaults a repo file overrides."""
+class Broker(Document):
+    """`policy/broker.yaml`, the policy root: GitHub Apps and the defaults every member inherits. It names no repo."""
 
-    schema_version: Literal[1] = Field(alias="schema", description="Schema version of this file. Required; an unknown version is refused.")
-    github_apps: Apps = Field(default_factory=Apps, description="The GitHub Apps' public identifiers (keys stay in the deployment).")
-    read: Read = Field(default_factory=Read, description="Read access for repos that have no file, and the standing deny list.")
-    deny: list[str] = Field(default_factory=list, description="Repo patterns the broker refuses for every write route. Default: none.")
-    push: PushDefaults = Field(default_factory=PushDefaults, description="Push-tier defaults and deny patterns.")
-    gate: GateRoot = Field(description="Git gate root policy. Required.")
-    limits: Limits = Field(default_factory=Limits, description="Ad hoc grant and mint limits.")
-    notify: Notify = Field(default_factory=Notify, description="Where pull-request links are posted.")
-
-    @model_validator(mode="after")
-    def _checks(self) -> Root:
-        if not NAMESPACE.fullmatch(self.push.profile.namespace):
-            raise RuleError("namespace", "push.profile.namespace must be a directory prefix such as ta/**")
-        try:
-            parse_ttl(self.read.adhoc.max_ttl)
-        except ValueError as e:
-            raise RuleError("ttl", str(e)) from None
-        return self
+    kind: Literal["Broker"] = Field(description="The resource type. Required.")
+    github_apps: Apps = Field(default_factory=Apps, description="The GitHub Apps' public identifiers (keys stay in the deployment). Default: both empty.")
+    grants: Grants = Field(description="The defaults every member's grants start from; a Repo document overrides them key by key. Required: nothing is implied.")
+    notify: Notify = Field(description="The default notification settings every member starts from. Required.")
 
 
-class _RepoBase(_Versioned):
-    schema_version: Literal[1] = Field(alias="schema", description="Schema version of this file. Required; an unknown version is refused.")
-    repo: str | None = Field(default=None, description="Optional echo of the repo name. When present it must equal the file path, lowercase. Default: omitted (the path is the identity).")
-    project: str | None = Field(default=None, description="The project this repo belongs to; a project's repo list is derived from these. Default: none.")
-    labels: list[str] = Field(default_factory=list, description="Free tags that sweeps and nag vectors select on. Default: none.")
-    standing: bool | None = Field(default=None, description="Whether this repo is readable at all times. true: it is, unless a deny pattern matches; false: it is not, even where a root wildcard allows it (ad hoc reads stay the root's call). Either replaces the root standing rules and `implied` for this repo. Default: inherit the root `read` rules.")
+class Repo(Document):
+    """A member repo. A repo with no document is denied everything; one with a bare document inherits the Broker's defaults."""
+
+    kind: Literal["Repo"] = Field(description="The resource type. Required.")
+    repo: str = Field(description="The actual remote, host-qualified and lowercase: `github.com/owner/name`. Only github.com is served today. One document may claim a remote. Required.")
+    project: str | None = Field(default=None, description="The project this repo belongs to, by name; a project's repo list is derived from these. Default: none.")
+    grants: GrantsOverride | None = Field(default=None, description="Overrides the Broker's grants for this repo, key by key. Default: inherit all of them.")
+    notify: NotifyOverride | None = Field(default=None, description="Overrides the Broker's notification settings for this repo, key by key. Default: inherit them.")
 
     @field_validator("repo")
     @classmethod
-    def _repo(cls, v: str | None) -> str | None:
-        if v is not None and v != v.lower():
-            raise ValueError(f"repo takes the lowercase name {v.lower()!r}: the path is lowercase and is the identity")
-        return None if v is None else _exact_repo(v, "repo")
-
-
-class _TokenKnobs(_RepoBase):
-    ci_read: bool | None = Field(default=None, description="Whether push tokens for this repo also read checks and runs. Default: inherit the root value.")
-    per_repo_per_day: int | None = Field(default=None, ge=1, description="Push tokens per day for this repo. Default: inherit the root value.")
-
-
-class GateRepo(_RepoBase, GatePolicy):
-    """A repo served by the git gate: no ruleset is needed, the gate enforces the policy."""
-
-    tier: Literal["gate"] = Field(description="The tier. `gate`: the git gate is the barrier and no token is minted. Required.")
-
-
-class StandardRepo(_TokenKnobs):
-    """A repo on the ruleset-and-token path."""
-
-    tier: Literal["standard"] = Field(description="The tier. `standard`: rulesets confine the Pusher token to the push namespace. Required.")
-    accept_ci: bool = Field(default=False, description="When true, workflows reachable from the namespace may run with secrets: the operator's decision for this repo. Default: false.")
-
-
-class Hardening(_Strict):
-    """What the daily sweep checks on a critical repo against the baseline in `docs/hardening.md` (the keys of `hardening/critical.toml`).
-    Every key is optional; an omitted key means the sweep's strict default."""
-
-    visibility: Literal["public", "private"] | None = Field(default=None, description="Fail the sweep if the repo is not this. Default: not checked.")
-    checks: list[str] | None = Field(default=None, description="Status checks that must be required on the default branch. Default: at least one. An empty list means none are set up yet.")
-    min_approvals: int | None = Field(default=None, ge=0, description="Required approving reviews; 0 is fine for a solo owner. Default: the sweep's baseline.")
-    actions: Literal["selected", "any"] | None = Field(default=None, description="`selected`: only the listed actions may run; `any`: accepted, with a warning. Default: selected.")
-    allowed_actions: list[str] | None = Field(default=None, description="Third-party actions a `selected` repo may run, as `owner/repo@*` patterns; the repo's allowlist must equal this list. Default: none.")
-    pin_actions: bool | None = Field(default=None, description="true: GitHub must enforce SHA pinning and an unpinned third-party action fails; otherwise it warns. Default: false.")
-    interaction: str | None = Field(default=None, description="Public repos: who may open pull requests, issues and comments (`collaborators_only`). Default: not checked.")
-    collaborators: list[str] | None = Field(default=None, description="Extra logins with direct access (the administrator always may). Default: none.")
-    owners: list[str] | None = Field(default=None, description="Extra CODEOWNERS owners (the administrator owns everything). Default: none.")
-    admin: str | None = Field(default=None, description="This repo's administrator. Default: the repo owner.")
-    environments: list[str] | None = Field(default=None, description="Environments that must exist with the administrator as a required reviewer. Default: none.")
-    admin_bypass: bool | None = Field(default=None, description="false: a ruleset with no bypass actor is intended. Default: true (the sweep warns and prints the command that adds the admin role in pull-request mode).")
-    protect_tags: bool | None = Field(default=None, description="true: a tag ruleset must exist (release tags). Default: false.")
-
-
-class CriticalRepo(_TokenKnobs):
-    """A repo whose compromise would let an agent widen its own reach."""
-
-    tier: Literal["critical"] = Field(description="The tier. `critical`: never implied by a wildcard, static-only CI, admin bypass in pull-request mode only. Required.")
-    static_workflows: list[str] = Field(default_factory=list, description="Workflow files that are static (lint, schema, dry run) and so allowed on the namespace. Default: none.")
-    hardening: Hardening = Field(default_factory=Hardening, description="What the daily sweep checks on this repo. Default: the sweep's strict baseline.")
-
-
-class PolicyRepo(_RepoBase):
-    """The policy remote itself, path-restricted."""
-
-    tier: Literal["policy"] = Field(description="The tier. `policy`: agent PRs may touch only `paths`, and the repo must require the agent-paths check. Required.")
-    paths: list[str] = Field(default_factory=lambda: ["workflows/**", "apps/**", "capabilities/**"],
-                             description="Paths an agent PR may touch. One that reaches a never-writable path is refused [policy-paths-floor]. Default: workflows, apps and capabilities.")
-
-    @field_validator("paths")
-    @classmethod
-    def _floor(cls, v: list[str]) -> list[str]:
+    def _repo(cls, v: str) -> str:
         try:
-            return policy_paths_floor(v, "paths")
-        except ValueError as e:
-            raise RuleError("policy-paths-floor", str(e)) from None
+            if v != v.lower() or not v.startswith("github.com/"):
+                raise ValueError
+            parse_remote_repo(v)
+        except ValueError:
+            raise RuleError("repo-remote", f"{v!r} is not a lowercase remote the broker serves: write github.com/owner/name") from None
+        return v
+
+    @property
+    def key(self) -> str:
+        """`owner/name`, how git and the broker's callers name the repo."""
+        return self.repo.removeprefix("github.com/")
 
 
-RepoFile = Annotated[GateRepo | StandardRepo | CriticalRepo | PolicyRepo, Field(discriminator="tier")]
+Doc = Annotated[Broker | Repo, Field(discriminator="kind")]
 
-_REPO_VARIANTS: tuple[type[BaseModel], ...] = (GateRepo, StandardRepo, CriticalRepo, PolicyRepo)
+
+@dataclass(frozen=True)
+class Kind:
+    """One row of the kind table (T11): where a kind's documents live and who reads them."""
+
+    name: str
+    model: type[Document]
+    place: str  # a file (`broker.yaml`) or a directory (`repos`) under the policy root
+    consumers: str
+    attachments: tuple[str, ...] = ()  # directories of non-YAML files the kind's documents reference by name
+
+
+KINDS = {k.name: k for k in (
+    Kind("Broker", Broker, "broker.yaml", "broker, gate"),
+    Kind("Repo", Repo, "repos", "broker, gate"),
+)}
+
+
+def overlay[T: BaseModel](base: T, over: BaseModel | None) -> T:
+    """`base` with every key `over` sets laid over it, key by key; a list or scalar replaces, a block recurses (T2)."""
+    if over is None:
+        return base
+    update: dict[str, Any] = {}
+    for name in type(over).model_fields:
+        v = getattr(over, name)
+        if v is None:
+            continue
+        b = getattr(base, name)
+        update[name] = overlay(b, v) if isinstance(b, BaseModel) else v
+    return base.model_copy(update=update)
 
 
 def _models_in(annotation: object) -> list[type[BaseModel]]:
@@ -240,20 +374,17 @@ def path(model: type[BaseModel], dotted: str) -> str:
 
 
 def key_paths(model: type[BaseModel], prefix: str = "") -> list[str]:
-    """Every dotted key path a file of this model may carry, derived from the fields (never hand-listed)."""
+    """Every dotted key path a document of this model may carry, derived from the fields (never hand-listed)."""
     out: list[str] = []
     for name, f in model.model_fields.items():
-        path = prefix + (f.alias or name)
-        out.append(path)
+        p = prefix + (f.alias or name)
+        out.append(p)
         for sub in _models_in(f.annotation):
-            out += key_paths(sub, path + ".")
+            out += key_paths(sub, p + ".")
     return out
 
 
 def vocabulary() -> dict[str, list[str]]:
     """The keys and rule ids the policy tree supports, for the coverage lint and the docs lint."""
-    keys = key_paths(Root, "root.")
-    for v in _REPO_VARIANTS:
-        tier = v.model_fields["tier"].annotation
-        keys += key_paths(v, f"repo[{typing.get_args(tier)[0]}].")
+    keys = [k for kind in KINDS.values() for k in key_paths(kind.model, f"{kind.name.lower()}.")]
     return {"key": sorted(set(keys)), "rule": sorted(RULES)}

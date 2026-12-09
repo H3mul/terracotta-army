@@ -9,17 +9,14 @@ import json
 import tarfile
 from pathlib import Path
 
-from pydantic import TypeAdapter
-
 from terracotta_general.policy_tree.loader import load_tree
-from terracotta_general.policy_tree.models import SCHEMA_VERSIONS, RepoFile, Root
+from terracotta_general.policy_tree.models import KINDS, SCHEMA_VERSIONS
 from terracotta_general.policy_tree.source import engine_version
 
 
 def schemas() -> dict[str, str]:
-    """`{file name: JSON text}` per file kind. Byte-identical for the same models, so CI can diff it against the committed copy."""
-    kinds = {"root": Root.model_json_schema(), "repo": TypeAdapter(RepoFile).json_schema()}
-    return {f"{k}.schema.json": json.dumps(v, indent=2, sort_keys=True) + "\n" for k, v in kinds.items()}
+    """`{file name: JSON text}` per kind. Byte-identical for the same models, so CI can diff it against the committed copy."""
+    return {f"{k.lower()}.schema.json": json.dumps(v.model.model_json_schema(), indent=2, sort_keys=True) + "\n" for k, v in KINDS.items()}
 
 
 def _files(root: Path, top: str) -> list[Path]:

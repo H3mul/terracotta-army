@@ -1,14 +1,17 @@
-import fnmatch
-
 import pytest
 
-from terracotta_general.gate.validator import RULES, Gate, RefUpdate, check
+from terracotta_general.gate.validator import RULES, Gate, RefUpdate
+from terracotta_general.gate.validator import check as _check
 
 A, B, Z = "a" * 40, "b" * 40, "0" * 40
 
 
 def R(ref, rule):
     return pytest.param(ref, rule, marks=pytest.mark.covers(rule, case="refuse"))
+
+
+def check(updates, gate=None, default="main"):
+    return _check(updates, gate or Gate(), default)
 
 
 def u(ref, old=A, new=B):
@@ -89,34 +92,13 @@ def test_refuses_duplicate_ref():
     assert check([u("refs/heads/ta/x"), u("refs/heads/ta/x", B, A)]).rule == "duplicate-ref"
 
 
-def test_custom_namespace_and_bad_namespace():
-    assert check([u("refs/heads/bot/x")], gate=Gate.namespace("bot/**")).ok
-    assert check([u("refs/heads/ta/x")], gate=Gate.namespace("bot/**")).rule == "ref-allowed"
-    for bad in ("**", "*", "ta/*", "ta"):
-        with pytest.raises(ValueError):
-            Gate.namespace(bad)
-
-
-# Parity (G1): whatever the gate accepts, the ruleset profile would also leave unlocked. GitHub's
-# `ta/**` exclude is a prefix match on `refs/heads/ta/`; fnmatch's `*` also crosses `/`, like `**`.
-CANDIDATES = ["refs/heads/ta/x", "refs/heads/ta/a/b", "refs/heads/main", "refs/heads/ta", "refs/tags/ta/x",
-              "refs/heads/ta/../main", "refs/notes/x", "refs/heads/tax/y", "refs/heads/ta//x"]
-
-
-@pytest.mark.parametrize("ref", CANDIDATES)
-def test_gate_never_accepts_what_the_ruleset_locks(ref):
-    unlocked = fnmatch.fnmatchcase(ref, "refs/heads/ta/*")
-    if check([u(ref)]).ok:
-        assert unlocked
-
-
-STORE = Gate(refs=("main", "ta/**"), protected=("$default", "release/**"), force=False, delete=False, paths=("export/",))
+STORE = Gate(allowed_refs=("main", "ta/**"), denied_refs=("release/**",), allow_force=False, allow_delete=False, paths=("export/",))
 
 
 @pytest.mark.parametrize("update,rule", [
-    pytest.param(u("refs/heads/main", Z, B), "protected-ref", marks=pytest.mark.covers("protected-ref", case="refuse")),            # creating a protected ref
-    pytest.param(u("refs/heads/release/1.0"), "protected-ref", marks=pytest.mark.covers("protected-ref", case="refuse")),          # a glob never opens one
-    pytest.param(u("refs/heads/main", A, Z), "no-delete-protected", marks=pytest.mark.covers("no-delete-protected", case="refuse")),
+    pytest.param(u("refs/heads/main", Z, B), "ff-only-default", marks=pytest.mark.covers("ff-only-default", case="refuse")),      # the gate never creates the default branch
+    pytest.param(u("refs/heads/release/1.0"), "denied-ref", marks=pytest.mark.covers("denied-ref", case="refuse")),
+    pytest.param(u("refs/heads/main", A, Z), "no-delete-default", marks=pytest.mark.covers("no-delete-default", case="refuse")),
     pytest.param(u("refs/heads/ta/x", A, Z), "no-delete", marks=pytest.mark.covers("no-delete", case="refuse")),
     pytest.param(u("refs/heads/other"), "ref-allowed", marks=pytest.mark.covers("ref-allowed", case="refuse")),
 ])
@@ -130,16 +112,18 @@ def test_gate_policy_accepts_and_names_the_entry(update, entry):
     assert v.ok and v.entries == ((update.ref, entry),)
 
 
-def test_a_protected_ref_needs_paths_and_an_exact_entry():
-    no_paths = Gate(refs=("main",), protected=("$default",), paths=None)
-    assert check([u("refs/heads/main")], no_paths, "main").rule == "protected-ref"
-    assert check([u("refs/heads/main")], Gate(refs=("m**/**",), protected=("main",), paths=("a/",)), "main").rule == "protected-ref"
-    assert check([u("refs/heads/trunk")], Gate(refs=("trunk",), protected=("$default",), paths=("a/",)), "trunk").ok
+@pytest.mark.covers("default-needs-paths", case="refuse")
+def test_the_default_branch_opens_only_with_paths_and_never_by_a_glob():
+    assert check([u("refs/heads/main")], Gate(allowed_refs=("main",), paths=None), "main").rule == "default-needs-paths"
+    assert check([u("refs/heads/main")], Gate(allowed_refs=("$default",), paths=None), "main").rule == "default-needs-paths"
+    assert check([u("refs/heads/main")], Gate(allowed_refs=("$default",), paths=("a/",)), "main").ok
+    assert check([u("refs/heads/ma/x")], Gate(allowed_refs=("ma/**",)), "ma/x").rule == "ref-allowed"      # a prefix entry never opens the default branch
+    assert check([u("refs/heads/trunk")], Gate(allowed_refs=("trunk",), paths=("a/",)), "trunk").ok
 
 
-def test_the_default_branch_follows_the_live_one_and_unknown_fails_closed():
-    g = Gate(refs=("main", "dev"), protected=("$default",), paths=("a/",))
-    assert check([u("refs/heads/dev")], g, "main").ok                           # dev is not the default here
-    assert check([u("refs/heads/dev")], g, "dev").ok and check([u("refs/heads/dev", Z, B)], g, "dev").rule == "protected-ref"
-    assert check([u("refs/heads/dev")], g, None).rule == "protected-ref"        # unknown while `$default` is protected: nothing passes
-    assert check([u("refs/heads/dev")], Gate(refs=("dev",), paths=("a/",)), None).ok
+@pytest.mark.covers("denied-ref", case="accept")
+def test_denied_refs_take_precedence_and_accept_the_token():
+    g = Gate(allowed_refs=("ta/**", "main"), denied_refs=("$default",), paths=("a/",))
+    assert check([u("refs/heads/main")], g, "main").rule == "denied-ref"
+    assert check([u("refs/heads/main")], g, "trunk").ok                                  # main is not the default there: an ordinary allowed branch
+    assert check([u("refs/heads/ta/x")], g, None).rule == "ref-allowed"                  # the default branch unknown: nothing passes (fail closed)

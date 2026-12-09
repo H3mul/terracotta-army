@@ -4,8 +4,7 @@ from pathlib import Path
 
 import yaml
 
-from terracotta_general.policy import Tier
-from terracotta_general.pushes import Eligibility
+from terracotta_general.api import Eligibility
 
 SPEC = yaml.safe_load((Path(__file__).parents[2] / "contract" / "openapi.yaml").read_text())
 
@@ -27,6 +26,6 @@ def test_eligibility_reason_enum_matches_code():
     assert all(sorted(e) == sorted(Eligibility) for e in found)
 
 
-def test_kind_enum_is_a_subset_of_tier():
+def test_kind_enum_is_the_gate():
     found = list(_enums(SPEC, "kind"))
-    assert found and all(set(e) <= set(Tier) for e in found)
+    assert found and all(e == ["gate"] for e in found)  # a repo is served by the gate or not at all (ta-policy-tree 10.4)

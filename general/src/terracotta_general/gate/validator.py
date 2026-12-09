@@ -1,8 +1,8 @@
 """G1/G12/G16: the gate's refusal rules, as a table of named rules and one pure check.
 
-With no gate policy the rule set is the ruleset profile's: only refs under the namespace (`ta/**`) may be created,
-updated, force-pushed or deleted. A `Gate` widens that per repo (G16): other exact branches or prefixes, protected refs,
-a path scope. A push is all or nothing: one refused ref refuses the whole push. The check is stricter than git on ref
+A `Gate` is one repo's resolved policy (G16): the branches it may touch (`allowed_refs` minus `denied_refs`), a path
+scope, and whether non-default refs may be force-pushed or deleted. The live default branch has floors no policy key
+lowers: it opens only through an exact entry or `$default` with a path scope, is fast-forward only, linear and never deleted. A push is all or nothing: one refused ref refuses the whole push. The check is stricter than git on ref
 spelling (an ASCII whitelist), never looser. The rules that need git (commit contents, ancestry) live in `scope.py`.
 Each rule id is named by tests (G13) and reported in the `remote:` line and the audit record.
 """
@@ -13,8 +13,6 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from terracotta_general.policy import NAMESPACE
-
 RULES: dict[str, str] = {
     "no-commands": "a push with no ref commands",
     "bad-sha": "an old or new value that is not a full hex object id, or ids of different lengths",
@@ -24,13 +22,14 @@ RULES: dict[str, str] = {
     "no-dotdot": "a `..` anywhere in the ref",
     "no-tags": "any ref under refs/tags/",
     "no-oddball-refs": "any ref outside refs/heads/ (notes, pull, remotes, HEAD, ...)",
-    "ref-allowed": "a branch no `refs` entry of the repo's gate policy lists (by default: outside `ta/**`, which includes the default branch)",
-    "protected-ref": "a protected branch that no exact `refs` entry with `paths` opens, or the creation of one",
-    "no-delete-protected": "deleting a protected branch, whatever `delete` says",
-    "no-delete": "deleting a branch when the repo's gate policy says `delete: false`",
-    "no-force": "a non-fast-forward update when the repo's gate policy says `force: false`",
-    "ff-only-protected": "a push to a protected branch that does not fast-forward its current head",
-    "no-merge-protected": "a merge commit pushed to a protected branch",
+    "ref-allowed": "a branch no `allowed_refs` entry of the repo's policy opens (a `dir/**` entry never opens the default branch), or a default branch that cannot be determined",
+    "denied-ref": "a branch matched by an entry of the repo's `denied_refs`",
+    "default-needs-paths": "a push to the live default branch on a repo with no `paths`",
+    "no-delete-default": "deleting the default branch, whatever `allow_delete` says",
+    "no-delete": "deleting a branch when the repo's policy says `allow_delete: false`",
+    "no-force": "a non-fast-forward update when the repo's policy says `allow_force: false`",
+    "ff-only-default": "a push to the default branch that does not fast-forward its current head, or creates it",
+    "no-merge-default": "a merge commit pushed to the default branch",
     "path-scope": "a commit in the push that changes a path outside the repo's `paths` (a rename counts both sides; a merge counts what it adds over every parent)",
     "special-entry": "inside `paths`: a symlink, a submodule entry, or a changed path with a `.git*` component",
     "size-per-push": "more than MAX_COMMITS new commits or MAX_PATHS changed paths in one push",
@@ -71,23 +70,29 @@ def matches_path(scope: str, path: str) -> bool:
 
 @dataclass(frozen=True)
 class Gate:
-    """One repo's resolved gate policy (G16): the root defaults with the repo file laid over them, key by key."""
+    """One repo's resolved gate policy (G16): the Broker's grants with the repo's document laid over them, key by key."""
 
-    refs: tuple[str, ...] = ("ta/**",)
-    protected: tuple[str, ...] = ()
-    force: bool = True
-    delete: bool = True
+    allowed_refs: tuple[str, ...] = ("ta/**",)
+    denied_refs: tuple[str, ...] = ()
+    allow_force: bool = True
+    allow_delete: bool = True
     paths: tuple[str, ...] | None = None  # None: the whole repo
 
-    @classmethod
-    def namespace(cls, ns: str) -> Gate:
-        """The pre-G16 profile: the namespace and nothing else (`ns` is `dir/**`)."""
-        if not NAMESPACE.fullmatch(ns):
-            raise ValueError(f"namespace must be a directory prefix such as ta/**: {ns!r}")
-        return cls(refs=(ns,))
+    def uses_default(self) -> bool:
+        return DEFAULT_TOKEN in self.allowed_refs or DEFAULT_TOKEN in self.denied_refs
 
-    def is_protected(self, name: str, default_branch: str | None) -> bool:
-        return any((default_branch is not None and name == default_branch) if p == DEFAULT_TOKEN else matches_ref(p, name) for p in self.protected)
+    def is_denied(self, name: str, default_branch: str | None) -> bool:
+        return any(_hit(p, name, default_branch) for p in self.denied_refs)
+
+    def opens(self, name: str, default_branch: str | None) -> str | None:
+        """The `allowed_refs` entry that opens `name`, or None. A `dir/**` entry never opens the default branch."""
+        if name == default_branch:
+            return next((p for p in self.allowed_refs if p in (name, DEFAULT_TOKEN)), None)
+        return next((p for p in self.allowed_refs if _hit(p, name, default_branch)), None)
+
+
+def _hit(pattern: str, name: str, default_branch: str | None) -> bool:
+    return (default_branch is not None and name == default_branch) if pattern == DEFAULT_TOKEN else matches_ref(pattern, name)
 
 
 @dataclass(frozen=True)
@@ -95,7 +100,7 @@ class Verdict:
     ok: bool
     rule: str = ""
     reason: str = ""
-    entries: tuple[tuple[str, str], ...] = ()  # (ref, the `refs` entry that let it through), for the audit record
+    entries: tuple[tuple[str, str], ...] = ()  # (ref, the `allowed_refs` entry that let it through), for the audit record
 
 
 
@@ -126,11 +131,9 @@ def _ref_rule(ref: str, prefix: str) -> str | None:
 
 
 def check(updates: Sequence[RefUpdate], gate: Gate = Gate(), default_branch: str | None = None) -> Verdict:
-    """The pure rules. `default_branch` (the live one) resolves `$default` in `protected`; unknown while it is protected refuses everything."""
+    """The pure rules. `default_branch` is the live one; while it is unknown nothing is accepted (fail closed)."""
     if not updates:
         return Verdict(False, "no-commands", RULES["no-commands"])
-    if DEFAULT_TOKEN in gate.protected and default_branch is None:
-        return _refuse("protected-ref", "default branch unknown")
     seen: set[str] = set()
     entries: list[tuple[str, str]] = []
     for u in updates:
@@ -141,17 +144,21 @@ def check(updates: Sequence[RefUpdate], gate: Gate = Gate(), default_branch: str
         seen.add(u.ref)
         if (rule := _spelling(u.ref)):
             return _refuse(rule, u.ref)
+        if default_branch is None:
+            return _refuse("ref-allowed", "default branch unknown")
         name = u.ref.removeprefix("refs/heads/")
-        if gate.is_protected(name, default_branch):
-            if not (name in gate.refs and gate.paths) or u.creates:  # a glob never opens a protected ref; the operator makes the first commit
-                return _refuse("protected-ref", u.ref)
-            if u.deletes:
-                return _refuse("no-delete-protected", u.ref)
-            entries.append((u.ref, name))
-            continue
-        if not (entry := next((p for p in gate.refs if matches_ref(p, name)), None)):
+        if gate.is_denied(name, default_branch):
+            return _refuse("denied-ref", u.ref)
+        if not (entry := gate.opens(name, default_branch)):
             return _refuse("ref-allowed", u.ref)
-        if u.deletes and not gate.delete:
+        if name == default_branch:
+            if not gate.paths:
+                return _refuse("default-needs-paths", u.ref)
+            if u.creates:
+                return _refuse("ff-only-default", u.ref)  # the operator makes the first commit
+            if u.deletes:
+                return _refuse("no-delete-default", u.ref)
+        elif u.deletes and not gate.allow_delete:
             return _refuse("no-delete", u.ref)
         entries.append((u.ref, entry))
     return Verdict(True, entries=tuple(entries))

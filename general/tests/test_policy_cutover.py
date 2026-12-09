@@ -10,13 +10,12 @@ from pathlib import Path
 import httpx
 import pytest
 from factory import policy_set
-from test_policy_source import Fake, build
+from test_policy_source import Fake, build, repo_text
 
 from terracotta_general.audit import AuditLog
 from terracotta_general.config import Settings
 from terracotta_general.gate.daemon import GateSettings
 from terracotta_general.lifecycle import Lifecycle, digest
-from terracotta_general.policy import Level, Policy
 from terracotta_general.policy_tree.fetch import release_getter
 from terracotta_general.policy_tree.source import PolicySource
 
@@ -25,19 +24,16 @@ def run(coro):
     return asyncio.new_event_loop().run_until_complete(coro)
 
 
-def test_both_policy_kinds_answer_the_shared_surface():
-    tree = policy_set({"push": {"per_day": 7, "ci_read": True}}, **{"o/a": {"tier": "critical", "static_workflows": ["lint.yml"], "per_repo_per_day": 3}})
-    old = Policy.model_validate({"write": {"push": {"per_day": 7, "ci_read": True, "per_repo_per_day": 3}}})
-    for p in (tree, old):
-        assert (p.per_day, p.ci_read_any(), p.ci_read("o/a"), p.per_repo_per_day("o/a")) == (7, True, True, 3)
-        assert p.gate("o/a").refs and p.version() is None
-    assert tree.static_workflows("O/A") == ["lint.yml"] and tree.static_workflows("o/b") == []
+def test_the_set_answers_the_shared_surface_and_digests_by_content():
+    tree = policy_set({"grants": {"push": {"limits": {"per_day": 7}, "ci_read": True}}}, **{"o/a": {"grants": {"push": {"limits": {"per_repo_per_day": 3}}}}})
+    assert (tree.per_day, tree.ci_read_any(), tree.ci_read("o/a"), tree.per_repo_per_day("o/a")) == (7, True, True, 3)
+    assert tree.gate("o/a").allowed_refs and tree.version() is None
     assert digest(tree) == digest(tree) and digest(tree) != digest(policy_set())
 
 
 def test_ci_read_any_follows_a_repo_override():
-    assert policy_set(**{"o/a": {"tier": "standard", "ci_read": True}}).ci_read_any()
-    assert not policy_set(**{"o/a": {"tier": "standard"}}).ci_read_any()
+    assert policy_set(**{"o/a": {"grants": {"push": {"ci_read": True}}}}).ci_read_any()
+    assert not policy_set(**{"o/a": {}}).ci_read_any()
 
 
 def source(tmp: Path, fake: Fake) -> PolicySource:
@@ -49,19 +45,19 @@ def test_lifecycle_from_a_source_denies_all_until_a_release_applies_then_follows
     fake = Fake()
     src = source(tmp_path, fake)
     life = Lifecycle(str(tmp_path / "state.json"), "", source=src)
-    assert life.policy().decide("o/a", Level.STANDING).allowed is False and life.invalid  # nothing good yet
-    fake.add("20261208.1", build(tmp_path, "20261208.1", {"o/a.yaml": "schema: 1\ntier: standard\n"}))
+    assert life.policy().decide_read("o/a").allowed is False and life.invalid  # nothing good yet
+    fake.add("20261208.1", build(tmp_path, "20261208.1", {"a.yaml": repo_text("o/a")}))
     run(src.poll_once())
     old = life.reload()
     assert old is not None and life.pending and life.invalid is None
-    assert life.policy().version() == "20261208.1" and life.policy().push_eligible("o/a").allowed
+    assert life.policy().version() == "20261208.1" and life.policy().gate_eligible("o/a").allowed
     assert life.reload() is None  # same release, nothing to do
 
 
 def test_a_restart_keeps_the_last_good_release_and_a_refused_one_is_reported(tmp_path):
     fake = Fake()
     src = source(tmp_path, fake)
-    fake.add("20261208.1", build(tmp_path, "20261208.1", {"o/a.yaml": "schema: 1\ntier: standard\n"}))
+    fake.add("20261208.1", build(tmp_path, "20261208.1", {"a.yaml": repo_text("o/a")}))
     run(src.poll_once())
     life = Lifecycle(str(tmp_path / "state.json"), "", source=source(tmp_path, Fake()))
     assert life.policy().version() == "20261208.1"  # from the state volume, GitHub never asked
@@ -128,6 +124,6 @@ def test_the_gate_with_no_release_serves_no_repo_and_then_follows_the_release(tm
     fake = Fake()
     pol = SourcePolicy(source(tmp_path, fake))
     assert not pol().gate_eligible("o/a").allowed
-    fake.add("20261208.1", build(tmp_path, "20261208.1", {"o/a.yaml": "schema: 1\ntier: gate\n"}))
+    fake.add("20261208.1", build(tmp_path, "20261208.1", {"a.yaml": repo_text("o/a")}))
     run(pol.source.poll_once())
-    assert pol().gate_eligible("o/a").allowed and pol().version() == "20261208.1" and pol().gate("o/a").refs == ("ta/**",)
+    assert pol().gate_eligible("o/a").allowed and pol().version() == "20261208.1" and pol().gate("o/a").allowed_refs == ("ta/**",)

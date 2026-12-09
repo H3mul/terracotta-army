@@ -27,6 +27,11 @@ _SECRETISH = re.compile(
 )
 
 
+def looks_like_credential(value: str) -> bool:
+    """The filter that keeps tokens out of the audit log; the policy loader reuses it for annotation values (T11)."""
+    return bool(_SECRETISH.search(value))
+
+
 class AuditError(Exception):
     pass
 
@@ -55,7 +60,7 @@ class AuditLog:
                 raise AuditError(f"field {k!r} is not loggable")
             if not isinstance(v, str | int) or isinstance(v, bool):
                 raise AuditError(f"field {k!r} must be str or int")
-            if isinstance(v, str) and _SECRETISH.search(v):
+            if isinstance(v, str) and looks_like_credential(v):
                 raise AuditError(f"field {k!r} looks like a credential; refusing to log")
         seq = self._seq + 1
         body = {"seq": seq, "ts": int(self._clock()), **fields}

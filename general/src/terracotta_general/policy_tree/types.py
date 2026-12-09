@@ -1,4 +1,4 @@
-"""Validated string types of the policy tree: ref patterns, path scopes, protected-ref patterns (ta-git-gate G16)."""
+"""Validated string types of the policy tree: ref patterns and path scopes (ta-git-gate G16)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pydantic import AfterValidator
 
 from terracotta_general.gate.validator import _ref_rule, matches_path, matches_ref  # noqa: F401  (re-exported: the matchers live with the validator)
 
-DEFAULT_TOKEN = "$default"  # in `protected` only: the repo's live default branch
+DEFAULT_TOKEN = "$default"  # in `allowed_refs` and `denied_refs`: the repo's live default branch
 _BAD_PATH_CHARS = set("\\*?[]") | {chr(c) for c in range(32)} | {chr(127)}
 
 
@@ -20,10 +20,8 @@ class RuleError(ValueError):
         self.rule = rule
 
 
-def _ref(v: str, *, allow_default: bool) -> str:
+def _ref(v: str) -> str:
     if v == DEFAULT_TOKEN:
-        if not allow_default:
-            raise RuleError("ref-grammar", f"{v!r} is only valid in `protected`")
         return v
     name = v.removesuffix("/**")
     if not name or v != v.strip() or any(c in name for c in "*?[]{}$") or name.startswith(("refs/", "/")):
@@ -42,6 +40,5 @@ def _path(v: str) -> str:
     return v
 
 
-Ref = Annotated[str, AfterValidator(lambda v: _ref(v, allow_default=False))]
-ProtectedRef = Annotated[str, AfterValidator(lambda v: _ref(v, allow_default=True))]
+Ref = Annotated[str, AfterValidator(_ref)]
 PathScope = Annotated[str, AfterValidator(_path)]

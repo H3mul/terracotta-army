@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Settings:
-    policy_path: str
+    policy_path: str  # a directory holding broker.yaml and repos/ (a mounted tree); unused with a release source
     sandbox_identity: str
     reader_client_id: str | None  # fallback: the policy's `github_apps.reader.client_id` wins
     reader_key_path: str
@@ -15,11 +15,9 @@ class Settings:
     listen_host: str = "0.0.0.0"
     listen_port: int = 8080
     audit_file: str | None = None
-    pusher_client_id: str | None = None  # the Pusher App: the push tier is off unless both are set
+    pusher_client_id: str | None = None  # the Pusher App (PR notices): off unless both are set
     pusher_key_path: str | None = None
-    push_tokens_path: str | None = None  # default: next to the state file
-    policy_repo: str | None = None  # owner/name of ta-policy: `repo-onboard` opens its policy PR there (off when unset)
-    policy_file: str = "deploy/broker.yaml"
+    policy_repo: str | None = None  # owner/name of ta-policy: the releases the broker follows (TG_POLICY_SOURCE=release)
     policy_source: bool = False  # TG_POLICY_SOURCE=release: the policy is ta-policy's latest release (needs TG_POLICY_REPO); TG_POLICY_PATH is then unused
     policy_pin: str | None = None  # TG_POLICY_PIN: hold this release tag instead of following `latest`
     controller_identity: str | None = None  # the one ServiceAccount allowed to call /c/v1 (read-only)
@@ -53,9 +51,7 @@ class Settings:
             audit_file=env.get("TG_AUDIT_FILE") or None,
             pusher_client_id=env.get("TG_GITHUB_APP_PUSHER_CLIENT_ID") or None,
             pusher_key_path=env.get("TG_GITHUB_APP_PUSHER_KEY_PATH") or None,
-            push_tokens_path=env.get("TG_PUSH_TOKENS_PATH") or None,
             policy_repo=env.get("TG_POLICY_REPO") or None,
-            policy_file=env.get("TG_POLICY_FILE") or "deploy/broker.yaml",
             controller_identity=env.get("TG_CONTROLLER_IDENTITY") or None,
             operator_github_users=tuple(u for u in env.get("TG_OPERATOR_GITHUB_USERS", "").replace(",", " ").split() if u),
             operator_keys_path=env.get("TG_OPERATOR_KEYS_PATH", cls.operator_keys_path),

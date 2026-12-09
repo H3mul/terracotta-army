@@ -1,100 +1,90 @@
 import asyncio
-import io
 import re
 
 import pytest
-from fake_github import FakeGitHub, new_keypair
+from rig import H, make_rig
 from starlette.testclient import TestClient
 
-from terracotta_general import CONTRACT_VERSION
 from terracotta_general.api import admin_app, sandbox_app
-from terracotta_general.audit import AuditLog
-from terracotta_general.broker import Broker
-from terracotta_general.github import App
-from terracotta_general.grants import Grants
-from terracotta_general.policy import Policy
-from terracotta_general.requests import RequestStore
-from terracotta_general.standing import StandingRead
 
-PRIV, PUB = new_keypair()
-SANDBOX = "system:serviceaccount:ws:sandbox"
-POLICY = Policy.load("""
-read:
-  standing: {allow: ["octo/mine"], deny: ["octo/secret"]}
-  adhoc: {allow: ["octo/*"], max_ttl: 2h}
-write: {deny: ["octo/frozen"], push: {allow: ["octo/a", "octo/b", "octo/c", "octo/d", "octo/e", "octo/frozen", "octo/nopush", "octo/nowrite", "octo/crit", "octo/secret", "octo/zzz", "octo/x", "octo/ok", "octo/app"]}}
-""")
-H = {"X-Contract-Version": str(CONTRACT_VERSION), "Authorization": "Bearer good"}
-
-
-class Auth:
-    async def identify(self, t):
-        return SANDBOX if t == "good" else None
+NOREAD = {"grants": {"read": {"enabled": False}}}
 
 
 @pytest.fixture
-def env():
-    fake = FakeGitHub(PUB, {1: ("octo", ["mine", "other", "secret"])})
-    app = App(fake.client_id, PRIV, fake.client())
-    store, buf = RequestStore(), io.StringIO()
-    audit = AuditLog(buf)
-    b = Broker(lambda: POLICY, store, audit, Auth(), SANDBOX,
-               StandingRead(app, lambda: POLICY, audit), Grants(app, store, lambda: POLICY, audit))
-    asyncio.run(b.standing.refresh())
-    return b, TestClient(sandbox_app(b)), TestClient(admin_app(b)), fake, buf
+def env(tmp_path):
+    r = make_rig(tmp_path, **{"octo/mine": {}, "octo/secret": NOREAD})
+    return r, TestClient(sandbox_app(r.broker)), TestClient(admin_app(r.broker))
 
 
 def cred(client, path, username="", host="github.com"):
     return client.post("/v1/credential", headers=H, json={"host": host, "path": path, "username": username})
 
 
-def test_standing_repo_gets_token_and_audit_has_no_secret(env):
-    _, c, _, _, buf = env
-    r = cred(c, "octo/mine.git")
-    assert r.status_code == 200 and r.json()["username"] == "x-access-token"
-    assert r.json()["password"].startswith("ghs_") and r.json()["password"] not in buf.getvalue()
+def test_a_member_gets_a_token_and_audit_has_no_secret(env):
+    r, c, _ = env
+    resp = cred(c, "octo/mine.git")
+    assert resp.status_code == 200 and resp.json()["username"] == "x-access-token"
+    assert resp.json()["password"].startswith("ghs_") and resp.json()["password"] not in r.buf.getvalue()
+    assert r.fake.tokens[resp.json()["password"]]["perms"] == {"contents": "read", "metadata": "read"}
 
 
-def test_denial_hints_name_the_operator_command(env):
-    _, c, _, _, _ = env
-    assert "terracotta-general grant read octo/other" in cred(c, "/octo/other").json()["hint"]
-    assert "not readable" in cred(c, "octo/secret").json()["hint"]
-    assert "not readable" in cred(c, "stranger/x").json()["hint"]
-    # no push tier is configured here: a write is the operator's own push (D22), never an approval
+def test_the_token_is_cached_for_the_policy_ttl_and_minted_again_after_it(tmp_path):
+    from terracotta_general.reads import ReadTokens
+    r = make_rig(tmp_path, {"grants": {"read": {"ttl": "10m"}}}, **{"octo/mine": {}})
+    now = [1000.0]
+    reads = ReadTokens(r.broker.app, r.life.policy, r.broker.audit, r.broker.reads._ledger, clock=lambda: now[0])
+    first = asyncio.run(reads.token_for("octo/mine"))
+    assert first.expires_at == 1600.0  # the caller sees the ttl, not GitHub's longer token life
+    now[0] += 300
+    assert asyncio.run(reads.token_for("octo/mine")).value == first.value  # cached: one mint
+    assert len(r.fake.tokens) == 1
+    now[0] += 400
+    second = asyncio.run(reads.token_for("octo/mine"))
+    assert second.value != first.value and r.fake.tokens[first.value]["revoked"]
+
+
+def test_a_non_member_and_a_member_with_read_off_get_no_credential(env):
+    r, c, _ = env
+    for repo, why in (("octo/other", "membership is explicit"), ("octo/secret", "switches `read` off"), ("stranger/x", "membership is explicit")):
+        resp = cred(c, repo)
+        assert resp.status_code == 403 and "not readable" in resp.json()["hint"] and why in resp.json()["hint"]
+    assert not r.fake.tokens  # nothing was minted for any of them
+
+
+def test_ci_read_adds_the_check_permissions_to_the_read_token(tmp_path):
+    r = make_rig(tmp_path, **{"octo/mine": {"grants": {"push": {"ci_read": True}}}, "octo/other": {}})
+    c = TestClient(sandbox_app(r.broker))
+    assert r.fake.tokens[cred(c, "octo/mine").json()["password"]]["perms"] == {"contents": "read", "metadata": "read", "checks": "read", "actions": "read", "statuses": "read"}
+    assert r.fake.tokens[cred(c, "octo/other").json()["password"]]["perms"] == {"contents": "read", "metadata": "read"}
+
+
+def test_a_write_credential_is_never_served_here(env):
+    _, c, _ = env
     for repo in ("octo/mine", "octo/other"):
-        r = cred(c, repo, username="writer")
-        assert r.status_code == 403 and "from their own machine" in r.json()["hint"] and r.status_code != 202
-        assert not re.search(r"credential|agent forward|ssh-agent", r.json()["hint"], re.IGNORECASE)  # A5: never advise forwarding
+        resp = cred(c, repo, username="writer")
+        assert resp.status_code == 403 and "git gate" in resp.json()["hint"]
+        assert not re.search(r"credential|agent forward|ssh-agent", resp.json()["hint"].replace("no write credential", ""), re.IGNORECASE)  # A5: never advise forwarding
 
 
-def test_adhoc_grant_then_credential_then_revoke(env):
-    _, c, admin, fake, _ = env
-    g = admin.post("/admin/grant", json={"repo": "octo/other", "level": "read", "ttl": "10m"})
-    assert g.status_code == 200 and g.json()["ttl"] == 600
-    r = cred(c, "octo/other")
-    assert r.status_code == 200
-    assert admin.post("/admin/revoke", json={"repo": "octo/other"}).json() == {"revoked": 1}
-    assert cred(c, "octo/other").status_code == 403
-    assert fake.tokens[r.json()["password"]]["revoked"]
-
-
-def test_admin_grant_errors(env):
-    _, _, admin, _, _ = env
-    assert admin.post("/admin/grant", json={"repo": "octo/secret", "level": "read"}).status_code == 403
-    assert admin.post("/admin/grant", json={"repo": "octo/mine", "level": "write"}).status_code == 400  # D22: no write grants
-    admin.post("/admin/grant", json={"repo": "octo/other", "level": "read"})
-    assert admin.post("/admin/grant", json={"repo": "octo/other", "level": "read"}).status_code == 409
+def test_revoke_kills_the_token(env):
+    r, c, admin = env
+    resp = cred(c, "octo/mine")
+    assert admin.post("/admin/revoke", json={"repo": "octo/mine"}).json() == {"revoked": 1}
+    assert r.fake.tokens[resp.json()["password"]]["revoked"]
+    assert cred(c, "octo/mine").status_code == 200  # still a member: the next request mints a fresh one
 
 
 def test_bad_inputs(env):
-    _, c, _, _, _ = env
+    _, c, _ = env
     assert cred(c, "not-a-repo").status_code == 400
     assert cred(c, "octo/mine", host="gitlab.com").status_code == 403
     assert c.post("/v1/credential", headers=H, json={"host": 1, "path": "x"}).status_code == 400
 
 
 def test_check_and_status(env):
-    _, _, admin, _, _ = env
+    _, c, admin = env
+    cred(c, "octo/mine")
     out = admin.get("/admin/check", params={"repo": "octo/mine"}).json()
-    assert out["standing_token"] is True and "allowed" in out["standing"]
-    assert admin.get("/admin/status").json()["standing"] == ["octo/mine"]
+    assert out["member"] and out["read_token_held"] is True and out["allowed"] == {"read": True, "push": True}
+    assert admin.get("/admin/check", params={"repo": "octo/other"}).json()["member"] is False
+    assert admin.get("/admin/status").json()["reads"] == ["octo/mine"]
