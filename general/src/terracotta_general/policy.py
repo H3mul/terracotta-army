@@ -306,6 +306,23 @@ class Policy(_Strict):
     critical: list[str] = Field(default_factory=list)  # never implied: only a glob-free allow entry reaches these
     _installed: Callable[[str], bool] | None = PrivateAttr(default=None)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _legacy_keys(cls, data: object) -> object:
+        """The unversioned file's migrations (ta-policy-tree 6.1): removed write keys are refused, `apps:` becomes `github_apps:`."""
+        if not isinstance(data, dict):
+            return data
+        gone = [f"write.{k}" for k in REMOVED_WRITE_KEYS if isinstance(data.get("write"), dict) and k in data["write"]]
+        if gone:
+            raise ValueError(f"{', '.join(gone)} removed (D22: the approved write tier is gone; writes are the push tier "
+                             "or the operator's own push): delete them from the policy")
+        if "apps" in data:  # ponytail: one-release alias for the old key; the tree's `policy migrate` replaces it
+            if "github_apps" in data:
+                raise ValueError("both `apps:` and `github_apps:` are set: delete `apps:`")
+            warnings.warn("policy key `apps:` is renamed `github_apps:`; rename it (accepted for one release)", stacklevel=2)
+            data = {("github_apps" if k == "apps" else k): v for k, v in data.items()}
+        return data
+
     def bind(self, installed: Callable[[str], bool]) -> Policy:
         """A copy that can see which repos the Apps are installed on (what `implied` is checked against)."""
         p = self.model_copy()
@@ -327,15 +344,6 @@ class Policy(_Strict):
             data = yaml.load(text, _UniqueKeys) or {}
         except yaml.YAMLError as e:
             raise ValueError(f"not valid YAML: {str(e).splitlines()[0]}") from None
-        gone = [f"write.{k}" for k in REMOVED_WRITE_KEYS if isinstance(data.get("write"), dict) and k in data["write"]]
-        if gone:
-            raise ValueError(f"{', '.join(gone)} removed (D22: the approved write tier is gone; writes are the push tier "
-                             "or the operator's own push): delete them from the policy")
-        if "apps" in data:  # ponytail: one-release alias for the old key; delete after the next broker release
-            if "github_apps" in data:
-                raise ValueError("both `apps:` and `github_apps:` are set: delete `apps:`")
-            warnings.warn("policy key `apps:` is renamed `github_apps:`; rename it (accepted for one release)", stacklevel=2)
-            data["github_apps"] = data.pop("apps")
         pol = cls.model_validate(data)
         if (missing := [r for r in pol.write.push.critical if r not in {c.lower() for c in pol.critical}]):
             raise ValueError(f"write.push.critical lists {missing[0]}, which is not in the top-level `critical:` list: "

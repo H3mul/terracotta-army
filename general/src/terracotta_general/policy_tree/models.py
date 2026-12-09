@@ -31,8 +31,23 @@ RULES: dict[str, str] = {
     "paths-empty": "`paths: []`: omit the key for the whole repo, or list at least one path",
     "policy-paths-floor": "a policy-remote path that reaches a path agents may never write",
     "namespace": "a push namespace that is not a `dir/**` prefix",
+    "schema-version": "a file whose `schema` is missing or not a version this engine reads",
     "ttl": "a duration that is not a number plus s, m or h",
 }
+
+
+SCHEMA_VERSIONS = (1,)  # versions this engine reads; a bump adds a migration here (ta-policy-tree 2.5)
+
+
+def _check_schema(data: object) -> object:
+    """`before` hook of every file model: a missing or unknown `schema` is refused with its own message, before field errors."""
+    if isinstance(data, dict):
+        v = data.get("schema")
+        if v is None:
+            raise RuleError("schema-version", f"`schema` is required (this engine reads {', '.join(map(str, SCHEMA_VERSIONS))})")
+        if v not in SCHEMA_VERSIONS or isinstance(v, bool):
+            raise RuleError("schema-version", f"`schema: {v}` is not supported (this engine reads {', '.join(map(str, SCHEMA_VERSIONS))}): upgrade the engine or run `policy migrate`")
+    return data
 
 
 class GatePolicy(_Strict):
@@ -87,7 +102,14 @@ class PushDefaults(_Strict):
     ci_read: bool = Field(default=False, description="Whether push tokens also read checks, Actions runs and statuses (the Pusher App must have those permissions); a repo file may override it. Default: false.")
 
 
-class Root(_Strict):
+class _Versioned(_Strict):
+    @model_validator(mode="before")
+    @classmethod
+    def _schema(cls, data: object) -> object:
+        return _check_schema(data)
+
+
+class Root(_Versioned):
     """`policy/broker.yaml`: everything that is not per repo, plus the defaults a repo file overrides."""
 
     schema_version: Literal[1] = Field(alias="schema", description="Schema version of this file. Required; an unknown version is refused.")
@@ -110,7 +132,7 @@ class Root(_Strict):
         return self
 
 
-class _RepoBase(_Strict):
+class _RepoBase(_Versioned):
     schema_version: Literal[1] = Field(alias="schema", description="Schema version of this file. Required; an unknown version is refused.")
     repo: str | None = Field(default=None, description="Optional echo of the repo name. When present it must equal the file path, lowercase. Default: omitted (the path is the identity).")
     project: str | None = Field(default=None, description="The project this repo belongs to; a project's repo list is derived from these. Default: none.")
@@ -120,6 +142,8 @@ class _RepoBase(_Strict):
     @field_validator("repo")
     @classmethod
     def _repo(cls, v: str | None) -> str | None:
+        if v is not None and v != v.lower():
+            raise ValueError(f"repo takes the lowercase name {v.lower()!r}: the path is lowercase and is the identity")
         return None if v is None else _exact_repo(v, "repo")
 
 

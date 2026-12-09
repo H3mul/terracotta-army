@@ -167,10 +167,11 @@ def test_one_tier_per_file_and_unknown_keys_refused():
         REPO.validate_python({"schema": 2, "tier": "gate"})
 
 
-def test_repo_echo_is_lowercased_and_exact():
-    assert REPO.validate_python({"schema": 1, "tier": "gate", "repo": "O/R"}).repo == "o/r"
-    with pytest.raises(ValidationError):
-        REPO.validate_python({"schema": 1, "tier": "gate", "repo": "o/*"})
+def test_repo_echo_is_lowercase_and_exact():
+    assert REPO.validate_python({"schema": 1, "tier": "gate", "repo": "o/r"}).repo == "o/r"
+    for bad in ("O/R", "o/*"):
+        with pytest.raises(ValidationError):
+            REPO.validate_python({"schema": 1, "tier": "gate", "repo": bad})
 
 
 def test_matching():
