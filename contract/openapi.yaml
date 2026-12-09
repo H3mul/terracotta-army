@@ -66,7 +66,7 @@ paths:
         "403": { description: Caller is not the controller identity }
   /v1/push-eligible:
     get:
-      summary: Sandbox, read-only. Same answer as /c/v1/push-eligible, for `ws remote adopt-fork`. (ta-v1-scope-reset 10.1)
+      summary: Sandbox, read-only. Same answer as /c/v1/push-eligible, for the workspace helper (`ws remote refresh`).
       parameters:
         - { name: repo, in: query, required: true, schema: { type: string, example: "owner/name" } }
       responses:

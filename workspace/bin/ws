@@ -6,8 +6,7 @@
   ws store clone OWNER/REPO    clone the central OpenSpec repo into /workspace/openspec
   ws store sync                register every store under /workspace/openspec with openspec
   ws pr [--title T] [--body B] [--base BRANCH]   push this ta/* branch, open a pull request, announce it in chat
-  ws remote refresh            point this checkout's pushes at the git gate (private gate repos) or back at GitHub
-  ws remote adopt-fork OWNER/FORK   origin becomes the (repo-onboarded) fork, the original stays as `upstream`
+  ws remote refresh            point this checkout's pushes at the git gate (member repos with push enabled)
   ws keys refresh              fetch the SSH keys of WS_GITHUB_USERS from GitHub now (ws-supervisor does it every 6 hours)
 
 A project points at its spec store with `store: <id>` in openspec/config.yaml; each machine maps
@@ -33,8 +32,8 @@ REPO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$")
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 USAGE = ("usage: ws clone OWNER/REPO [NAME] | ws status | ws store clone OWNER/REPO | ws store sync"
          " | ws keys refresh | ws pr [--title T] [--body B] [--base BRANCH]"
-         " | ws ci | ws remote adopt-fork OWNER/FORK | ws remote refresh")
-GATE = os.environ.get("TG_GATE", "http://terracotta-gate:8081")  # the git gate: private repos in write.push.gate push here (ta-git-gate)
+         " | ws ci | ws remote refresh")
+GATE = os.environ.get("TG_GATE", "http://terracotta-gate:8081")  # the git gate: member repos with push enabled push here (ta-git-gate)
 REGISTRY = pathlib.Path(os.environ.get("OPENSPEC_REGISTRY", pathlib.Path.home() / ".local/share/openspec/stores/registry.yaml"))
 
 
@@ -129,10 +128,9 @@ def git(cwd: str, *args: str, check: bool = True) -> subprocess.CompletedProcess
     return subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, check=check)
 
 
-def write_token(repo: str) -> str | None:
-    """The write token for `repo` through the credential helper (nothing is stored or printed)."""
-    r = subprocess.run(["git", "credential", "fill"], capture_output=True, text=True, check=False, input=(
-        f"protocol=https\nhost=github.com\npath={repo}.git\nusername=writer\n\n"))
+def read_token(repo: str) -> str | None:
+    """The read token for `repo` through the credential helper (nothing is stored or printed). There is no write token: pushes go through the gate."""
+    r = subprocess.run(["git", "credential", "fill"], capture_output=True, text=True, check=False, input=f"protocol=https\nhost=github.com\npath={repo}.git\n\n")
     for line in r.stdout.splitlines():
         if line.startswith("password="):
             return line.split("=", 1)[1]
@@ -171,8 +169,8 @@ def uses_gate(cwd: str) -> bool:
 
 
 def refresh_remote(cwd: str, repo: str) -> str:
-    """Pushes of a gate repo (private, in write.push.gate) go to the git gate through `remote.origin.pushurl`; fetches
-    stay on GitHub. Anything else gets no pushurl, so the push-tier route is unchanged. Returns gate, token or unknown."""
+    """Pushes of a member repo go to the git gate through `remote.origin.pushurl`; fetches stay on GitHub. A repo the gate does
+    not serve gets no pushurl, so a push fails with git's own error. Returns gate, none or unknown."""
     code, out = broker_post(f"/v1/push-eligible?repo={repo.lower()}", None)
     if code != 200:
         return "unknown"
@@ -181,7 +179,7 @@ def refresh_remote(cwd: str, repo: str) -> str:
         return "gate"
     if uses_gate(cwd):
         git(cwd, "config", "--unset", "remote.origin.pushurl", check=False)
-    return "token"
+    return "none"
 
 
 def remote_refresh() -> int:
@@ -195,39 +193,7 @@ def remote_refresh() -> int:
     if kind == "unknown":
         print("ws: could not ask the broker; the push route is unchanged", file=sys.stderr)
         return 1
-    print(f"ws: pushes for {m[1]} go to the " + ("git gate" if kind == "gate" else "GitHub push tier"))
-    return 0
-
-
-def adopt_fork(fork: str) -> int:
-    """Point this clone's `origin` at the user's fork and keep the original as `upstream` (local git config only, no
-    credential stored). Refused unless the broker says the fork is push-eligible: the fork must be repo-onboarded first."""
-    if not REPO.fullmatch(fork) or ".." in fork:
-        print(f"ws: not an owner/repo: {fork!r}", file=sys.stderr)
-        return 2
-    fork = fork.lower()
-    code, out = broker_post(f"/v1/push-eligible?repo={fork}", None)
-    if code != 200:
-        print("ws: could not ask the broker whether the fork can take pushes", file=sys.stderr)
-        return 1
-    if not out.get("eligible"):
-        print(f"ws: {fork} is not ready for agent pushes ({out.get('reason', 'unknown')}). Tell the user: fork it, "
-              "repo-onboard the fork (ta-policy/tools/repo_onboard.py --fork), then ask me to adopt it.", file=sys.stderr)
-        return 1
-    url = f"https://github.com/{fork}.git"
-    cur = git(".", "remote", "get-url", "origin", check=False)
-    if cur.returncode:
-        print("ws: this directory is not a git checkout with an origin", file=sys.stderr)
-        return 1
-    if cur.stdout.strip().lower().removesuffix(".git") == url.removesuffix(".git"):
-        print(f"ws: origin is already {fork}")
-        return 0
-    if git(".", "remote", "get-url", "upstream", check=False).returncode:
-        git(".", "remote", "rename", "origin", "upstream")
-        git(".", "remote", "add", "origin", url)
-    else:  # an upstream remote exists already: only repoint origin
-        git(".", "remote", "set-url", "origin", url)
-    print(f"ws: origin is now {fork}; the original stays as `upstream`. Push ta/** to origin; PRs to upstream are the user's.")
+    print(f"ws: pushes for {m[1]} go to the git gate" if kind == "gate" else f"ws: {m[1]} takes no agent pushes (the operator adds it to the policy)")
     return 0
 
 
@@ -252,40 +218,8 @@ def pr_open(title: str | None, body: str | None, base: str | None) -> int:
     title = title or git(cwd, "log", "-1", "--format=%s").stdout.strip()
     if uses_gate(cwd):
         return gate_pr(repo, branch, title, body, base)
-    api, token = os.environ.get("WS_GITHUB_API", "https://api.github.com"), write_token(repo)
-    if not token:
-        print("ws: no push credential for this repo; the line above says why", file=sys.stderr)
-        return 1
-    hdr = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json", "Content-Type": "application/json"}
-    text = (body or "") + "\n\nOpened with `ws pr` by a workspace agent. Review before merging."
-    number = 0
-    try:
-        req = urllib.request.Request(f"{api}/repos/{repo}/pulls", method="POST", headers=hdr, data=json.dumps(
-            {"title": title[:200], "head": branch, "base": base, "body": text.strip()}).encode())
-        with urllib.request.urlopen(req, timeout=20) as r:
-            made = json.load(r)
-        number = int(made["number"])
-    except urllib.error.HTTPError as e:
-        if e.code != 422:  # 422: a PR for this branch already exists, which is fine: announce that one
-            print(f"ws: GitHub refused the pull request ({e.code})", file=sys.stderr)
-            return 1
-        try:
-            q = urllib.request.Request(f"{api}/repos/{repo}/pulls?state=open&head={repo.split('/')[0]}:{branch}", headers=hdr)
-            with urllib.request.urlopen(q, timeout=20) as r:
-                number = int(json.load(r)[0]["number"])
-        except (urllib.error.URLError, ValueError, OSError, IndexError, KeyError):
-            print("ws: GitHub refused the pull request", file=sys.stderr)
-            return 1
-    except (urllib.error.URLError, ValueError, OSError, KeyError):
-        print(f"ws: pushed {branch} but could not open the pull request; try `ws pr` again", file=sys.stderr)
-        return 1
-    LAST_PR[:] = [repo, number]
-    print(f"https://github.com/{repo}/pull/{number}")
-    code, out = broker_post("/v1/notify", {"kind": "pr", "repo": repo, "number": number})
-    print("announced in chat for review" if code == 200 else
-          f"not announced in chat ({out.get('hint', 'broker unreachable')}); give the user the link above")
-    print("The operator reviews and merges it. Do not merge it yourself.")
-    return 0
+    print(f"ws: {repo} is not served by the git gate, so there is no way to open the pull request from here; stop and tell the user", file=sys.stderr)
+    return 1
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -294,7 +228,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def gh_get(path: str, token: str) -> tuple[int, str, str]:
-    """(status, body, redirect location) of one GitHub API GET with the push token; (0, "", "") if unreachable."""
+    """(status, body, redirect location) of one GitHub API GET with the read token; (0, "", "") if unreachable."""
     api = os.environ.get("WS_GITHUB_API", "https://api.github.com")
     req = urllib.request.Request(api + path, headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
     try:
@@ -379,14 +313,14 @@ def ci() -> int:
         print("ws: run this inside a checkout made with `ws clone`", file=sys.stderr)
         return 2
     repo = m[1]
-    token = write_token(repo)
+    token = read_token(repo)
     if not token:
-        print("ws: no push credential for this repo; the line above says why", file=sys.stderr)
+        print("ws: no read credential for this repo; the line above says why", file=sys.stderr)
         return 4
     code, body, _ = gh_get(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100", token)
     if code != 200:
         print(f"ws: CI is not readable here (GitHub answered {code or 'nothing'}): the operator has to allow CI reads "
-              "(write.push.ci_read in ta-policy, and the Pusher App's Checks, Actions and Statuses read permissions)", file=sys.stderr)
+              "(grants.push.ci_read on the Broker or the repo document, and the Reader App's Checks, Actions and Statuses read permissions)", file=sys.stderr)
         return 4
     runs = json.loads(body).get("check_runs", [])
     code, body, _ = gh_get(f"/repos/{repo}/commits/{sha}/status", token)
@@ -449,8 +383,6 @@ def main(argv: list[str]) -> int:
             return wait_pr(min(int(opts["--timeout"] or 600), 3600)) if wait and rc == 0 else rc
     if argv[1:] == ["remote", "refresh"]:
         return remote_refresh()
-    if len(argv) == 4 and argv[1:3] == ["remote", "adopt-fork"]:
-        return adopt_fork(argv[3])
     if argv[1:] == ["ci"]:
         return ci()
     if argv[1:] == ["keys", "refresh"]:  # the SSH keys fetched from the owner's GitHub account

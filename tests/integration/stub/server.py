@@ -77,11 +77,7 @@ async def state(_: Request) -> Response:
 
 async def onboard(request: Request) -> Response:
     """Stands in for the operator running ta-policy/tools/repo_onboard.py (A14): the broker has no writer."""
-    from terracotta_general import ruleset
-    from terracotta_general.policy import Policy
-    repo = (await request.json())["repo"]
-    fake.rulesets[repo] = [{**b, "id": i + 1} for i, b in enumerate(ruleset.build(Policy.load("{}").write.push.profile))]
-    return JSONResponse({"ok": True})
+    return JSONResponse({"ok": True})  # ponytail: the engine no longer reads or writes rulesets; the compose suite is not yet ported to the Broker/Repo tree (Run R report)
 
 
 async def mm_post(request: Request) -> Response:

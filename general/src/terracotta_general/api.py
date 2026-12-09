@@ -171,7 +171,7 @@ def sandbox_app(b: Broker) -> Starlette:
     def push_eligible(role: str) -> Callable[[Request], Awaitable[JSONResponse]]:
         async def handler(request: Request) -> JSONResponse:
             """Read-only: does the git gate serve this repo (a member with push enabled)? Fixed-word reasons.
-            The controller asks before dispatch (A2); the workspace asks before adopting a fork (`ws remote adopt-fork`)."""
+            The controller asks before dispatch (A2); the workspace asks in `ws remote refresh`."""
             who = await authenticate(b, request, role)
             if isinstance(who, JSONResponse):
                 return who
