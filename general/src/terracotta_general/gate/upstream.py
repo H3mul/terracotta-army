@@ -64,10 +64,12 @@ class Upstream:
         """GitHub API calls with `tok` bound: (method, path, **kw) -> response."""
         return cast("Callable[..., Any]", self._app.requester(tok))
 
-    async def refresh(self, repo: str, cache_dir: Path) -> Result:
-        """Bring the cache's branches up to date (shallow: the cache needs tips, not history)."""
+    async def refresh(self, repo: str, cache_dir: Path, shallow: bool = True) -> Result:
+        """Bring the cache's branches up to date. Shallow (tips only) unless the repo has a path scope or protected refs: the
+        per-commit checks and the fast-forward test need real ancestry, and a depth-1 tip looks like a root commit (G16)."""
+        depth = ["--depth=1"] if shallow else (["--unshallow"] if (cache_dir / "shallow").exists() else [])
         async with self.token(repo, CHECK_PERMS) as tok:
-            return await git("-C", str(cache_dir), "fetch", "--quiet", "--no-tags", "--prune", "--depth=1",
+            return await git("-C", str(cache_dir), "fetch", "--quiet", "--no-tags", "--prune", *depth,
                              self._remote(repo), "+refs/heads/*:refs/heads/*", env=config_env(auth_config(tok.value)))
 
     async def push(self, repo: str, cache_dir: Path, updates: Sequence[RefUpdate], objects_env: Mapping[str, str]) -> Result:

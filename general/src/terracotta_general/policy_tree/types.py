@@ -37,7 +37,7 @@ def _path(v: str) -> str:
     body = v.removesuffix("/")
     parts = body.split("/")
     if (not body or v.startswith("/") or any(c in _BAD_PATH_CHARS for c in v)
-            or any(p in ("", ".", "..") or p.startswith(".git") for p in parts)):
+            or any(p in ("", ".", "..") or p.casefold().startswith(".git") for p in parts)):
         raise RuleError("path-grammar", f"{v!r} is not an exact file or a `dir/` prefix (no `..`, `.git*`, wildcards or absolute paths)")
     return v
 

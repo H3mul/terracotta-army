@@ -330,3 +330,37 @@ def test_delete_false_refuses_deleting_a_ta_branch(gate):
     reset_log(gate)
     r = gate.push(":refs/heads/ta/x")
     assert r.returncode != 0 and gate.events("gate-refused")[0]["reason"] == "no-delete" and gate.up_ref("refs/heads/ta/x")
+
+
+@pytest.mark.covers("path-scope", case="refuse")
+def test_promoting_an_unvetted_upstream_branch_to_main_is_refused(gate):
+    """Commits reachable from another upstream branch are not vetted by that fact: only the default branch and the ref's own old value are trusted."""
+    git("checkout", "-q", "-b", "wip", cwd=gate.seed)
+    gate.commit(gate.seed, "README", "a human's work in progress")
+    git("push", "-q", str(gate.upstream), "wip", cwd=gate.seed)
+    git("fetch", "-q", str(gate.upstream), "wip", cwd=gate.ws)
+    r = gate.push("FETCH_HEAD:refs/heads/ta/promoted")
+    refused(gate, r, "path-scope")
+
+
+@pytest.mark.covers("path-scope", case="refuse")
+def test_an_orphan_root_commit_with_out_of_scope_files_is_refused(gate):
+    """A root commit lists every file it holds (git prints a commit-id line first); the parser must not skip it."""
+    git("checkout", "-q", "--orphan", "orphan", cwd=gate.ws)
+    put(gate, "README", "replaced history")
+    refused(gate, gate.push("HEAD:refs/heads/ta/orphan"), "path-scope")
+
+
+@pytest.mark.covers("path-scope", case="accept")
+def test_an_orphan_root_commit_inside_scope_is_accepted(gate):
+    git("checkout", "-q", "--orphan", "orphan", cwd=gate.ws)
+    git("rm", "-rfq", ".", cwd=gate.ws)
+    put(gate, "export/a")
+    assert gate.push("HEAD:refs/heads/ta/orphan").returncode == 0
+
+
+def test_a_scoped_repos_cache_has_full_history_and_an_unscoped_one_stays_shallow(gate):
+    """Per-commit checks need ancestry: a depth-1 tip looks like a root commit and its whole tree like new content."""
+    put(gate, "export/a")
+    assert gate.push("HEAD:refs/heads/ta/x").returncode == 0
+    assert not list(gate.root.rglob("shallow"))

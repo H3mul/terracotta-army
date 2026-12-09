@@ -25,6 +25,7 @@ from terracotta_general.gate.upstream import Upstream
 from terracotta_general.gate.validator import DEFAULT_TOKEN, Gate, RefUpdate, check, matches_ref
 
 MAX_PUSH = 256 * 1024 * 1024
+SCOPE_TIMEOUT = 120.0
 
 
 def install_hooks(root: Path) -> Path:
@@ -45,6 +46,9 @@ class Receive:
         self._up, self._audit, self._hooks, self._ns, self._max = upstream, audit, hooks, namespace, max_push
         self._gate_for = gate_for or (lambda _repo: Gate.namespace(self._ns()))
         self.pushed: dict[tuple[str, str], float] = {}  # (repo, branch) -> when the gate last pushed it (G7); lost on restart
+
+    def gate(self, repo: str) -> Gate:
+        return self._gate_for(repo)
 
     def _log(self, event: str, repo: str, caller: str, u: RefUpdate, reason: str = "", entries: dict[str, str] | None = None) -> None:
         f: dict[str, str | int] = {"repo": repo, "ref": u.ref[:200], "old": u.old[:64], "new": u.new[:64], "caller": caller}
@@ -89,7 +93,7 @@ class Receive:
     async def _decide(self, repo: str, cache_dir: Path, msg: dict[str, Any], caller: str) -> dict[str, Any]:
         updates = [RefUpdate(o, n, r) for o, n, r in msg["cmds"]]
         gate = self._gate_for(repo)
-        default = await self._up.default_branch(repo) if DEFAULT_TOKEN in gate.protected else None
+        default = await self._up.default_branch(repo) if DEFAULT_TOKEN in gate.protected or gate.paths is not None else None
         verdict = check(updates, gate, default)
         if not verdict.ok:
             for u in updates:  # every ref command is recorded, the one that broke a rule and its siblings alike
@@ -105,7 +109,7 @@ class Receive:
             for u in updates:
                 self._log("gate-refused", repo, caller, u, "bad-quarantine")
             return {"ok": False, "messages": ["gate: push refused (bad object directory)"]}
-        scoped = await check_scope(updates, gate, default, cache_dir, {k: str(v) for k, v in env.items()})
+        scoped = await asyncio.wait_for(check_scope(updates, gate, default, cache_dir, {k: str(v) for k, v in env.items()}), SCOPE_TIMEOUT)  # a timeout is an internal error: refused and recorded
         if not scoped.ok:
             for u in updates:
                 self._log("gate-refused", repo, caller, u, scoped.rule)

@@ -83,7 +83,7 @@ def test_human_moved_the_branch_after_the_cache_refreshed_compare_and_swap_refus
     gate.human_push("HEAD:refs/heads/ta/cas")
     gate.commit(gate.ws)
 
-    async def stale(repo, d):                      # the human's push lands after the gate's refresh, before the push
+    async def stale(repo, d, **_kw):                      # the human's push lands after the gate's refresh, before the push
         from terracotta_general.gate.gitrun import Result
         return Result(0, b"", "")
     gate.up.refresh = stale                        # type: ignore[method-assign]
@@ -98,7 +98,7 @@ def test_human_created_the_branch_after_the_refresh_refuses_a_create(gate):
     human = gate.commit(gate.seed, "h", "human")
     gate.human_push("HEAD:refs/heads/ta/new")
 
-    async def stale(repo, d):
+    async def stale(repo, d, **_kw):
         from terracotta_general.gate.gitrun import Result
         return Result(0, b"", "")
     gate.up.refresh = stale                        # type: ignore[method-assign]
@@ -250,3 +250,9 @@ def test_a_suspended_or_missing_installation_refuses_with_its_own_message(gate):
     r = gate.push("HEAD:refs/heads/ta/x")
     assert r.returncode != 0 and "cannot verify" in r.stderr
     assert gate.events("gate-refused")[0]["reason"] == "unverifiable" and gate.up_ref("refs/heads/ta/x") is None
+
+
+def test_an_unscoped_repos_cache_stays_shallow(gate):
+    gate.commit(gate.ws)
+    assert gate.push("HEAD:refs/heads/ta/x").returncode == 0
+    assert list((gate.root / "cache").rglob("shallow"))

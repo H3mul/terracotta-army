@@ -118,7 +118,8 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
             return err(f"{repo} is not a private repository: the gate serves private repos only" if why == "not-private" else
                        f"cannot verify {repo} with GitHub (emergency stop, or the Pusher App is suspended or not installed on it)")
         async with cache.use(repo) as d:
-            r = await up.refresh(repo, d)
+            scope = rx.gate(repo)
+            r = await up.refresh(repo, d, shallow=scope.paths is None and not scope.protected)
             if r.rc != 0:
                 return err(f"cannot refresh {repo} from GitHub")
             try:

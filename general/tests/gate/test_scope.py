@@ -128,3 +128,16 @@ def test_the_changed_path_cap(repo, monkeypatch):
     monkeypatch.setattr(scope, "MAX_PATHS", 1)
     sha = repo.commit("export/a", extra={"export/b": "y"})
     assert repo.check(repo.base, sha).rule == "size-per-push"
+
+
+@pytest.mark.covers("path-scope", case="refuse")
+def test_a_root_commit_is_listed_in_full(repo):
+    git("checkout", "-q", "--orphan", "o", cwd=repo.path)
+    (repo.path / "other").mkdir()
+    (repo.path / "other/x").write_text("x")
+    git("add", "-A", cwd=repo.path)
+    git("commit", "-q", "-m", "root", cwd=repo.path)
+    root = git("rev-parse", "HEAD", cwd=repo.path).stdout.strip()
+    repo.rest()
+    git("branch", "-D", "o", cwd=repo.path)
+    assert repo.check("0" * 40, root, "refs/heads/ta/o").rule == "path-scope"

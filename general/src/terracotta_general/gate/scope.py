@@ -1,8 +1,9 @@
 """The rules that need git (G16): what the commits of a push change, and whether a ref moves forward only.
 
-Run in the gate process after the pure `check` and after the quarantine location is vetted. Every commit the push
-adds (`rev-list <new> --not --all`; the in-flight refs are not updated yet in `pre-receive`) is diffed on its own, so a
-revert in the same push cannot hide a blob that already landed in history. A rename is a delete plus an add (both
+Run in the gate process after the pure `check` and after the quarantine location is vetted. Every commit the push adds
+is diffed on its own, so a revert in the same push cannot hide a blob that already landed in history. "Added" means not
+reachable from the ref's old value or from the default branch: those are trusted history. Being reachable from some other
+upstream branch is not trust (a human's work in progress must not be promoted to `main` unchecked). A rename is a delete plus an add (both
 sides are checked); a merge commit counts only the paths where it differs from every parent.
 """
 
@@ -58,7 +59,10 @@ async def check_scope(updates: Sequence[RefUpdate], gate: Gate, default_branch: 
                 return _refuse("ff-only-protected" if protected else "no-force", u.ref)
         if gate.paths is None and not protected:
             continue  # no scope: the whole repo, as `ta/**` always was
-        rc, out = await run("rev-list", "--parents", f"--max-count={MAX_COMMITS + 1}", u.new, "--not", "--all")
+        if default_branch is None:
+            return _refuse("path-scope", u.ref, "default branch unknown")
+        trusted = ["refs/heads/" + default_branch, *([] if u.creates else [u.old])]
+        rc, out = await run("rev-list", "--parents", f"--max-count={MAX_COMMITS + 1}", u.new, "--not", *trusted)
         if rc != 0:
             return _refuse("path-scope", u.ref, "cannot list the pushed commits")
         commits = [line.split() for line in out.decode().splitlines() if line]
@@ -69,7 +73,7 @@ async def check_scope(updates: Sequence[RefUpdate], gate: Gate, default_branch: 
                 return _refuse("no-merge-protected", u.ref, commit)
             changed: dict[str, str] | None = None
             for p in parents or [""]:
-                args = ("diff-tree", "-r", "-z", "--raw", "--no-renames", *((p,) if p else ("--root",)), commit)
+                args = ("diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-commit-id", *((p,) if p else ("--root",)), commit)
                 rc, raw = await run(*args)
                 if rc != 0:
                     return _refuse("path-scope", u.ref, f"cannot diff {commit}")
@@ -81,6 +85,6 @@ async def check_scope(updates: Sequence[RefUpdate], gate: Gate, default_branch: 
             for path, mode in (changed or {}).items():
                 if gate.paths is not None and not any(matches_path(s, path) for s in gate.paths):
                     return _refuse("path-scope", u.ref, path)
-                if mode in SPECIAL_MODES or any(c.startswith(".git") for c in path.split("/")):
+                if mode in SPECIAL_MODES or any(c.casefold().startswith(".git") for c in path.split("/")):
                     return _refuse("special-entry", u.ref, path)
     return Verdict(True)
