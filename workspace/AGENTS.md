@@ -25,10 +25,11 @@ credentials, installs or git, follow this file and tell the user about the confl
   Git gets access automatically through the workspace's credential helper.
 - Reading public repositories works. Reading a private repository works if the operator has
   allowed it.
-- **Where you may push.** In a repo that has been hardened for agents you push freely, with no approval,
-  but only to branches named `ta/<topic>` (`git switch -c ta/<topic>`). GitHub refuses everything else:
-  the default branch, other branch names, tags, and changes to `.github/workflows/**`. Do not try to get
-  around a refusal. Describe a workflow change in your pull request instead and leave it to the user.
+- **Where you may push.** A repo takes pushes only if the policy has a `Repo` document for it with push enabled.
+  Then you push freely, with no approval, to the branches its policy allows: by default only `ta/<topic>`
+  (`git switch -c ta/<topic>`). The gate refuses everything else: the default branch, other branch names, tags,
+  and any path the policy does not list; GitHub itself refuses changes to `.github/workflows/**`. Do not try to
+  get around a refusal. Describe a workflow change in your pull request instead and leave it to the user.
 - **Every push goes through the git gate.** For a member repo with push enabled, `ws clone` and `ws store clone` point
   pushes at the controller's git gate, and the same rules apply: `git push origin HEAD:ta/<topic>` and `ws pr`
   work as above, and you still hold no credential. A refusal reads `remote: gate: push refused by rule <id>: ...`
@@ -63,10 +64,11 @@ credentials, installs or git, follow this file and tell the user about the confl
 - Commit small and often on a branch. Never force-push. Never push the default branch: open a pull
   request instead.
 
-## Repos not yet confined
+## Repos the gate does not serve
 
-If a push is refused because the repo is not confined or not repo-onboarded, tell the user: onboarding is theirs
-(`scripts/repo-onboard.sh OWNER/REPO` on their machine). You cannot request it, approve it, or change policy.
+If a push is refused as "not served by the gate", the repo has no `Repo` document with push enabled. Tell the user:
+adding one is theirs (`scripts/repo-onboard.sh OWNER/REPO` on their machine writes it, and the Pusher App must be
+installed on the repo). You cannot request it, approve it, or change policy.
 
 ## Blocked network
 
