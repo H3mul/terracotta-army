@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""tini's child: runs sshd and the happier daemon, restarts them, reports health.
+"""tini's child: runs sshd, the happier daemon and the paseo daemon, restarts them, reports health.
 
 sshd is required: if it crash-loops the supervisor exits non-zero so the pod restarts and shows
-as failed. The happier daemon is optional (it needs pairing first) and is retried forever.
+as failed. The happier and paseo daemons are optional (each needs pairing first) and are retried forever.
 `ws-supervisor --health` is the probe: exit 0 only if the supervisor reports sshd up and port
 2222 accepts connections.
 """
@@ -48,6 +48,12 @@ DOTFILES_URL = "https://github.com/h3mul/dotfiles"
 DOTFILES_DIR = HOME / ".local/share/chezmoi"
 HOME_EVERY, HOME_RETRY, HOME_TIMEOUT = 6 * 3600, 600, 300
 home_status: dict = {}  # last `home sync` result, reported in the status file
+PASEO_HOME = HOME / ".paseo"
+PASEO_LISTEN = "127.0.0.1:6767"  # loopback only: clients meet the daemon through the relay, never an inbound port
+PASEO_PASSWORD_FILE = pathlib.Path(os.environ.get("WS_PASEO_PASSWORD_FILE", "/run/secrets/paseo/PASEO_PASSWORD"))
+LLM_FILE = pathlib.Path(os.environ.get("WS_LLM_FILE", "/run/secrets/llm/CLAUDE_OAUTH_TOKEN"))
+# Written to the home's config.json before the daemon starts: the Paseo MCP tools injected into agents, and plugins, stay off.
+PASEO_SETTINGS = (("daemon.tools.enabled", "false"), ("pluginsEnabled", "false"))
 MEM_EVERY, MEM_TIMEOUT = 3600, 900
 MEM_STAMP = HOME / ".claude-mem-sync/last-run"
 MEM_LOG = HOME / ".claude-mem-sync/logs/supervisor.log"
@@ -239,9 +245,36 @@ def happier_paired() -> bool:
     return d.is_dir() and any(d.iterdir())
 
 
+def paseo_ready() -> bool:
+    """Paired (`paseo daemon pair` wrote the identity) and a password is mounted: the API is never left open."""
+    return (PASEO_HOME / "daemon-keypair.json").is_file() and PASEO_PASSWORD_FILE.is_file()
+
+
+def paseo_prepare() -> bool:
+    for key, value in PASEO_SETTINGS:
+        r = subprocess.run(["paseo", "daemon", "config", "set", key, value, "--home", str(PASEO_HOME)],
+                           capture_output=True, text=True, timeout=60, check=False)
+        if r.returncode != 0:
+            log(f"paseo: could not set {key}: {(r.stderr or r.stdout).strip()[-300:]}; not starting it")
+            return False
+    return True
+
+
+def paseo_env() -> dict:
+    """The launcher's job for this process only (ta-threat-model 1.4): the password and the Claude credential come from
+    read-only files and go into the paseo daemon's environment, not the supervisor's or a login shell's."""
+    env = {**os.environ, "PASEO_LISTEN": PASEO_LISTEN}
+    for name, path in (("PASEO_PASSWORD", PASEO_PASSWORD_FILE), ("CLAUDE_CODE_OAUTH_TOKEN", LLM_FILE)):
+        try:
+            env[name] = path.read_text().strip()
+        except OSError:
+            pass
+    return env
+
+
 class Service:
-    def __init__(self, name: str, argv: list[str], required: bool):
-        self.name, self.argv, self.required = name, argv, required
+    def __init__(self, name: str, argv: list[str], required: bool, env=None):
+        self.name, self.argv, self.required, self.env = name, argv, required, env
         self.proc: subprocess.Popen | None = None
         self.exits: list[float] = []
         self.next_start = 0.0
@@ -259,7 +292,7 @@ class Service:
                 raise SystemExit(1)
             self.next_start = now + min(30.0, 2.0 ** len(self.exits))
         if not self.proc and now >= self.next_start:
-            self.proc = subprocess.Popen(self.argv)
+            self.proc = subprocess.Popen(self.argv, env=self.env() if self.env else None)
             log(f"started {self.name} (pid {self.proc.pid})")
 
     def stop(self) -> None:
@@ -330,6 +363,8 @@ def main() -> int:
     log("host key " + fp.stdout.strip())
     sshd = Service("sshd", ["/usr/sbin/sshd", "-D", "-e", "-f", str(cfg)], required=True)
     happier = Service("happier", ["happier", "daemon", "start-sync"], required=False)
+    paseo = Service("paseo", ["paseo", "daemon", "run", "--home", str(PASEO_HOME)], required=False, env=paseo_env)
+    paseo_retry = 0.0
     services = [sshd]
     stopping: list[int] = []
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(1))
@@ -339,9 +374,14 @@ def main() -> int:
             now = time.time()
             if happier not in services and happier_paired():
                 services.append(happier)
+            if paseo not in services and now >= paseo_retry and paseo_ready():
+                if paseo_prepare():
+                    services.append(paseo)
+                else:
+                    paseo_retry = now + 300  # `paseo daemon config set` is a node start: not once a second
             for s in services:
                 s.tick(now)
-            STATUS.write_text(json.dumps({"ts": now, "sshd": sshd.up(), "happier": happier.up(), "home_sync": home_status, "mem_sync": mem_status}))
+            STATUS.write_text(json.dumps({"ts": now, "sshd": sshd.up(), "happier": happier.up(), "paseo": paseo.up(), "home_sync": home_status, "mem_sync": mem_status}))
             time.sleep(1)
     finally:
         for s in services:
