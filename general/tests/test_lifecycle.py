@@ -44,7 +44,7 @@ def test_reformat_is_a_noop_and_a_change_applies(tmp_path):
 def test_invalid_tree_keeps_last_good_until_a_good_one_arrives(tmp_path):
     tree = write_tree(tmp_path / "p", None, **MINE)
     life = Lifecycle(str(tmp_path / "s.json"), str(tree))
-    (tree / "repos" / "bad.yaml").write_text("schema: 1\nkind: Repo\nmetadata: {name: bad}\nrepo: github.com/octo/x\nnonsense: 1\n")
+    (tree / "repos" / "bad.yaml").write_text("schema: 1\nkind: GitRepo\nmetadata: {name: bad}\nrepo: github.com/octo/x\nnonsense: 1\n")
     assert life.reload() is None and life.invalid and readable(life, "octo/mine")
     (tree / "repos" / "bad.yaml").unlink()
     life.reload()
@@ -96,7 +96,7 @@ def test_there_is_no_approve_route(rig):
 
 def test_invalid_tree_is_reported_not_applied(rig):
     r, c = rig
-    (r.tree / "broker.yaml").write_text("schema: 1\nkind: Broker\nnonsense: 1\n")
+    (r.tree / "brokers" / "git.yaml").write_text("schema: 1\nkind: GitBroker\nnonsense: 1\n")
     asyncio.run(apply_policy(r.broker))
     out = c.get("/admin/policy").json()
     assert out["invalid"]["why"] and r.broker.policy().decide_read("octo/mine").allowed

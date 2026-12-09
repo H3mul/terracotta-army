@@ -14,7 +14,7 @@ import ast
 import re
 from pathlib import Path
 
-from terracotta_general.policy_tree.models import Broker, Repo, key_paths, vocabulary
+from terracotta_general.policy_tree.models import GitBroker, GitRepo, key_paths, vocabulary
 
 SRC = Path(__file__).resolve().parents[2] / "general/src/terracotta_general"
 # The models themselves may spell them.
@@ -26,7 +26,7 @@ MARK = re.compile(r"#\s*policy-key:")
 
 
 def key_sets() -> tuple[set[str], set[str]]:
-    keys = {k.split(".", 1)[1] for k in vocabulary()["key"] if "." in k} | set(key_paths(Broker)) | set(key_paths(Repo))
+    keys = {k.split(".", 1)[1] for k in vocabulary()["key"] if "." in k} | set(key_paths(GitBroker)) | set(key_paths(GitRepo))
     return {k for k in keys if "." in k}, {k.rsplit(".", 1)[-1] for k in keys}
 
 
@@ -89,7 +89,7 @@ def test_no_enforcement_module_reads_annotations():
 
 def test_the_lint_catches_what_it_is_for():
     dotted, leaves = key_sets()
-    bad = 'msg = "put grants.push.allowed_refs in the policy"\nx = data.get("grants")\ny = raw["notify"]\nok = path(Broker, "grants.push.allowed_refs")\nz = other.get("grants")\nm = "grants.push.allowed_refs"  # policy-key: legacy\n'
+    bad = 'msg = "put grants.push.allowed_refs in the policy"\nx = data.get("grants")\ny = raw["notify"]\nok = path(GitBroker, "grants.push.allowed_refs")\nz = other.get("grants")\nm = "grants.push.allowed_refs"  # policy-key: legacy\n'
     out = problems(Path("m.py"), bad, dotted, leaves)
     assert len(out) == 3 and "grants.push.allowed_refs" in out[0] and "'grants'" in out[1] and "'notify'" in out[2], out
     assert problems(Path("m.py"), '"""grants.push.allowed_refs in a docstring is prose."""\n', dotted, leaves) == []

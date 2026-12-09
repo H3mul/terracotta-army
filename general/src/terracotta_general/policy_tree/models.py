@@ -1,7 +1,7 @@
 """Models of the policy documents (ta-policy-tree T1 to T3, T10, T11; gate grammar from ta-git-gate G16).
 
-Every document has `schema`, `kind` and a `metadata` block. `Broker` (`policy/broker.yaml`) is the root: its `grants` and
-`notify` blocks are the defaults every member inherits. `Repo` (any file under `policy/repos/`) makes a repo a member and
+Every document has `schema`, `kind` and a `metadata` block. `GitBroker` (any file under `policy/brokers/`) is the git family's root: its `grants` and
+`notify` blocks are the defaults every member inherits. `GitRepo` (any file under `policy/repos/`) makes a repo a member and
 overrides those blocks key by key. Every model and field states its behaviour in `description`: that text is the schema's hover help
 and the generated reference.
 """
@@ -27,12 +27,13 @@ RULES: dict[str, str] = {
     "default-needs-paths": "an `allowed_refs` entry that opens the default branch on a repo with no `paths` (the default branch opens only with a path scope)",
     "schema-version": "a document whose `schema` is missing or not a version this engine reads",
     "ttl": "a duration that is not a number plus s, m or h",
-    "root-only": "a key that only the Broker document may set, in a Repo document",
+    "root-only": "a key that only the GitBroker document may set, in a GitRepo document",
     "name-grammar": "a `metadata.name` that is not lowercase letters, digits, `.`, `_` or `-`",
     "name-once": "two documents of one kind with the same `metadata.name`",
     "repo-remote": "a `repo` that is not a lowercase host-qualified remote the broker serves (`github.com/owner/name`)",
-    "repo-once": "two Repo documents naming the same remote",
-    "kind-directory": "a document whose kind does not match the directory it is in, or a broker.yaml that does not hold exactly one Broker document",
+    "repo-once": "two GitRepo documents naming the same remote",
+    "kind-directory": "a document whose kind does not match the directory it is in",
+    "broker-once": "two documents of one broker kind (`GitBroker`): a family has one broker document",
     "list-unique": "a label or notification event listed twice",
     "label-grammar": "a label that is not lowercase letters, digits, `.`, `_` or `-`",
     "annotation-limits": "an annotation key, value or total over the size caps, or a key that is not lowercase with an optional namespace",
@@ -108,7 +109,7 @@ class Metadata(_Strict):
 
 
 class Selector(_Strict):
-    """Chooses repos by their metadata: the one way a kind other than `Repo` may name a set of repos."""
+    """Chooses repos by their metadata: the one way a kind other than `GitRepo` may name a set of repos."""
 
     labels: list[str] = Field(default_factory=list, description="Labels a repo must carry, all of them. Default: none, so any repo.")
     project: str | None = Field(default=None, description="The project a repo must belong to. Default: any project.")
@@ -127,26 +128,26 @@ class Notify(_Strict):
 
     channel: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$", description=(
         "The chat channel for this repo's notices. Default: none, which is the controller's default channel."))
-    on: list[NotifyEvent] = Field(description=(
+    events: list[NotifyEvent] = Field(description=(
         "The events that post a notice: `pr_open` (a pull request is ready for review), `pr_merged` (the outcome of a pull request a CI merger handles), "
         "`pr_stalled` (a watched pull request had no outcome in the watch window). A list replaces the inherited one; `[]` is silence. Required at the root."))
 
-    @field_validator("on")
+    @field_validator("events")
     @classmethod
-    def _on(cls, v: list[NotifyEvent]) -> list[NotifyEvent]:
-        return _unique(v, "notify.on")
+    def _events(cls, v: list[NotifyEvent]) -> list[NotifyEvent]:
+        return _unique(v, "notify.events")
 
 
 class NotifyOverride(_Strict):
-    """A repo's notification settings: each key it sets overrides the Broker's."""
+    """A repo's notification settings: each key it sets overrides the GitBroker's."""
 
     channel: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$", description="Overrides the root channel for this repo. Default: inherit the root value.")
-    on: list[NotifyEvent] | None = Field(default=None, description="Overrides the root event list for this repo (it replaces it; `[]` is silence). Default: inherit the root value.")
+    events: list[NotifyEvent] | None = Field(default=None, description="Overrides the root event list for this repo (it replaces it; `[]` is silence). Default: inherit the root value.")
 
-    @field_validator("on")
+    @field_validator("events")
     @classmethod
-    def _on(cls, v: list[NotifyEvent] | None) -> list[NotifyEvent] | None:
-        return v if v is None else _unique(v, "notify.on")
+    def _events(cls, v: list[NotifyEvent] | None) -> list[NotifyEvent] | None:
+        return v if v is None else _unique(v, "notify.events")
 
 
 def _ttl(v: str | None) -> str | None:
@@ -230,7 +231,7 @@ class PushLimitsOverride(_Strict):
     @classmethod
     def _root_only(cls, data: object) -> object:
         if isinstance(data, dict) and (bad := [k for k in ("per_day", "max_concurrent") if k in data]):
-            raise RuleError("root-only", f"`{bad[0]}` is set in the Broker document only")
+            raise RuleError("root-only", f"`{bad[0]}` is set in the GitBroker document only")
         return data
 
 
@@ -250,7 +251,7 @@ class PushOverride(_Strict):
 
 
 class GrantsOverride(_Strict):
-    """A repo's grants: a block it omits, or a key it leaves out, is inherited from the Broker."""
+    """A repo's grants: a block it omits, or a key it leaves out, is inherited from the GitBroker."""
 
     read: ReadOverride | None = Field(default=None, description="Overrides read settings for this repo, key by key. Default: inherit the root block.")
     push: PushOverride | None = Field(default=None, description="Overrides push settings for this repo, key by key. Default: inherit the root block.")
@@ -282,23 +283,23 @@ class Document(_Strict):
         return _check_schema(data)
 
 
-class Broker(Document):
-    """`policy/broker.yaml`, the policy root: GitHub Apps and the defaults every member inherits. It names no repo."""
+class GitBroker(Document):
+    """A file under `policy/brokers/`: the git family's policy root, the GitHub Apps and the defaults every member inherits. It names no repo."""
 
-    kind: Literal["Broker"] = Field(description="The resource type. Required.")
+    kind: Literal["GitBroker"] = Field(description="The resource type. Required.")
     github_apps: Apps = Field(default_factory=Apps, description="The GitHub Apps' public identifiers (keys stay in the deployment). Default: both empty.")
-    grants: Grants = Field(description="The defaults every member's grants start from; a Repo document overrides them key by key. Required: nothing is implied.")
+    grants: Grants = Field(description="The defaults every member's grants start from; a GitRepo document overrides them key by key. Required: nothing is implied.")
     notify: Notify = Field(description="The default notification settings every member starts from. Required.")
 
 
-class Repo(Document):
-    """A member repo. A repo with no document is denied everything; one with a bare document inherits the Broker's defaults."""
+class GitRepo(Document):
+    """A member repo. A repo with no document is denied everything; one with a bare document inherits the GitBroker's defaults."""
 
-    kind: Literal["Repo"] = Field(description="The resource type. Required.")
+    kind: Literal["GitRepo"] = Field(description="The resource type. Required.")
     repo: str = Field(description="The actual remote, host-qualified and lowercase: `github.com/owner/name`. Only github.com is served today. One document may claim a remote. Required.")
     project: str | None = Field(default=None, description="The project this repo belongs to, by name; a project's repo list is derived from these. Default: none.")
-    grants: GrantsOverride | None = Field(default=None, description="Overrides the Broker's grants for this repo, key by key. Default: inherit all of them.")
-    notify: NotifyOverride | None = Field(default=None, description="Overrides the Broker's notification settings for this repo, key by key. Default: inherit them.")
+    grants: GrantsOverride | None = Field(default=None, description="Overrides the GitBroker's grants for this repo, key by key. Default: inherit all of them.")
+    notify: NotifyOverride | None = Field(default=None, description="Overrides the GitBroker's notification settings for this repo, key by key. Default: inherit them.")
 
     @field_validator("repo")
     @classmethod
@@ -317,7 +318,7 @@ class Repo(Document):
         return self.repo.removeprefix("github.com/")
 
 
-Doc = Annotated[Broker | Repo, Field(discriminator="kind")]
+Doc = Annotated[GitBroker | GitRepo, Field(discriminator="kind")]
 
 
 @dataclass(frozen=True)
@@ -326,14 +327,14 @@ class Kind:
 
     name: str
     model: type[Document]
-    place: str  # a file (`broker.yaml`) or a directory (`repos`) under the policy root
+    place: str  # the directory under the policy root that holds the kind's documents: `brokers` for a broker kind, one per kind (T12), `repos` for its members
     consumers: str
     attachments: tuple[str, ...] = ()  # directories of non-YAML files the kind's documents reference by name
 
 
 KINDS = {k.name: k for k in (
-    Kind("Broker", Broker, "broker.yaml", "broker, gate"),
-    Kind("Repo", Repo, "repos", "broker, gate"),
+    Kind("GitBroker", GitBroker, "brokers", "broker, gate"),
+    Kind("GitRepo", GitRepo, "repos", "broker, gate"),
 )}
 
 

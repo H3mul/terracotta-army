@@ -68,7 +68,7 @@ def test_I8_policy_applies_on_a_valid_tree_and_forbidden_tokens_die(rig):
     from terracotta_general.api import apply_policy
     b, _, _, _, r = rig
     assert asyncio.run(b.reads.token_for("octo/mine"))
-    (r.tree / "broker.yaml").write_text("schema: 1\nkind: Broker\nread: {nonsense: 1}\n")
+    (r.tree / "brokers" / "git.yaml").write_text("schema: 1\nkind: GitBroker\nread: {nonsense: 1}\n")
     asyncio.run(apply_policy(b))
     assert b.policy().decide_read("octo/mine").allowed  # an invalid tree changes nothing
     r.write(None, **{"octo/third": {}})

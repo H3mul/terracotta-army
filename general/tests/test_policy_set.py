@@ -1,4 +1,4 @@
-"""ta-policy-tree 2.3, 10.2: membership decides, and every member's grants are the Broker's with its own laid over them."""
+"""ta-policy-tree 2.3, 10.2: membership decides, and every member's grants are the GitBroker's with its own laid over them."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def test_a_documents_keys_override_the_broker_one_by_one_and_lists_replace():
     assert (s.allowed_refs, s.denied_refs, s.paths, s.allow_force) == (("main",), (), ("contributions/",), False)  # the lists were replaced, the rest inherited
     assert (f.allowed_refs, f.denied_refs, f.paths, f.allow_force) == (("ta/**",), ("$default",), ("docs/",), True)
     assert p.decide_read("o/quiet").ttl == 300 and p.decide_read("o/free").ttl == 30 * 60
-    assert p.gate("nobody/x") == p.gate("o/plain")  # the Broker's defaults for a repo with no document
+    assert p.gate("nobody/x") == p.gate("o/plain")  # the GitBroker's defaults for a repo with no document
 
 
 def test_read_and_push_switch_independently():
@@ -63,12 +63,12 @@ def test_ci_read_limits_and_the_pusher_permissions_follow_the_overrides():
 
 
 def test_notify_resolves_on_and_channel_key_by_key_and_a_list_replaces():
-    p = policy_set(None, **{"o/a": {}, "o/b": {"notify": {"on": ["pr_merged"]}}, "o/c": {"notify": {"on": [], "channel": "web"}}, "o/d": {"notify": {"channel": "web"}}})
-    assert [e.value for e in p.notify("o/a").on] == ["pr_open", "pr_stalled"] and p.notify_channel("o/a") == ""
-    assert [e.value for e in p.notify("o/b").on] == ["pr_merged"]
-    assert p.notify("o/c").on == [] and p.notify_channel("O/C") == "web"  # `[]` is silence, not "inherit"
-    assert [e.value for e in p.notify("o/d").on] == ["pr_open", "pr_stalled"] and p.notify_channel("o/d") == "web"
-    assert [e.value for e in p.notify("none/x").on] == ["pr_open", "pr_stalled"]
+    p = policy_set(None, **{"o/a": {}, "o/b": {"notify": {"events": ["pr_merged"]}}, "o/c": {"notify": {"events": [], "channel": "web"}}, "o/d": {"notify": {"channel": "web"}}})
+    assert [e.value for e in p.notify("o/a").events] == ["pr_open", "pr_stalled"] and p.notify_channel("o/a") == ""
+    assert [e.value for e in p.notify("o/b").events] == ["pr_merged"]
+    assert p.notify("o/c").events == [] and p.notify_channel("O/C") == "web"  # `[]` is silence, not "inherit"
+    assert [e.value for e in p.notify("o/d").events] == ["pr_open", "pr_stalled"] and p.notify_channel("o/d") == "web"
+    assert [e.value for e in p.notify("none/x").events] == ["pr_open", "pr_stalled"]
 
 
 @pytest.mark.covers("default-needs-paths", case="refuse")

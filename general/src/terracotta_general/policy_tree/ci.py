@@ -1,7 +1,7 @@
 """The policy-repo CI rule that reads the tree (ta-policy-tree 6.11): `outcome`.
 
 It lives in the engine so the vocabulary exists once; ta-policy's workflows call `policy outcome`. (`agent-paths` retired with the
-policy remote: a policy repo that agents may reach is a `Repo` document with `paths`, enforced by the gate.)
+policy remote: a policy repo that agents may reach is a `GitRepo` document with `paths`, enforced by the gate.)
 """
 
 from __future__ import annotations
@@ -25,6 +25,8 @@ class Entry(BaseModel):
 
 def pushable(tree: Tree) -> set[str]:
     """Repos an agent can push code to: members whose resolved `push` is enabled."""
+    if tree.broker is None:  # no GitBroker: the family is off
+        return set()
     return {n for n, r in tree.repos.items() if resolve(tree.broker, r)[0].push.enabled}
 
 

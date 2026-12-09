@@ -276,7 +276,7 @@ def admin_app(b: Broker) -> Starlette:
         except GitHubError as e:
             return JSONResponse({"error": str(e)}, status_code=502)
         return JSONResponse({"repos": [{"repo": r, "state": "member, served by the gate" if pol.gate_eligible(r).allowed
-                                        else "member" if pol.member(r) else "not a member (no Repo document)"} for r in repos]})
+                                        else "member" if pol.member(r) else "not a member (no GitRepo document)"} for r in repos]})
 
     async def onboard_check(request: Request) -> JSONResponse:
         d = await _body(request)

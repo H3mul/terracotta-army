@@ -81,7 +81,8 @@ class Fake:
 def build(tmp: Path, tag: str, repos: dict[str, str] | None = None, commit: str = SHA, root: str = ROOT) -> dict[str, bytes]:
     src = tmp / f"src-{tag}"
     (src / "policy/repos").mkdir(parents=True, exist_ok=True)
-    (src / "policy/broker.yaml").write_text(root)
+    (src / "policy/brokers").mkdir(parents=True, exist_ok=True)
+    (src / "policy/brokers/git.yaml").write_text(root)
     for rel, text in (repos or {"a.yaml": repo_text("o/a")}).items():
         f = src / "policy/repos" / rel
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -179,7 +180,7 @@ def test_a_bad_release_is_ignored_the_last_good_keeps_serving_and_it_is_nagged_o
         api.add(tag, manifest_edit(good, tag, version="20261208.9"))
     elif how == "bad-tree":
         body = b"schema: 1\nkind: Nope\n"
-        api.add(tag, evil_tar(tag, [(tarfile.TarInfo("policy/broker.yaml"), ROOT.encode()), (tarfile.TarInfo("policy/repos/a.yaml"), body)], good))
+        api.add(tag, evil_tar(tag, [(tarfile.TarInfo("policy/brokers/git.yaml"), ROOT.encode()), (tarfile.TarInfo("policy/repos/a.yaml"), body)], good))
     else:
         api.add(tag, {**good, "manifest.json": b"{not json"})
     assert poll(src) is None
@@ -195,14 +196,14 @@ def test_an_unsafe_member_is_refused_even_when_the_manifest_vouches_for_it(env, 
     poll(src)
     good = build(tmp, "20261208.2")
     ti = tarfile.TarInfo
-    info = {"symlink": ti("policy/broker.yaml"), "dotdot": ti("policy/../x"), "absolute": ti("/etc/x"), "outside-top": ti("other/x"),
+    info = {"symlink": ti("policy/brokers/git.yaml"), "dotdot": ti("policy/../x"), "absolute": ti("/etc/x"), "outside-top": ti("other/x"),
             "dir": ti("policy/d"), "backslash": ti("policy\\x"), "hardlink": ti("policy/h")}[member]
     if member == "symlink":
         info.type, info.linkname = tarfile.SYMTYPE, "/etc/passwd"
     if member == "dir":
         info.type = tarfile.DIRTYPE
     if member == "hardlink":
-        info.type, info.linkname = tarfile.LNKTYPE, "policy/broker.yaml"
+        info.type, info.linkname = tarfile.LNKTYPE, "policy/brokers/git.yaml"
     api.add("20261208.2", evil_tar("20261208.2", [(info, b"x")], good))
     assert poll(src) is None and src.status()["version"] == "20261208.1" and nags and "unsafe" in nags[0][1]
 

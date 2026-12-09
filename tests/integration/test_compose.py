@@ -26,7 +26,7 @@ BROKER = {"github_apps": {"reader": {"client_id": "Iv-it"}, "pusher": {"client_i
           "grants": {"read": {"enabled": True, "ttl": "1h"},
                      "push": {"enabled": False, "ci_read": False, "allow_force": True, "allow_delete": True}}}
 REPOS = {"octo/mine": {}, "octo/specs": {}, "octo/work": {"grants": {"push": {"ci_read": True}}},
-         "gate/spec": {"grants": {"push": {"enabled": True}}, "notify": {"on": ["pr_merged", "pr_stalled"]}},
+         "gate/spec": {"grants": {"push": {"enabled": True}}, "notify": {"events": ["pr_merged", "pr_stalled"]}},
          "gate/pub": {"grants": {"push": {"enabled": True}}}}
 
 
@@ -480,7 +480,7 @@ def test_32_git_gate_push_end_to_end(h):
 
 
 def test_33_pr_status_and_no_ready_notice(h):
-    """ta-spec-submissions 4.4: a PR on a repo whose `notify.on` has no pr_open (opened through the gate) is announced silently, and the broker
+    """ta-spec-submissions 4.4: a PR on a repo whose `notify.events` has no pr_open (opened through the gate) is announced silently, and the broker
     reports what the stub CI says: pending, then needs-human with the rule, then merged by GitHub's own flag."""
     gate_post = lambda path, body: json.loads(h.exec(
         "sandbox", "curl", "-s", "-X", "POST", "-H", "Authorization: Bearer sandbox-token", "-H", "Content-Type: application/json",

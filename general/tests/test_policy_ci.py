@@ -1,4 +1,4 @@
-"""ta-policy-tree 6.11, 10.5: the `outcome` rule reads the tree; `agent-paths` is gone (a policy repo agents may reach is a `Repo` with `paths`)."""
+"""ta-policy-tree 6.11, 10.5: the `outcome` rule reads the tree; `agent-paths` is gone (a policy repo agents may reach is a `GitRepo` with `paths`)."""
 
 from __future__ import annotations
 

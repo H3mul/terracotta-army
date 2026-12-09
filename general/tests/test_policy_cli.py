@@ -29,11 +29,19 @@ def test_validate_ok_and_every_problem_listed(tmp_path):
     assert r.exit_code == 1 and "repos/y.yaml" in r.output and "repos/z.yml" in r.output
 
 
+def test_validate_warns_when_there_is_no_broker_document(tmp_path):
+    write_tree(tmp_path)
+    (tmp_path / "brokers" / "git.yaml").unlink()
+    r = runner.invoke(app, ["policy", "validate", str(tmp_path)])
+    assert r.exit_code == 0 and "no GitBroker document" in r.output
+
+
 def test_validate_refuses_a_missing_root_key(tmp_path):
     write_tree(tmp_path)
-    (tmp_path / "broker.yaml").write_text(yaml.safe_dump({k: v for k, v in BROKER.items() if k != "grants"}))
+    (tmp_path / "brokers").mkdir(exist_ok=True)
+    (tmp_path / "brokers" / "git.yaml").write_text(yaml.safe_dump({k: v for k, v in BROKER.items() if k != "grants"}))
     r = runner.invoke(app, ["policy", "validate", str(tmp_path)])
-    assert r.exit_code == 1 and "broker.yaml: grants: required key is missing" in r.output
+    assert r.exit_code == 1 and "brokers/git.yaml: grants: required key is missing" in r.output
 
 
 def test_validate_refuses_a_cross_document_invariant(tmp_path):
@@ -49,17 +57,17 @@ def test_validate_refuses_a_cross_document_invariant(tmp_path):
 def test_schema_is_deterministic_and_describes_the_models(tmp_path):
     r = runner.invoke(app, ["policy", "schema", str(tmp_path)])
     assert r.exit_code == 0
-    assert {p.name for p in tmp_path.iterdir()} == {"broker.schema.json", "repo.schema.json"}
+    assert {p.name for p in tmp_path.iterdir()} == {"git-broker.schema.json", "git-repo.schema.json"}
     for name, text in schemas().items():
         assert (tmp_path / name).read_text() == text
-    broker = json.loads((tmp_path / "broker.schema.json").read_text())
+    broker = json.loads((tmp_path / "git-broker.schema.json").read_text())
     assert broker["properties"]["schema"]["description"] and set(broker["required"]) == {"schema", "kind", "metadata", "grants", "notify"}
-    repo = json.loads((tmp_path / "repo.schema.json").read_text())
-    assert set(repo["required"]) == {"schema", "kind", "metadata", "repo"} and repo["properties"]["kind"]["const"] == "Repo"
-    assert set(KINDS) == {"Broker", "Repo"}  # one schema per kind in the table
+    repo = json.loads((tmp_path / "git-repo.schema.json").read_text())
+    assert set(repo["required"]) == {"schema", "kind", "metadata", "repo"} and repo["properties"]["kind"]["const"] == "GitRepo"
+    assert set(KINDS) == {"GitBroker", "GitRepo"}  # one schema per kind in the table
 
 
-PACK_ROOT = {"policy/broker.yaml": yaml.safe_dump(BROKER), "policy/repos/a.yaml": yaml.safe_dump(repo_doc("o/a")), "schema/broker.schema.json": "{}\n"}
+PACK_ROOT = {"policy/brokers/git.yaml": yaml.safe_dump(BROKER), "policy/repos/a.yaml": yaml.safe_dump(repo_doc("o/a")), "schema/broker.schema.json": "{}\n"}
 
 
 def _pack_root(tmp_path: Path) -> Path:
@@ -74,14 +82,14 @@ def test_pack_is_deterministic_and_the_manifest_matches_the_asset(tmp_path):
     src = _pack_root(tmp_path)
     runs = []
     for n in ("one", "two"):
-        os.utime(src / "policy/broker.yaml", (n == "one" and 1 or 99999,) * 2)  # mtimes must not leak into the asset
+        os.utime(src / "policy/brokers/git.yaml", (n == "one" and 1 or 99999,) * 2)  # mtimes must not leak into the asset
         r = runner.invoke(app, ["policy", "pack", str(src), str(tmp_path / n), "20261208.1", "a" * 40])
         assert r.exit_code == 0, r.output
         runs.append(((tmp_path / n / "policy-20261208.1.tar.gz").read_bytes(), json.loads((tmp_path / n / "manifest.json").read_text())))
     assert runs[0] == runs[1]
     asset, manifest = runs[0]
     with tarfile.open(tmp_path / "one/policy-20261208.1.tar.gz") as tar:
-        assert tar.getnames() == ["policy/broker.yaml", "policy/repos/a.yaml", "schema/broker.schema.json"]
+        assert tar.getnames() == ["policy/brokers/git.yaml", "policy/repos/a.yaml", "schema/broker.schema.json"]
         assert all(m.isreg() and m.uid == 0 and m.mtime == 0 for m in tar.getmembers())
     assert set(manifest["files"]) == set(PACK_ROOT) and manifest["commit"] == "a" * 40 and manifest["schema_versions"] == [1]
     assert manifest["asset_sha256"] == hashlib.sha256(asset).hexdigest()

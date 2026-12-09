@@ -38,11 +38,11 @@ def test_policy_validate_checks_a_tree_offline(tmp_path):
     write_tree(tmp_path, None, **{"octo/x": {}})
     r = runner.invoke(app, ["policy", "validate", str(tmp_path)])
     assert r.exit_code == 0 and "ok: 1 member repos" in r.output
-    (tmp_path / "repos" / "bad.yaml").write_text("schema: 1\nkind: Repo\nmetadata: {name: bad}\nrepo: github.com/octo/x\n")
+    (tmp_path / "repos" / "bad.yaml").write_text("schema: 1\nkind: GitRepo\nmetadata: {name: bad}\nrepo: github.com/octo/x\n")
     r = runner.invoke(app, ["policy", "validate", str(tmp_path)])
     assert r.exit_code == 1 and "[repo-once]" in r.output, r.output
 
 
 def test_policy_schema_writes_a_file_per_kind(tmp_path):
     r = runner.invoke(app, ["policy", "schema", str(tmp_path)])
-    assert r.exit_code == 0 and sorted(p.name for p in tmp_path.iterdir()) == ["broker.schema.json", "repo.schema.json"]
+    assert r.exit_code == 0 and sorted(p.name for p in tmp_path.iterdir()) == ["git-broker.schema.json", "git-repo.schema.json"]

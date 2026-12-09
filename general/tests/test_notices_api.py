@@ -15,7 +15,7 @@ NOPUSH = {"grants": {"push": {"enabled": False}}}
 @pytest.fixture
 def rig(monkeypatch, tmp_path):
     r = make_rig(tmp_path, pusher=True, installs={1: ("octo", ["mine", "a", "quiet"])},
-                 **{"octo/a": {}, "octo/mine": NOPUSH, "octo/quiet": {"notify": {"on": []}}})
+                 **{"octo/a": {}, "octo/mine": NOPUSH, "octo/quiet": {"notify": {"events": []}}})
     with TestClient(admin_app(r.broker), base_url="http://broker") as admin, TestClient(sandbox_app(r.broker)) as sb:
         monkeypatch.setattr(cli, "admin_client", lambda: admin)
         yield r, sb
@@ -71,7 +71,7 @@ def test_notify_is_off_during_a_stop(rig):
 
 def test_the_cli_onboard_check_and_list(rig):
     out = runner.invoke(cli.app, ["repo-onboard", "check", "octo/a", "octo/mine", "octo/zzz"]).output
-    assert "octo/a: served by the gate" in out and "octo/mine: NOT served" in out and "add a Repo document" in out
+    assert "octo/a: served by the gate" in out and "octo/mine: NOT served" in out and "add a GitRepo document" in out
     listed = runner.invoke(cli.app, ["repo-onboard", "list"]).output
     assert "octo/a" in listed and "member, served by the gate" in listed and "octo/mine" in listed
     assert runner.invoke(cli.app, ["repo-onboard", "template"]).exit_code == 2  # rulesets are gone

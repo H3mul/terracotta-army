@@ -117,7 +117,7 @@ def make_app(policy: Callable[[], PolicySet], auth: Authenticator, sandbox_ident
             return PlainTextResponse("not found", 404)
         if not policy().gate_eligible(repo).allowed:
             audit.write("gate-refused", repo=repo.lower(), caller=who, reason="not-eligible")
-            return err(f"{repo} is not served by the gate (no Repo document with push enabled): push it yourself")
+            return err(f"{repo} is not served by the gate (no GitRepo document with push enabled): push it yourself")
         return repo.lower(), who
 
     def named(request: Request) -> str:

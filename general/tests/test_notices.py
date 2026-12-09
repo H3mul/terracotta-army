@@ -1,4 +1,4 @@
-"""PR notices follow the repo's resolved `notify.on` (ta-policy-tree 10.2): pr_open, pr_merged, pr_stalled."""
+"""PR notices follow the repo's resolved `notify.events` (ta-policy-tree 10.2): pr_open, pr_merged, pr_stalled."""
 
 import asyncio
 import functools
@@ -14,7 +14,7 @@ from terracotta_general.github import App
 from terracotta_general.notices import WATCH_FOR, Notices
 
 PRIV, PUB = new_keypair()
-CI = {"notify": {"on": ["pr_merged", "pr_stalled"], "channel": "work-prs"}}
+CI = {"notify": {"events": ["pr_merged", "pr_stalled"], "channel": "work-prs"}}
 
 
 def sync(f):
@@ -75,7 +75,7 @@ async def test_a_repo_without_a_channel_goes_to_the_default_channel():
 
 @sync
 async def test_empty_notify_on_is_silence():
-    rig = Rig(**{"octo/a": {"notify": {"on": []}}})
+    rig = Rig(**{"octo/a": {"notify": {"events": []}}})
     n = rig.pr()
     assert await rig.p.pr_notice("octo/a", n) == "" and not rig.items() and not rig.p._watch
 
@@ -131,7 +131,7 @@ async def test_the_merger_outcome_becomes_one_notice(pulls, state, rule):
 
 @sync
 async def test_pr_stalled_posts_when_the_watch_window_passes_without_an_outcome():
-    rig = Rig(**{"octo/a": CI, "octo/b": {"notify": {"on": ["pr_merged"]}}})
+    rig = Rig(**{"octo/a": CI, "octo/b": {"notify": {"events": ["pr_merged"]}}})
     n, m = rig.pr(), rig.pr(repo="octo/b")
     await rig.p.pr_notice("octo/a", n)
     await rig.p.pr_notice("octo/b", m)
@@ -145,7 +145,7 @@ async def test_pr_stalled_posts_when_the_watch_window_passes_without_an_outcome(
 async def test_the_watch_ends_when_the_policy_stops_asking():
     rig = Rig(**{"octo/a": CI})
     await rig.p.pr_notice("octo/a", rig.pr())
-    rig.policy = policy_set(None, **{"octo/a": {"notify": {"on": []}}})
+    rig.policy = policy_set(None, **{"octo/a": {"notify": {"events": []}}})
     await rig.p.sweep()
     assert not rig.p._watch and not rig.items()
 

@@ -52,7 +52,7 @@ class Code(StrEnum):
 
     ALLOWED = "allowed"
     DENIED = "denied"  # a member whose grant is switched off
-    NOT_LISTED = "not_listed"  # no Repo document names it: membership is explicit
+    NOT_LISTED = "not_listed"  # no GitRepo document names it: membership is explicit
 
 
 @dataclass(frozen=True)

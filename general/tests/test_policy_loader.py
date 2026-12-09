@@ -16,7 +16,9 @@ def dump(*docs: dict) -> str:
 
 
 def tree(tmp_path: Path, files: dict[str, str], broker: str | None = None) -> Path:
-    (tmp_path / "broker.yaml").write_text(dump(BROKER) if broker is None else broker)
+    if broker != "none":  # "none": no broker document at all
+        (tmp_path / "brokers").mkdir(exist_ok=True)
+        (tmp_path / "brokers" / "git.yaml").write_text(dump(BROKER) if broker is None else broker)
     for rel, text in files.items():
         f = tmp_path / "repos" / rel
         f.parent.mkdir(parents=True, exist_ok=True)
@@ -87,12 +89,10 @@ def test_a_name_is_lowercase_and_plain(tmp_path, name):
 
 @pytest.mark.covers("kind-directory", case="refuse")
 def test_a_kind_must_match_its_directory(tmp_path):
-    out = problems(tmp_path, {"a.yaml": dump({**repo_doc("o/a"), "kind": "Broker"})})
-    assert any("[kind-directory]" in p and "expected `Repo`" in p for p in out), out
-    out = problems(tmp_path, {}, dump({**BROKER, "kind": "Repo"}))
-    assert any("[kind-directory]" in p and "broker.yaml" in p for p in out), out
-    out = problems(tmp_path, {}, dump(BROKER, {**BROKER, "metadata": {"name": "two"}}))
-    assert any("2 Broker documents" in p for p in out), out
+    out = problems(tmp_path, {"a.yaml": dump({**repo_doc("o/a"), "kind": "GitBroker"})})
+    assert any("[kind-directory]" in p and "expected `GitRepo`" in p for p in out), out
+    out = problems(tmp_path, {}, dump({**BROKER, "kind": "GitRepo"}))
+    assert any("[kind-directory]" in p and "brokers/git.yaml" in p for p in out), out
     out = problems(tmp_path, {"a.yaml": dump({**repo_doc("o/a"), "kind": "Project"})})
     assert any("Project" in p for p in out), out
 
@@ -102,13 +102,13 @@ def test_every_document_is_reported_with_file_document_index_and_key_path(tmp_pa
     out = problems(tmp_path, {
         "a.yaml": dump(repo_doc("o/ok"), bad_ref, {**repo_doc("o/b"), "bogus": 1}),
         "b.yaml": dump({**repo_doc("o/c"), "grants": {"push": {"limits": {"per_repo_per_day": 0}}}}),
-        "d.yaml": "schema: 1\nkind: Repo\nrepo: [a\nx",
+        "d.yaml": "schema: 1\nkind: GitRepo\nrepo: [a\nx",
         "e.yaml": "schema: 1\nschema: 1\n",
         "f.yaml": "- a\n- b\n",
         "g.yaml": "",
-    }, broker=dump({"schema": 1, "kind": "Broker", "metadata": {"name": "default"}}))
+    }, broker=dump({"schema": 1, "kind": "GitBroker", "metadata": {"name": "default"}}))
     text = "\n".join(out)
-    assert "broker.yaml: grants: required key is missing" in text and "broker.yaml: notify: required key is missing" in text
+    assert "brokers/git.yaml: grants: required key is missing" in text and "brokers/git.yaml: notify: required key is missing" in text
     assert "repos/a.yaml: [1].grants.push.allowed_refs.0: " in text and "[ref-grammar]" in text
     assert "repos/a.yaml: [2].bogus: unknown key" in text
     assert "repos/b.yaml: grants.push.limits.per_repo_per_day: " in text
@@ -119,7 +119,7 @@ def test_every_document_is_reported_with_file_document_index_and_key_path(tmp_pa
 @pytest.mark.covers("schema-version", case="refuse")
 @pytest.mark.parametrize("schema", ["", "schema: 2\n", "schema: '1'\n", "schema: true\n", "schema: null\n"])
 def test_a_missing_or_unknown_schema_is_refused_with_its_own_message(tmp_path, schema):
-    body = "kind: Repo\nmetadata: {name: o-a}\nrepo: github.com/o/a\n"
+    body = "kind: GitRepo\nmetadata: {name: o-a}\nrepo: github.com/o/a\n"
     assert any("[schema-version]" in p for p in problems(tmp_path, {"a.yaml": schema + body}))
 
 
@@ -143,12 +143,41 @@ def test_a_symlinked_repos_dir_or_root_file_is_refused(tmp_path):
     (real / "a.yaml").write_text(A)
     t = tmp_path / "t"
     t.mkdir()
-    (t / "broker.yaml").write_text(dump(BROKER))
+    (t / "brokers").mkdir()
+    (t / "brokers" / "git.yaml").write_text(dump(BROKER))
     (t / "repos").symlink_to(real)
     assert any("repos: a symlink" in p for p in problems(t, {}))
 
 
-def test_a_missing_broker_file_is_an_error(tmp_path):
-    (tmp_path / "repos").mkdir()
-    with pytest.raises(TreeError, match="Broker document file is missing"):
-        load_tree(tmp_path)
+@pytest.mark.covers("broker-once", case="refuse")
+def test_a_family_has_one_broker_document(tmp_path):
+    out = problems(tmp_path, {}, dump(BROKER, {**BROKER, "metadata": {"name": "two"}}))
+    assert any("[broker-once]" in p and "brokers/git.yaml" in p for p in out), out
+    t = tree(tmp_path, {})
+    (t / "brokers" / "more.yaml").write_text(dump({**BROKER, "metadata": {"name": "other"}}))
+    with pytest.raises(TreeError) as e:
+        load_tree(t)
+    assert any("brokers/more.yaml" in str(p) and "brokers/git.yaml" in str(p) and "[broker-once]" in str(p) for p in e.value.problems)
+
+
+@pytest.mark.covers("broker-once", case="accept")
+def test_one_broker_document_in_any_file_name_loads(tmp_path):
+    t = tmp_path / "t"
+    (t / "brokers").mkdir(parents=True)
+    (t / "brokers" / "whatever.yaml").write_text(dump(BROKER))
+    assert load_tree(t).broker is not None
+
+
+def test_a_tree_with_no_broker_document_loads_and_its_family_is_off(tmp_path):
+    from terracotta_general.policy_tree.policyset import PolicySet
+    t = tree(tmp_path, {"a.yaml": A}, "none")
+    assert load_tree(t).broker is None
+    p = PolicySet.load(t)  # members alone grant nothing without a GitBroker (T12)
+    assert not p.decide_read("o/a").allowed and not p.gate_eligible("o/a").allowed and not p.repos
+
+
+def test_a_broker_file_directly_under_the_root_is_an_unknown_entry(tmp_path):
+    t = tree(tmp_path, {})
+    (t / "broker.yaml").write_text(dump(BROKER))
+    out = problems(t, {})
+    assert any("broker.yaml: unknown entry" in p for p in out), out

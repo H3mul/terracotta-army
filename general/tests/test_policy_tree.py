@@ -8,8 +8,8 @@ from pydantic import BaseModel, ValidationError
 from terracotta_general.policy_tree import models as m
 from terracotta_general.policy_tree.models import (
     KINDS,
-    Broker,
-    Repo,
+    GitBroker,
+    GitRepo,
     key_paths,
     overlay,
     vocabulary,
@@ -20,19 +20,19 @@ META = {"name": "n", "labels": ["l"], "annotations": {"onboard.ta/verified-at": 
 PUSH = {"enabled": True, "ci_read": True, "allowed_refs": ["ta/**", "main"], "denied_refs": ["$default"], "paths": ["export/", "a.txt"], "allow_force": False, "allow_delete": False,
         "limits": {"per_repo_per_day": 1, "per_day": 2, "max_concurrent": 1}}
 BROKER_FULL = {
-    "schema": 1, "kind": "Broker", "metadata": META,
+    "schema": 1, "kind": "GitBroker", "metadata": META,
     "github_apps": {"reader": {"client_id": "a", "slug": "b"}, "pusher": {"client_id": "c", "slug": "d"}},
     "grants": {"read": {"enabled": True, "ttl": "30m"}, "push": PUSH},
-    "notify": {"channel": "c", "on": ["pr_open", "pr_merged", "pr_stalled"]},
+    "notify": {"channel": "c", "events": ["pr_open", "pr_merged", "pr_stalled"]},
 }
 REPO_FULL = {
-    "schema": 1, "kind": "Repo", "metadata": META, "repo": "github.com/o/r", "project": "p",
+    "schema": 1, "kind": "GitRepo", "metadata": META, "repo": "github.com/o/r", "project": "p",
     "grants": {"read": {"enabled": False, "ttl": "5m"},
                "push": {"enabled": True, "ci_read": False, "allowed_refs": ["ta/**"], "denied_refs": [], "paths": ["x/"], "allow_force": True, "allow_delete": True,
                         "limits": {"per_repo_per_day": 3}}},
-    "notify": {"channel": "c", "on": []},
+    "notify": {"channel": "c", "events": []},
 }
-MODELS = {"Broker": (Broker, BROKER_FULL), "Repo": (Repo, REPO_FULL)}
+MODELS = {"GitBroker": (GitBroker, BROKER_FULL), "GitRepo": (GitRepo, REPO_FULL)}
 
 
 def flatten(d: dict, prefix: str = "") -> set[str]:
@@ -139,51 +139,51 @@ def test_ttl_must_be_a_duration(ttl):
     with pytest.raises(ValidationError, match="ttl"):
         m.ReadOverride(ttl=ttl)
     with pytest.raises(ValidationError, match="ttl"):
-        Broker.model_validate({**BROKER_FULL, "grants": {**BROKER_FULL["grants"], "read": {"enabled": True, "ttl": ttl}}})
+        GitBroker.model_validate({**BROKER_FULL, "grants": {**BROKER_FULL["grants"], "read": {"enabled": True, "ttl": ttl}}})
 
 
 @pytest.mark.covers("root-only", case="refuse")
 @pytest.mark.parametrize("key", ["per_day", "max_concurrent"])
 def test_per_day_and_max_concurrent_are_root_only(key):
     with pytest.raises(ValidationError, match="root-only"):
-        Repo.model_validate({**REPO_FULL, "grants": {"push": {"limits": {key: 1}}}})
+        GitRepo.model_validate({**REPO_FULL, "grants": {"push": {"limits": {key: 1}}}})
 
 
 def test_the_broker_requires_every_grants_key_but_paths():
     for drop in ("read", "push"):
         with pytest.raises(ValidationError, match=drop):
-            Broker.model_validate({**BROKER_FULL, "grants": {k: v for k, v in BROKER_FULL["grants"].items() if k != drop}})
+            GitBroker.model_validate({**BROKER_FULL, "grants": {k: v for k, v in BROKER_FULL["grants"].items() if k != drop}})
     for key in (k for k in PUSH if k != "paths"):
         with pytest.raises(ValidationError, match=key):
-            Broker.model_validate({**BROKER_FULL, "grants": {**BROKER_FULL["grants"], "push": {k: v for k, v in PUSH.items() if k != key}}})
+            GitBroker.model_validate({**BROKER_FULL, "grants": {**BROKER_FULL["grants"], "push": {k: v for k, v in PUSH.items() if k != key}}})
     with pytest.raises(ValidationError, match="notify"):
-        Broker.model_validate({k: v for k, v in BROKER_FULL.items() if k != "notify"})
-    Broker.model_validate({**BROKER_FULL, "grants": {**BROKER_FULL["grants"], "push": {k: v for k, v in PUSH.items() if k != "paths"}}})
+        GitBroker.model_validate({k: v for k, v in BROKER_FULL.items() if k != "notify"})
+    GitBroker.model_validate({**BROKER_FULL, "grants": {**BROKER_FULL["grants"], "push": {k: v for k, v in PUSH.items() if k != "paths"}}})
 
 
 def test_a_bare_repo_document_is_valid_and_unknown_keys_and_kinds_are_refused():
-    r = Repo.model_validate({"schema": 1, "kind": "Repo", "metadata": {"name": "n"}, "repo": "github.com/o/r"})
+    r = GitRepo.model_validate({"schema": 1, "kind": "GitRepo", "metadata": {"name": "n"}, "repo": "github.com/o/r"})
     assert r.grants is None and r.notify is None and r.key == "o/r"
     with pytest.raises(ValidationError):
-        Repo.model_validate({**REPO_FULL, "kind": "Nope"})
+        GitRepo.model_validate({**REPO_FULL, "kind": "Nope"})
     with pytest.raises(ValidationError, match="Extra"):
-        Repo.model_validate({**REPO_FULL, "tier": "gate"})  # tier is gone
+        GitRepo.model_validate({**REPO_FULL, "tier": "gate"})  # tier is gone
     with pytest.raises(ValidationError, match="Extra"):
-        Repo.model_validate({**REPO_FULL, "spec": {}})  # no `spec:` wrapper
+        GitRepo.model_validate({**REPO_FULL, "spec": {}})  # no `spec:` wrapper
     with pytest.raises(ValidationError, match="schema-version"):
-        Repo.model_validate({**REPO_FULL, "schema": 2})
+        GitRepo.model_validate({**REPO_FULL, "schema": 2})
 
 
 @pytest.mark.covers("list-unique", case="refuse")
 def test_sets_are_unique_and_the_event_enum_is_closed():
     for on in (["pr_open", "pr_open"], ["ci_merge"]):
         with pytest.raises(ValidationError):
-            m.Notify(on=on)
+            m.Notify(events=on)
     with pytest.raises(ValidationError, match="list-unique"):
-        m.Notify(on=["pr_open", "pr_open"])
+        m.Notify(events=["pr_open", "pr_open"])
     with pytest.raises(ValidationError, match="list-unique"):
         m.Metadata(name="n", labels=["a", "a"])
-    assert m.Notify(on=[]).on == []
+    assert m.Notify(events=[]).events == []
 
 
 @pytest.mark.covers("label-grammar", case="refuse")
@@ -206,7 +206,7 @@ def test_annotations_are_strings_capped_and_never_secrets():
 
 
 def test_overlay_is_key_by_key_with_lists_and_scalars_replaced():
-    base = Broker.model_validate(BROKER_FULL).grants
+    base = GitBroker.model_validate(BROKER_FULL).grants
     out = overlay(base, m.GrantsOverride.model_validate({"push": {"allowed_refs": ["x/**"], "limits": {"per_repo_per_day": 9}}, "read": {"ttl": "1h"}}))
     assert out.push.allowed_refs == ["x/**"] and out.push.limits.per_repo_per_day == 9 and out.push.limits.per_day == 2
     assert out.push.denied_refs == ["$default"] and out.read.ttl == "1h" and out.read.enabled is True
@@ -224,13 +224,13 @@ def test_matching():
 
 def test_vocabulary_is_derived():
     v = vocabulary()
-    assert "broker.grants.push.allowed_refs" in v["key"] and "repo.grants.push.denied_refs" in v["key"] and "repo.metadata.annotations" in v["key"]
+    assert "gitbroker.grants.push.allowed_refs" in v["key"] and "gitrepo.grants.push.denied_refs" in v["key"] and "gitrepo.metadata.annotations" in v["key"]
     assert "ref-grammar" in v["rule"] and "default-needs-paths" in v["rule"]
 
 
 @pytest.mark.parametrize("on", [["pr_open", "pr_open"], ["pr_bogus"]])
 def test_notify_on_refuses_duplicates_and_unknown_events(on):
     with pytest.raises(ValidationError, match="notify"):
-        Broker.model_validate({**BROKER_FULL, "notify": {"on": on}})
+        GitBroker.model_validate({**BROKER_FULL, "notify": {"events": on}})
     with pytest.raises(ValidationError, match="notify"):
-        Repo.model_validate({"schema": 1, "kind": "Repo", "metadata": {"name": "r"}, "repo": "github.com/o/r", "notify": {"on": on}})
+        GitRepo.model_validate({"schema": 1, "kind": "GitRepo", "metadata": {"name": "r"}, "repo": "github.com/o/r", "notify": {"events": on}})

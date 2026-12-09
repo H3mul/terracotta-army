@@ -70,7 +70,7 @@ def matches_path(scope: str, path: str) -> bool:
 
 @dataclass(frozen=True)
 class Gate:
-    """One repo's resolved gate policy (G16): the Broker's grants with the repo's document laid over them, key by key."""
+    """One repo's resolved gate policy (G16): the GitBroker's grants with the repo's document laid over them, key by key."""
 
     allowed_refs: tuple[str, ...] = ("ta/**",)
     denied_refs: tuple[str, ...] = ()

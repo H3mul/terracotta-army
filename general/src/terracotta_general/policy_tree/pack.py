@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 import tarfile
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from terracotta_general.policy_tree.source import engine_version
 
 def schemas() -> dict[str, str]:
     """`{file name: JSON text}` per kind. Byte-identical for the same models, so CI can diff it against the committed copy."""
-    return {f"{k.lower()}.schema.json": json.dumps(v.model.model_json_schema(), indent=2, sort_keys=True) + "\n" for k, v in KINDS.items()}
+    return {f"{re.sub('(?<!^)(?=[A-Z])', '-', k).lower()}.schema.json": json.dumps(v.model.model_json_schema(), indent=2, sort_keys=True) + "\n" for k, v in KINDS.items()}
 
 
 def _files(root: Path, top: str) -> list[Path]:

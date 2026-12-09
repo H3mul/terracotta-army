@@ -112,8 +112,8 @@ def test_policy_decide_is_total_and_membership_always_decides():
 
 @pytest.mark.parametrize("text", [
     "- a\n- b", "!!python/object/apply:os.system ['id']", "{{{{", "schema: 1", "schema: 1\nkind: Nope\nmetadata: {name: x}",
-    "schema: 1\nkind: Repo\nmetadata: {name: x}\nrepo: github.com/octo/*", "schema: 1\nkind: Repo\nmetadata: {name: x}\nrepo: octo/x",
-    "schema: 1\nkind: Repo\nmetadata: {name: X}\nrepo: github.com/octo/x", "schema: 1\nkind: Repo\nmetadata: {name: x}\nrepo: github.com/octo/x\nextra: 1",
+    "schema: 1\nkind: GitRepo\nmetadata: {name: x}\nrepo: github.com/octo/*", "schema: 1\nkind: GitRepo\nmetadata: {name: x}\nrepo: octo/x",
+    "schema: 1\nkind: GitRepo\nmetadata: {name: X}\nrepo: github.com/octo/x", "schema: 1\nkind: GitRepo\nmetadata: {name: x}\nrepo: github.com/octo/x\nextra: 1",
 ])
 def test_bad_policies_are_rejected_not_executed(text, tmp_path):
     from factory import write_tree

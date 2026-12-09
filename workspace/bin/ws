@@ -320,7 +320,7 @@ def ci() -> int:
     code, body, _ = gh_get(f"/repos/{repo}/commits/{sha}/check-runs?per_page=100", token)
     if code != 200:
         print(f"ws: CI is not readable here (GitHub answered {code or 'nothing'}): the operator has to allow CI reads "
-              "(grants.push.ci_read on the Broker or the repo document, and the Reader App's Checks, Actions and Statuses read permissions)", file=sys.stderr)
+              "(grants.push.ci_read on the GitBroker or the GitRepo document, and the Reader App's Checks, Actions and Statuses read permissions)", file=sys.stderr)
         return 4
     runs = json.loads(body).get("check_runs", [])
     code, body, _ = gh_get(f"/repos/{repo}/commits/{sha}/status", token)

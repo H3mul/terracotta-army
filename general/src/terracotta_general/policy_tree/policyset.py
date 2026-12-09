@@ -1,7 +1,7 @@
 """The compiled policy: a loaded tree plus the invariants that need the whole set (ta-policy-tree T2, T4).
 
-Membership decides: a repo with no `Repo` document is denied everything. A member's grants and notify settings are the
-`Broker` document's with the member's own laid over them key by key (`overlay`); the broker and the gate both ask only this class.
+Membership decides: a repo with no `GitRepo` document is denied everything. A member's grants and notify settings are the
+`GitBroker` document's with the member's own laid over them key by key (`overlay`); the broker and the gate both ask only this class.
 """
 
 from __future__ import annotations
@@ -14,19 +14,26 @@ from terracotta_general.policy import Code, Decision, parse_ttl
 from terracotta_general.policy_tree.loader import Problem, Tree, TreeError, load_tree
 from terracotta_general.policy_tree.models import (
     Apps,
-    Broker,
+    GitBroker,
+    GitRepo,
     Grants,
     Notify,
     NotifyEvent,
     PushGrant,
-    Repo,
     overlay,
     path,
 )
 
+_DENY_ALL = GitBroker.model_validate({
+    "schema": 1, "kind": "GitBroker", "metadata": {"name": "deny-all"},
+    "grants": {"read": {"enabled": False, "ttl": "1m"},
+               "push": {"enabled": False, "ci_read": False, "allowed_refs": [], "denied_refs": [], "allow_force": False, "allow_delete": False,
+                        "limits": {"per_repo_per_day": 1, "per_day": 1, "max_concurrent": 1}}},
+    "notify": {"events": []}})
 
-def resolve(broker: Broker, repo: Repo | None) -> tuple[Grants, Notify]:
-    """A repo's grants and notify settings: the Broker's, with the document's laid over them. `None`: a repo with no document (the defaults)."""
+
+def resolve(broker: GitBroker, repo: GitRepo | None) -> tuple[Grants, Notify]:
+    """A repo's grants and notify settings: the GitBroker's, with the document's laid over them. `None`: a repo with no document (the defaults)."""
     return overlay(broker.grants, repo.grants if repo else None), overlay(broker.notify, repo.notify if repo else None)
 
 
@@ -37,22 +44,26 @@ def _gate(push: PushGrant) -> Gate:
 
 def check_invariants(tree: Tree) -> list[Problem]:
     """T4. `name-once` and `repo-once` ran in the loader; what remains needs each member's resolved grants."""
-    out = []
+    out: list[Problem] = []
+    if tree.broker is None:
+        return out
     for r in tree.repos.values():
         push = resolve(tree.broker, r)[0].push
         # the default branch is only known live: an exact entry is the one way to name it, so it needs a scope (`$default` is checked per push)
         exact = [x for x in push.allowed_refs if x != DEFAULT_TOKEN and not x.endswith("/**") and x not in push.denied_refs]
         if exact and push.paths is None:
-            out.append(Problem(f"Repo {r.metadata.name}", path(PushGrant, "paths"),
+            out.append(Problem(f"GitRepo {r.metadata.name}", path(PushGrant, "paths"),
                                f"{exact[0]!r} may be the default branch and the repo has no `paths`: an exact `allowed_refs` entry needs a path scope [default-needs-paths]"))
     return out
 
 
 class PolicySet:
     def __init__(self, tree: Tree):
-        if problems := check_invariants(tree):
+        broker, repos = (tree.broker, tree.repos) if tree.broker else (_DENY_ALL, {})  # no GitBroker: the family is off, members alone grant nothing (T12)
+        if problems := check_invariants(Tree(broker, repos)):
             raise TreeError(problems)
-        self.broker, self.repos = tree.broker, tree.repos
+        self.broker: GitBroker = broker
+        self.repos: dict[str, GitRepo] = repos
         self.release: str | None = None  # set by the source that loaded it
 
     @classmethod
@@ -61,12 +72,8 @@ class PolicySet:
 
     @classmethod
     def deny_all(cls) -> PolicySet:
-        """No members and every default off: what runs until a policy loads."""
-        push = {"enabled": False, "ci_read": False, "allowed_refs": [], "denied_refs": [], "allow_force": False, "allow_delete": False,
-                "limits": {"per_repo_per_day": 1, "per_day": 1, "max_concurrent": 1}}
-        return cls(Tree(Broker.model_validate({
-            "schema": 1, "kind": "Broker", "metadata": {"name": "deny-all"},
-            "grants": {"read": {"enabled": False, "ttl": "1m"}, "push": push}, "notify": {"on": []}}), {}))
+        """No members and every default off: what runs until a policy loads, and what a tree with no GitBroker is."""
+        return cls(Tree(_DENY_ALL, {}))
 
     @property
     def github_apps(self) -> Apps:
@@ -80,7 +87,7 @@ class PolicySet:
         return json.dumps({"broker": self.broker.model_dump(mode="json"), "repos": {n: r.model_dump(mode="json") for n, r in sorted(self.repos.items())}}, sort_keys=True)
 
     # --- per repo: membership, then the resolved settings ---
-    def member(self, repo: str) -> Repo | None:
+    def member(self, repo: str) -> GitRepo | None:
         return self.repos.get(repo.lower())
 
     def grants(self, repo: str) -> Grants | None:
@@ -94,26 +101,26 @@ class PolicySet:
         """May the sandbox read `repo` (owner/name)? On success `ttl` is the lifetime of the token the broker mints."""
         g = self.grants(repo)
         if g is None:
-            return Decision(False, "no Repo document names it: membership is explicit", Code.NOT_LISTED)
+            return Decision(False, "no GitRepo document names it: membership is explicit", Code.NOT_LISTED)
         if not g.read.enabled:
-            return Decision(False, "its Repo document switches `read` off", Code.DENIED)
+            return Decision(False, "its GitRepo document switches `read` off", Code.DENIED)
         return Decision(True, "a member with read enabled", Code.ALLOWED, parse_ttl(g.read.ttl))
 
     def gate_eligible(self, repo: str) -> Decision:
         """Does the git gate serve `repo`? (A member whose `push` is enabled; nothing at GitHub is read.)"""
         g = self.grants(repo)
         if g is None:
-            return Decision(False, "no Repo document names it: membership is explicit", Code.NOT_LISTED)
+            return Decision(False, "no GitRepo document names it: membership is explicit", Code.NOT_LISTED)
         if not g.push.enabled:
-            return Decision(False, "its Repo document switches `push` off", Code.DENIED)
+            return Decision(False, "its GitRepo document switches `push` off", Code.DENIED)
         return Decision(True, "a member with push enabled", Code.ALLOWED)
 
     def gate(self, repo: str) -> Gate:
-        """The resolved gate policy for `repo`. A repo with no document gets the Broker's defaults (the gate still refuses it at `gate_eligible`)."""
+        """The resolved gate policy for `repo`. A repo with no document gets the GitBroker's defaults (the gate still refuses it at `gate_eligible`)."""
         return _gate(resolve(self.broker, self.member(repo))[0].push)
 
     def notify_on(self, repo: str, event: NotifyEvent) -> bool:
-        return event in self.notify(repo).on
+        return event in self.notify(repo).events
 
     def notify_channel(self, repo: str) -> str:
         """The chat channel for this repo's pull-request links, or "" for the controller's default."""

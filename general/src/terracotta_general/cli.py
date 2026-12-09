@@ -103,7 +103,7 @@ def onboard_check(repos: Repos) -> None:
         typer.echo(f"{out['repo']}: " + ("served by the gate" if out["eligible"] else f"NOT served: {out['why']}"))
         typer.echo("  Pusher App: " + ("installed" if out["pusher_installed"] else "not installed yet (install it on the repo)"))
         if not out["member"]:
-            typer.echo("  to onboard: add a Repo document under repos/ in ta-policy (tools/repo_onboard.py writes it)")
+            typer.echo("  to onboard: add a GitRepo document under repos/ in ta-policy (tools/repo_onboard.py writes it)")
 
 
 @app.command()
@@ -117,7 +117,7 @@ def revoke(repo: Repo) -> None:
 def check(repo: Repo) -> None:
     """Why this repo is allowed or denied."""
     out = call("GET", "/admin/check", params={"repo": repo})
-    typer.echo(f"member    {'yes' if out['member'] else 'no (no Repo document)'}")
+    typer.echo(f"member    {'yes' if out['member'] else 'no (no GitRepo document)'}")
     typer.echo(f"read      {out['read']}")
     typer.echo(f"push      {out['push']}")
     typer.echo(f"read token held: {out['read_token_held']}")
@@ -179,14 +179,17 @@ def policy_show() -> None:
 @policy.command("validate")
 def policy_validate(directory: Path) -> None:
     """Validate a policy tree offline: every file, then the invariants across them. For CI."""
-    from terracotta_general.policy_tree import PolicySet, TreeError
+    from terracotta_general.policy_tree import PolicySet, TreeError, load_tree
 
     try:
-        pol = PolicySet.load(directory)
+        tree = load_tree(directory)
+        pol = PolicySet(tree)
     except TreeError as e:
         for p in e.problems:
             typer.echo(str(p), err=True)
         raise typer.Exit(1) from None
+    if tree.broker is None:
+        typer.echo("warning: no GitBroker document under brokers/: the git broker and gate deny every request", err=True)
     typer.echo(f"ok: {len(pol.repos)} member repos")
 
 
@@ -209,7 +212,7 @@ def policy_outcome(directory: Path, entries: Annotated[list[Path] | None, typer.
 
 @policy.command("schema")
 def policy_schema(out: Path) -> None:
-    """Write the JSON Schemas (broker.schema.json, repo.schema.json) into OUT."""
+    """Write the JSON Schemas (git-broker.schema.json, git-repo.schema.json) into OUT."""
     from terracotta_general.policy_tree.pack import schemas
 
     out.mkdir(parents=True, exist_ok=True)

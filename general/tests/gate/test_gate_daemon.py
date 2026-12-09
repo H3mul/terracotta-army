@@ -24,7 +24,7 @@ def test_policy_reloads_and_a_broken_tree_keeps_the_last_good_one(tmp_path):
     errors = []
     pol = DirPolicy(str(tmp_path), errors.append)
     assert pol().gate_eligible("octo/spec").allowed
-    (tmp_path / "repos" / "bad.yaml").write_text("schema: 1\nkind: Repo\nmetadata: {name: bad}\nrepo: github.com/octo/*\n")  # a glob: the loader refuses it
+    (tmp_path / "repos" / "bad.yaml").write_text("schema: 1\nkind: GitRepo\nmetadata: {name: bad}\nrepo: github.com/octo/*\n")  # a glob: the loader refuses it
     os.utime(tmp_path / "repos" / "bad.yaml", (1, 99999))
     assert pol().gate_eligible("octo/spec").allowed and errors and "repo-remote" in errors[0]
     (tmp_path / "repos" / "bad.yaml").unlink()
@@ -35,7 +35,8 @@ def test_policy_reloads_and_a_broken_tree_keeps_the_last_good_one(tmp_path):
 
 def test_the_first_policy_must_load(tmp_path):
     (tmp_path / "repos").mkdir()
-    with pytest.raises(ValueError, match="Broker document file is missing"):
+    (tmp_path / "repos" / "x.yaml").write_text("schema: 1\nkind: GitBroker\nmetadata: {name: x}\n")  # a broker document in repos/
+    with pytest.raises(ValueError, match="kind-directory"):
         DirPolicy(str(tmp_path))
 
 

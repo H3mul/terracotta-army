@@ -1,4 +1,4 @@
-"""Pull-request notices: what the broker tells the chat about an agent's PR, per the repo's resolved `notify.on`.
+"""Pull-request notices: what the broker tells the chat about an agent's PR, per the repo's resolved `notify.events`.
 
 `pr_open` posts a "ready for review" link; `pr_merged` watches the PR for the CI merger's outcome and posts it; `pr_stalled` posts when a
 watched PR has no outcome by the end of the watch window. The sandbox names a repo and a number; the broker reads the PR itself with
@@ -101,7 +101,7 @@ class Notices:
                 await self._app.revoke(tok)
 
     async def pr_notice(self, repo: str, number: int) -> str:
-        """Act on "an agent opened PR number" per the repo's `notify.on`. "" on success, else the reason."""
+        """Act on "an agent opened PR number" per the repo's `notify.events`. "" on success, else the reason."""
         repo, pol = repo.lower(), self._policy()
         if not pol.gate_eligible(repo).allowed:
             return "not a repo the gate serves"
@@ -109,12 +109,12 @@ class Notices:
         if pr is None or pr.get("state") != "open":
             return "no open pull request from an allowed branch"
         n = pol.notify(repo)
-        if {NotifyEvent.PR_MERGED, NotifyEvent.PR_STALLED} & set(n.on) and (repo, number) not in self._watch:
+        if {NotifyEvent.PR_MERGED, NotifyEvent.PR_STALLED} & set(n.events) and (repo, number) not in self._watch:
             self._watch[(repo, number)] = self._clock()
             while len(self._watch) > 50:
                 del self._watch[next(iter(self._watch))]
         nid = f"pr-{repo}-{number}"
-        if NotifyEvent.PR_OPEN in n.on and nid not in self._notices:
+        if NotifyEvent.PR_OPEN in n.events and nid not in self._notices:
             self.notice(nid, f"Pull request ready for review in {repo}: {str(pr.get('title', ''))[:100]} https://github.com/{repo}/pull/{number}", n.channel or "")
             self._audit.write("notify", repo=repo, level="push", state="posted", reason=f"pr {number}")
         return ""
@@ -145,7 +145,7 @@ class Notices:
     async def _watch_prs(self) -> None:
         for (repo, n), since in list(self._watch.items()):
             pol = self._policy()
-            on, channel = pol.notify(repo).on, pol.notify(repo).channel or ""
+            on, channel = pol.notify(repo).events, pol.notify(repo).channel or ""
             if not {NotifyEvent.PR_MERGED, NotifyEvent.PR_STALLED} & set(on):
                 del self._watch[(repo, n)]  # the policy no longer asks for it
                 continue

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class Settings:
-    policy_path: str  # a directory holding broker.yaml and repos/ (a mounted tree); unused with a release source
+    policy_path: str  # a directory holding brokers/ and repos/ (a mounted tree); unused with a release source
     sandbox_identity: str
     reader_client_id: str | None  # fallback: the policy's `github_apps.reader.client_id` wins
     reader_key_path: str
