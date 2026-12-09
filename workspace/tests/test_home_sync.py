@@ -70,3 +70,38 @@ def test_mem_sync_runs_import_then_export_and_stamps(tmp_path, monkeypatch):
     (bin_ / "mem-sync").write_text("#!/bin/sh\nexit 3\n")
     with pytest.raises(subprocess.CalledProcessError):
         m.mem_sync()
+
+
+def test_mem_wait_catches_up_and_waits_for_home(tmp_path, monkeypatch):
+    m = load()
+    monkeypatch.setattr(m, "MEM_STAMP", tmp_path / "last-run")
+    assert m.mem_wait() == 0  # never ran
+    (tmp_path / "last-run").write_text(str(int(__import__("time").time()) - 600))
+    assert 2900 < m.mem_wait() <= 3000  # ran 10 minutes ago
+    (tmp_path / "last-run").write_text("0")
+    assert m.mem_wait() == 0  # overdue
+
+
+def test_mem_loop_waits_for_home_then_retries_in_ten_minutes(tmp_path, monkeypatch):
+    m = load()
+    monkeypatch.setattr(m, "MEM_STAMP", tmp_path / "last-run")
+    sleeps, calls = [], []
+
+    def sleep(n):
+        sleeps.append(n)
+        if n == 5:
+            m.home_status["ok"] = True  # home sync finishes during the wait
+        if len(sleeps) > 3:
+            raise KeyboardInterrupt
+
+    def fail():
+        calls.append(1)
+        raise subprocess.CalledProcessError(1, "mem-sync")
+
+    monkeypatch.setattr(m.time, "sleep", sleep)
+    monkeypatch.setattr(m, "mem_sync", fail)
+    m.home_status.clear()
+    with pytest.raises(KeyboardInterrupt):
+        m.keep_mem_synced()
+    assert sleeps[0] == 5 and calls  # waited for home, then ran at once
+    assert sleeps[2] == m.HOME_RETRY  # and a failure retries in ten minutes, not an hour

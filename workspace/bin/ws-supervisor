@@ -149,21 +149,29 @@ def mem_sync() -> None:
     MEM_STAMP.write_text(str(int(time.time())))
 
 
+def mem_wait() -> float:
+    """Seconds until the next run is due: the rest of the hour since the last good run, else now."""
+    try:
+        return max(0, MEM_EVERY - (time.time() - float(MEM_STAMP.read_text())))
+    except (OSError, ValueError):
+        return 0
+
+
 def keep_mem_synced() -> None:
+    while not home_status.get("ok"):  # the config and the git identity come from the home sync
+        time.sleep(5)
+    wait = mem_wait()
     while True:
-        try:  # catch up after a restart: wait out what is left of the hour since the last good run
-            wait = max(0, MEM_EVERY - (time.time() - float(MEM_STAMP.read_text())))
-        except (OSError, ValueError):
-            wait = 0
         time.sleep(wait)
         try:
             mem_sync()
             mem_status.update(ok=True, ts=time.time(), error=None)
             log("mem-sync import and export done")
+            wait = MEM_EVERY
         except (OSError, subprocess.SubprocessError) as e:
             mem_status.update(ok=False, ts=time.time(), error=f"{e.__class__.__name__}: see {MEM_LOG}")
             log(f"mem-sync failed ({e.__class__.__name__}); see {MEM_LOG}")
-        time.sleep(MEM_EVERY)
+            wait = HOME_RETRY
 
 
 def keep_home_fresh() -> None:
