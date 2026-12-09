@@ -253,7 +253,8 @@ def test_13_audit_chain_verifies_and_holds_no_credentials(h):
     log = h.exec("broker", "cat", "/var/lib/terracotta-shared/audit.log").stdout
     assert "ghs_" not in log and "sandbox-token" not in log
     events = {json.loads(line)["event"] for line in log.splitlines()}
-    assert {"revoke", "served", "denied", "refused", "stop", "resume", "policy"} <= events
+    # no "policy" event: the tree is loaded at start, and that event is written only when a later reload changes the policy
+    assert {"revoke", "served", "denied", "refused", "stop", "resume"} <= events
 
 
 def wait_for(fn, what, tries=40):
@@ -398,7 +399,7 @@ def test_26_ssh_keys_follow_the_github_account_for_operator_and_workspace(h, env
     rc, out = h.op("keys", "refresh")
     assert rc == 0 and "operator key(s) in force" in out and "SHA256:" in out, out
     rc, out = ssh_with_second("tg@sshd", "status")
-    assert rc == 0 and "active grants" in out, out
+    assert rc == 0 and "live read tokens" in out, out  # `status` lists live read tokens now that there are no grants
 
     rc, out = h.ws_ssh("ws keys refresh")  # as the agent, with the static key
     assert rc == 0 and out.strip().startswith("SHA256:"), out
