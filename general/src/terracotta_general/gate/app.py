@@ -22,6 +22,7 @@ from terracotta_general.gate.upstream import Upstream
 from terracotta_general.gate.validator import RefUpdate, check
 from terracotta_general.github import GitHubError
 from terracotta_general.policy import Policy
+from terracotta_general.policy_tree.models import path
 from terracotta_general.pushes import CHECK_PERMS, PUSH_PERMS
 from terracotta_general.repo import parse_repo
 
@@ -91,7 +92,7 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
             return PlainTextResponse("not found", 404)
         if not policy().gate_eligible(repo).allowed:
             audit.write("gate-refused", repo=repo.lower(), caller=who, reason="not-eligible")
-            return err(f"{repo} is not served by the gate (write.push.gate): push it yourself")
+            return err(f"{repo} is not served by the gate ({path(Policy, 'write.push.gate')}): push it yourself")
         return repo.lower(), who
 
     def named(request: Request) -> str:

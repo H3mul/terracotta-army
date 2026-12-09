@@ -26,6 +26,7 @@ from terracotta_general.keys import KeyRefresher
 from terracotta_general.ledger import Ledger
 from terracotta_general.lifecycle import Lifecycle
 from terracotta_general.policy import Installed, Policy
+from terracotta_general.policy_tree.models import path
 from terracotta_general.pushes import CI_READ, PUSH_PERMS, PushGrants
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import READ_PERMS, StandingRead
@@ -66,7 +67,7 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         return lambda: getattr(life.policy().github_apps, role).client_id or env or ""
 
     if not client_id("reader", settings.reader_client_id)():
-        raise SystemExit("the reader App's client id is not set: put github_apps.reader.client_id in the policy")
+        raise SystemExit("the reader App's client id is not set: put " + path(Policy, "github_apps.reader.client_id") + " in the policy")
     app = App(client_id("reader", settings.reader_client_id), key,
               http or httpx.AsyncClient(timeout=10.0), base=settings.github_api, audit=audit)
     installed = Installed()  # filled by the standing refresh; `implied` policy is checked against it

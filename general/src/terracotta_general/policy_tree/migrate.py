@@ -17,6 +17,7 @@ from typing import Any
 import yaml
 
 from terracotta_general.policy import Policy
+from terracotta_general.policy_tree.models import path
 from terracotta_general.policy_tree.policyset import PolicySet
 
 ROOT_HEADER = "# yaml-language-server: $schema=../schema/root.schema.json\n"
@@ -49,7 +50,7 @@ def migrate(broker_text: str, critical_toml: str | None = None, admin: str | Non
     p = old.write.push
     sweep = {r.pop("name").lower(): r for r in map(dict, toml.get("repo", []))}
     if loose := [c for c in old.critical if c.lower() not in set(p.critical) | set(sweep)]:
-        raise MigrationError(f"`critical:` lists {loose[0]}, which is neither in write.push.critical nor in critical.toml: a critical repo needs a file, and a pattern cannot be one")
+        raise MigrationError(f"`critical:` lists {loose[0]}, which is neither in {path(Policy, "write.push.critical")} nor in critical.toml: a critical repo needs a file, and a pattern cannot be one")
     push_deny = list(p.deny)
     files: dict[str, dict[str, Any]] = {}
 

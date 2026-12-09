@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from terracotta_general.audit import AuditError, unfinished, verify
 from terracotta_general.lifecycle import digest
 from terracotta_general.policy import Policy, Tier, parse_ttl
+from terracotta_general.policy_tree.models import path
 from terracotta_general.repo import parse_repo
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="terracotta-general access broker")
@@ -136,7 +137,7 @@ def harden_check(repos: Repos) -> None:
     """Read-only: where these repos stand and what scripts/repo-onboard.sh would change."""
     for out in call("POST", "/admin/repo-onboard", json={"repos": repos, "apply": False})["repos"]:
         repo = out["repo"]
-        typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT yet in write.push.allow: ' + out['why']}")
+        typer.echo(f"{repo}: {'push-eligible by policy' if out['eligible'] else 'NOT yet in ' + path(Policy, 'write.push.allow') + ': ' + out['why']}")
         if out.get("kind") == Tier.GATE:
             typer.echo("  profile: gate (private repo without rulesets: no rulesets are written, the git gate enforces ta/** "
                        "for pushes; nothing at GitHub does)")

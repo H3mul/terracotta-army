@@ -24,6 +24,7 @@ from terracotta_general.gate.receive import MAX_PUSH, Receive, install_hooks
 from terracotta_general.gate.upstream import Upstream
 from terracotta_general.github import App, check_key, normalize_pem
 from terracotta_general.policy import Policy
+from terracotta_general.policy_tree.models import path
 
 
 @dataclass(frozen=True)
@@ -90,7 +91,7 @@ def build(settings: GateSettings, auth: Authenticator | None = None, http: httpx
     policy = FilePolicy(settings.policy_path, lambda msg: audit.write("refused", level="policy", reason=msg))
     cid = settings.pusher_client_id or policy().github_apps.pusher.client_id
     if not cid:
-        raise SystemExit("the Pusher App's client id is not set: put github_apps.pusher.client_id in the policy")
+        raise SystemExit("the Pusher App's client id is not set: put " + path(Policy, "github_apps.pusher.client_id") + " in the policy")
     key = normalize_pem(pathlib.Path(settings.pusher_key_path).read_text())
     try:
         check_key(key)

@@ -226,6 +226,19 @@ def _models_in(annotation: object) -> list[type[BaseModel]]:
     return out
 
 
+def path(model: type[BaseModel], dotted: str) -> str:
+    """A dotted key path, checked against the models. Code that must name a key in a message calls this, so a renamed or
+    removed key fails at the call (import time for a module constant) and the key-literal lint (T9) has one place to allow."""
+    m: type[BaseModel] | None = model
+    for seg in dotted.split("."):
+        field = None if m is None else next((f for n, f in m.model_fields.items() if (f.alias or n) == seg), None)
+        if field is None:
+            raise KeyError(f"{dotted!r} is not a key of {model.__name__} (at {seg!r})")
+        subs = _models_in(field.annotation)
+        m = subs[0] if subs else None
+    return dotted
+
+
 def key_paths(model: type[BaseModel], prefix: str = "") -> list[str]:
     """Every dotted key path a file of this model may carry, derived from the fields (never hand-listed)."""
     out: list[str] = []

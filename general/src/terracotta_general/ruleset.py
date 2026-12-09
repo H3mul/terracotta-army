@@ -16,7 +16,8 @@ import httpx
 import yaml
 
 from terracotta_general.github import GitHubError
-from terracotta_general.policy import Profile, Tier
+from terracotta_general.policy import Policy, Profile, Tier
+from terracotta_general.policy_tree.models import path
 
 BRANCH_NAME, TAG_NAME = "ta-confinement", "ta-confinement-tags"
 ADMIN_ROLE = 5  # GitHub's id for the repository admin role
@@ -179,7 +180,7 @@ def static_findings(files: dict[str, str], static: list[str], namespace: str = "
                        or ("tags" in cfg and only is None and ign is None))
             fires = fires or not skipped
         if fires:
-            out.append(f"{name}: runs for {namespace} and is not in write.push.static_workflows")
+            out.append(f"{name}: runs for {namespace} and is not in {path(Policy, 'write.push.static_workflows')}")
     return out
 
 

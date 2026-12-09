@@ -19,6 +19,7 @@ from terracotta_general.policy_tree.models import (
     PolicyRepo,
     Root,
     StandardRepo,
+    path,
 )
 
 
@@ -36,7 +37,7 @@ def check_invariants(tree: Tree) -> list[Problem]:
     crit = sorted(n for n, r in tree.repos.items() if isinstance(r, CriticalRepo))
     for pat in root.push.ci_merge:
         if hit := [c for c in crit if fnmatch.fnmatchcase(c, pat.lower())]:
-            out.append(Problem("broker.yaml", "push.ci_merge", f"{pat!r} matches the critical repo {hit[0]}: CI never merges a critical repo [ci-merge-critical]"))
+            out.append(Problem("broker.yaml", path(Root, "push.ci_merge"), f"{pat!r} matches the critical repo {hit[0]}: CI never merges a critical repo [ci-merge-critical]"))
     for n, r in tree.repos.items():
         if isinstance(r, GateRepo) and (d := _hits(root.deny + root.push.deny, n)):
             out.append(Problem(f"repos/{n}.yaml", "tier", f"a gate repo matched by the deny pattern {d[0]!r}: the gate is the only barrier [gate-denied]"))
