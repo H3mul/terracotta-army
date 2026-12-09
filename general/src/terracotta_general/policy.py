@@ -95,7 +95,7 @@ class Profile(_Strict):
 
 POLICY_PATHS = ["workflows/**", "apps/**", "capabilities/**"]
 # What an agent PR on the policy remote may never touch (D22b). A listed path may not cover any of these.
-POLICY_DENIED = ("deploy/broker.yaml", ".github/", "tools/", "hardening/", "tests/", "docs/", "risk.yaml", "routes/")
+POLICY_DENIED = ("deploy/broker.yaml", "policy/", "schema/", "ENGINE_REF", ".github/", "tools/", "hardening/", "tests/", "docs/", "risk.yaml", "routes/")
 
 
 def _exact_repo(v: str, where: str) -> str:

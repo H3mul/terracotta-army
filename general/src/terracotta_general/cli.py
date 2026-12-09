@@ -276,6 +276,38 @@ def policy_validate(directory: Path) -> None:
     typer.echo(f"ok: {len(pol.repos)} repos, {len(pol.critical)} critical")
 
 
+@policy.command("outcome")
+def policy_outcome(directory: Path, entries: Annotated[list[Path] | None, typer.Argument()] = None) -> None:
+    """A workflow or app entry with `outcome: code` may only name repos with a push-tier file in the tree at DIRECTORY (default entries: workflows apps)."""
+    from terracotta_general.policy_tree import TreeError, load_tree
+    from terracotta_general.policy_tree.ci import outcome_violations
+
+    try:
+        tree = load_tree(directory)
+    except TreeError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1) from None
+    files = {str(f): f.read_text() for d in (entries or [Path("workflows"), Path("apps")]) for f in sorted(d.glob("*.y*ml"))}
+    bad = outcome_violations(tree, files)
+    typer.echo("\n".join(bad) or f"outcome check ok ({len(files)} entries)")
+    raise typer.Exit(1 if bad else 0)
+
+
+@policy.command("agent-paths")
+def policy_agent_paths(directory: Path, base: str, head: str) -> None:
+    """A PR from `ta/**` may touch only the policy remote's agent-writable paths. Run in the BASE checkout; HEAD is fetched as data."""
+    from terracotta_general.policy_tree import TreeError, load_tree
+    from terracotta_general.policy_tree.ci import agent_patterns, diff_raw, path_violations
+
+    try:
+        bad = path_violations(diff_raw(base, head), agent_patterns(load_tree(directory)))
+    except TreeError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1) from None
+    typer.echo("\n".join(bad) or "agent-paths ok")
+    raise typer.Exit(1 if bad else 0)
+
+
 @policy.command("schema")
 def policy_schema(out: Path) -> None:
     """Write the JSON Schemas (root.schema.json, repo.schema.json) into OUT."""
