@@ -1,0 +1,37 @@
+name: update-tools-lock
+# Keeps workspace/tools/package-lock.json in step with package.json on a pull request (Renovate's or a hand edit).
+# Renovate cannot do this itself: the claude-mem-sync fork is a git dependency, which needs `--allow-git=root`, and npm
+# records its `resolved` URL as git+ssh, which the image build cannot clone.
+on:
+  pull_request:
+    paths: [workspace/tools/package.json]
+permissions:
+  contents: read
+jobs:
+  lock:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      # The PAT (not GITHUB_TOKEN) so the pushed commit triggers ci.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          token: ${{ secrets.RENOVATE_TOKEN }}
+      - name: Node as in the image (its npm writes the lockfile the build reads)
+        id: node
+        run: echo "version=$(sed -n 's/^ARG NODE_VERSION=v//p' workspace/Dockerfile)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+      - name: Regenerate the lockfile
+        working-directory: workspace/tools
+        run: |
+          npm install --package-lock-only --allow-git=root --no-audit --no-fund
+          sed -i 's#git+ssh://git@github.com/#git+https://github.com/#' package-lock.json
+      - name: Commit
+        run: |
+          git diff --quiet && exit 0
+          git config user.name "update-tools-lock"
+          git config user.email "noreply@github.com"
+          git commit -am "workspace: update tools lockfile"
+          git push

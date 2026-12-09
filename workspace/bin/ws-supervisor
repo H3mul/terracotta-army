@@ -36,7 +36,7 @@ SSHD_TEMPLATE = pathlib.Path("/etc/terracotta-workspace/sshd_config")
 PORT = 2222
 # What git, ws and chezmoi need inside SSH sessions (sshd does not pass the container environment).
 # Names only: an allowlist, so an API key in the pod environment stays out of agent shells by default.
-PASS_TO_SESSIONS = ("PATH", "TG_BROKER", "TG_GATE", "TG_TOKEN_FILE", "TG_CONTRACT_FILE", "GIT_TERMINAL_PROMPT",
+PASS_TO_SESSIONS = ("PATH", "TG_BROKER", "TG_GIT_GATE", "TG_TOKEN_FILE", "TG_CONTRACT_FILE", "GIT_TERMINAL_PROMPT",
                     "WS_ROOT", "GIT_SSL_CAINFO", "SSL_CERT_FILE", "WS_GITHUB_USERS", "WS_GITHUB_WEB",
                     "WS_GITHUB_API", "OPENSPEC_REGISTRY", "TA_WORKSPACE", "TA_DOTFILES_REF", "TA_GIT_NAME",
                     "TA_GIT_EMAIL")
