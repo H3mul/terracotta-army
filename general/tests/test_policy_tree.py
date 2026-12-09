@@ -25,7 +25,10 @@ BASE = {"schema": 1, "repo": "o/r", "project": "p", "labels": ["l"], "standing":
 REPO_FULL = {
     "gate": {**BASE, "tier": "gate", "refs": ["ta/**", "main"], "paths": ["export/", "a.txt"], "protected": ["$default"], "force": False, "delete": False},
     "standard": {**BASE, "tier": "standard", "ci_read": True, "per_repo_per_day": 3, "accept_ci": True},
-    "critical": {**BASE, "tier": "critical", "ci_read": False, "per_repo_per_day": 3, "static_workflows": ["lint.yml"]},
+    "critical": {**BASE, "tier": "critical", "ci_read": False, "per_repo_per_day": 3, "static_workflows": ["lint.yml"],
+                 "hardening": {"visibility": "public", "checks": ["c"], "min_approvals": 0, "actions": "selected", "allowed_actions": ["a/b@*"], "pin_actions": True,
+                               "interaction": "collaborators_only", "collaborators": ["x"], "owners": ["y"], "admin": "z", "environments": ["release"],
+                               "admin_bypass": False, "protect_tags": True}},
     "policy": {**BASE, "tier": "policy", "paths": ["workflows/**"]},
 }
 REPO = TypeAdapter(RepoFile)

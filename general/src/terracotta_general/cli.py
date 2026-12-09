@@ -261,6 +261,75 @@ def policy_check(file: Path) -> None:
     typer.echo(f"ok: {digest(pol)}")
 
 
+@policy.command("validate")
+def policy_validate(directory: Path) -> None:
+    """Validate a policy tree offline: every file, then the invariants across them. For CI."""
+    from terracotta_general.policy_tree import PolicySet, TreeError
+
+    try:
+        pol = PolicySet.load(directory)
+    except TreeError as e:
+        for p in e.problems:
+            typer.echo(str(p), err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"ok: {len(pol.repos)} repos, {len(pol.critical)} critical")
+
+
+@policy.command("schema")
+def policy_schema(out: Path) -> None:
+    """Write the JSON Schemas (root.schema.json, repo.schema.json) into OUT."""
+    from terracotta_general.policy_tree.pack import schemas
+
+    out.mkdir(parents=True, exist_ok=True)
+    for name, text in schemas().items():
+        (out / name).write_text(text)
+        typer.echo(str(out / name))
+
+
+@policy.command("migrate")
+def policy_migrate(
+    broker: Path, out: Path,
+    critical: Annotated[Path | None, typer.Option(help="hardening/critical.toml")] = None,
+    admin: Annotated[str | None, typer.Option(help="Login that replaces ${TA_ADMIN} in the old file")] = None,
+) -> None:
+    """Write a policy tree into OUT from the old broker.yaml (and critical.toml), then check it decides exactly as the old files do."""
+    from terracotta_general.policy_tree import PolicySet
+    from terracotta_general.policy_tree.migrate import compare, migrate, subst, write_tree
+
+    try:
+        text = broker.read_text()
+        toml = critical.read_text() if critical else None
+        files = migrate(text, toml, admin)
+        write_tree(files, out)
+        new, old = PolicySet.load(out), Policy.load(subst(text, admin))
+    except (OSError, ValueError) as e:
+        typer.echo(f"cannot migrate: {e}", err=True)
+        raise typer.Exit(1) from None
+    pushable = set(old.write.push.critical)
+    sweep_only = [n for f, d in files.items() if d.get("tier") == "critical" and (n := f.removeprefix("repos/").removesuffix(".yaml")) not in pushable]
+    diffs = compare(old, new, sweep_only=sweep_only)
+    for d in diffs:
+        typer.echo(d, err=True)
+    typer.echo(f"wrote {len(files)} files to {out}" + (f"; {len(diffs)} differences from the old policy" if diffs else "; identical to the old policy"))
+    raise typer.Exit(1 if diffs else 0)
+
+
+@policy.command("pack")
+def policy_pack(root: Path, out: Path, version: str, commit: str) -> None:
+    """Validate ROOT/policy and write the release asset and manifest.json into OUT."""
+    from terracotta_general.policy_tree import TreeError
+    from terracotta_general.policy_tree.pack import pack
+
+    try:
+        typer.echo(str(pack(root, out, version, commit)))
+    except TreeError as e:
+        typer.echo(str(e), err=True)
+        raise typer.Exit(1) from None
+    except ValueError as e:
+        typer.echo(f"cannot pack: {e}", err=True)
+        raise typer.Exit(1) from None
+
+
 @keys.command("refresh")
 def keys_refresh() -> None:
     """Fetch the operators' keys from GitHub now (the daemon also does it every 6 hours)."""

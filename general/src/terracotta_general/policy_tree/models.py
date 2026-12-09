@@ -168,11 +168,31 @@ class StandardRepo(_TokenKnobs):
     accept_ci: bool = Field(default=False, description="When true, workflows reachable from the namespace may run with secrets: the operator's decision for this repo. Default: false.")
 
 
+class Hardening(_Strict):
+    """What the daily sweep checks on a critical repo against the baseline in `docs/hardening.md` (the keys of `hardening/critical.toml`).
+    Every key is optional; an omitted key means the sweep's strict default."""
+
+    visibility: Literal["public", "private"] | None = Field(default=None, description="Fail the sweep if the repo is not this. Default: not checked.")
+    checks: list[str] | None = Field(default=None, description="Status checks that must be required on the default branch. Default: at least one. An empty list means none are set up yet.")
+    min_approvals: int | None = Field(default=None, ge=0, description="Required approving reviews; 0 is fine for a solo owner. Default: the sweep's baseline.")
+    actions: Literal["selected", "any"] | None = Field(default=None, description="`selected`: only the listed actions may run; `any`: accepted, with a warning. Default: selected.")
+    allowed_actions: list[str] | None = Field(default=None, description="Third-party actions a `selected` repo may run, as `owner/repo@*` patterns; the repo's allowlist must equal this list. Default: none.")
+    pin_actions: bool | None = Field(default=None, description="true: GitHub must enforce SHA pinning and an unpinned third-party action fails; otherwise it warns. Default: false.")
+    interaction: str | None = Field(default=None, description="Public repos: who may open pull requests, issues and comments (`collaborators_only`). Default: not checked.")
+    collaborators: list[str] | None = Field(default=None, description="Extra logins with direct access (the administrator always may). Default: none.")
+    owners: list[str] | None = Field(default=None, description="Extra CODEOWNERS owners (the administrator owns everything). Default: none.")
+    admin: str | None = Field(default=None, description="This repo's administrator. Default: the repo owner.")
+    environments: list[str] | None = Field(default=None, description="Environments that must exist with the administrator as a required reviewer. Default: none.")
+    admin_bypass: bool | None = Field(default=None, description="false: a ruleset with no bypass actor is intended. Default: true (the sweep warns and prints the command that adds the admin role in pull-request mode).")
+    protect_tags: bool | None = Field(default=None, description="true: a tag ruleset must exist (release tags). Default: false.")
+
+
 class CriticalRepo(_TokenKnobs):
     """A repo whose compromise would let an agent widen its own reach."""
 
     tier: Literal["critical"] = Field(description="The tier. `critical`: never implied by a wildcard, static-only CI, admin bypass in pull-request mode only. Required.")
     static_workflows: list[str] = Field(default_factory=list, description="Workflow files that are static (lint, schema, dry run) and so allowed on the namespace. Default: none.")
+    hardening: Hardening = Field(default_factory=Hardening, description="What the daily sweep checks on this repo. Default: the sweep's strict baseline.")
 
 
 class PolicyRepo(_RepoBase):
