@@ -5,24 +5,35 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Awaitable, Callable
+from enum import StrEnum
+from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
-from terracotta_general import CONTRACT_VERSION, ruleset
+from terracotta_general import CONTRACT_VERSION
 from terracotta_general.broker import Broker
 from terracotta_general.credential import serve_credential
 from terracotta_general.github import GitHubError
-from terracotta_general.harden import MAX_REPOS
 from terracotta_general.keys import KeysError
 from terracotta_general.lifecycle import digest
+from terracotta_general.policy import Code
 from terracotta_general.repo import parse_repo
-from terracotta_general.requests import TransitionError
-from terracotta_general.standing import READ_PERMS
 
 MIN_CONTRACT = CONTRACT_VERSION  # callers older than this get 426
+class Eligibility(StrEnum):
+    """The fixed words of `/v1/push-eligible` `reason` (the OpenAPI enum is checked against this)."""
+
+    OK = "ok"
+    STOPPED = "stopped"
+    NOT_LISTED = "not_listed"
+    DENIED = "denied"
+
+
+MAX_REPOS = 20  # `repo-onboard check` takes this many repos at once
 
 
 REFUSALS_PER_MINUTE = 60  # audit budget for refusals that need no credential to cause
@@ -53,7 +64,7 @@ def _need[T](value: T | None, what: str) -> T:
     return value
 
 
-async def _body(request: Request) -> dict | None:
+async def _body(request: Request) -> dict[str, Any] | None:
     try:
         d = await request.json()
     except ValueError:
@@ -92,12 +103,12 @@ async def authenticate(b: Broker, request: Request, role: str = "sandbox") -> JS
     return who
 
 
-INVALID_REANNOUNCE = 3600.0  # seconds between audit lines while the policy file stays invalid
+INVALID_REANNOUNCE = 3600.0  # seconds between audit lines while the policy tree stays invalid
 
 
 async def apply_policy(b: Broker) -> bool:
-    """Re-read the policy file and finish applying it. Level-triggered: a change stays `pending`
-    until every forbidden grant is revoked and the standing refresh worked, whatever one poll hits."""
+    """Re-read the policy tree and finish applying it. Level-triggered: a change stays `pending`
+    until every token the new policy forbids is revoked, whatever one poll hits."""
     life = _need(b.life, 'lifecycle')
     old = life.reload()
     now = life._clock()
@@ -110,36 +121,19 @@ async def apply_policy(b: Broker) -> bool:
     if not life.pending:
         return False
     pol, ok = life.active, True
-    for r in b.store.active():
-        if not pol.decide(r.repo, r.level).allowed:
+    for repo in b.reads.repos() if b.reads else []:
+        if not pol.decide_read(repo).allowed:
             try:
-                await _revoke(b, r.repo, r.level)
-            except Exception as e:  # noqa: BLE001 - one grant must not stop the others
+                await _revoke(b, repo)
+            except Exception as e:  # noqa: BLE001 - one token must not stop the others
                 ok = False
-                b.audit.write("refused", repo=r.repo, level=r.level, reason=str(e)[:200])
-    if b.pushes:
-        try:
-            await b.pushes.sweep()  # drops push tokens for repos the new policy no longer admits
-        except GitHubError as e:
-            ok = False
-            b.audit.write("refused", level="push", reason=str(e))
-    if b.standing:
-        try:
-            await b.standing.refresh()
-        except GitHubError as e:
-            ok = False
-            b.audit.write("refused", level="standing", reason=str(e))
+                b.audit.write("refused", repo=repo, level="read", reason=str(e)[:200])
     life.pending = not ok
     return True
 
 
-async def _revoke(b: Broker, repo: str, level: str | None) -> int:
-    n = 0
-    if b.grants and level in (None, "read"):
-        n += await b.grants.revoke(repo, "read")
-    if b.pushes and level in (None, "write", "push"):
-        n += await b.pushes.revoke(repo)
-    return n
+async def _revoke(b: Broker, repo: str) -> int:
+    return await b.reads.revoke(repo) if b.reads else 0
 
 
 def sandbox_app(b: Broker) -> Starlette:
@@ -171,23 +165,25 @@ def sandbox_app(b: Broker) -> Starlette:
         who = await authenticate(b, request, "controller")
         if isinstance(who, JSONResponse):
             return who
-        return JSONResponse({"pending": [], "resolved": [], "notices": (b.pushes.feed() if b.pushes else [])
+        return JSONResponse({"pending": [], "resolved": [], "notices": (b.notices.feed() if b.notices else [])
                             + (b.watch.feed() if b.watch else [])})
 
-    def push_eligible(role: str):
+    def push_eligible(role: str) -> Callable[[Request], Awaitable[JSONResponse]]:
         async def handler(request: Request) -> JSONResponse:
-            """Read-only: could a push token be minted for this repo right now? Fixed-word reasons, no token.
-            The controller asks before dispatch (A2); the workspace asks before adopting a fork (`ws remote adopt-fork`)."""
+            """Read-only: does the git gate serve this repo (a member with push enabled)? Fixed-word reasons.
+            The controller asks before dispatch (A2); the workspace asks in `ws remote refresh`."""
             who = await authenticate(b, request, role)
             if isinstance(who, JSONResponse):
                 return who
             repo = _valid_repo(request.query_params.get("repo"))
             if repo is None:
                 return _refuse(b, 400, "query must carry repo=owner/name", caller=who)
-            if b.policy().gate_eligible(repo).allowed:  # served by the git gate: no token, the push goes to the gate (ta-git-gate G8)
-                return JSONResponse({"eligible": True, "reason": "ok", "kind": "gate"})
-            ok, why = await b.pushes.eligibility(repo) if b.pushes is not None else (False, "push_tier_off")
-            return JSONResponse({"eligible": ok, "reason": why})
+            if b.life and b.life.stopped:
+                return JSONResponse({"eligible": False, "reason": Eligibility.STOPPED})
+            d = b.policy().gate_eligible(repo)
+            if d.allowed:
+                return JSONResponse({"eligible": True, "reason": Eligibility.OK, "kind": "gate"})
+            return JSONResponse({"eligible": False, "reason": Eligibility.NOT_LISTED if d.code is Code.NOT_LISTED else Eligibility.DENIED})
         return handler
 
     async def notify(request: Request) -> JSONResponse:
@@ -200,12 +196,12 @@ def sandbox_app(b: Broker) -> Starlette:
         num = d.get("number") if d is not None else None
         if d is None or d.get("kind") != "pr" or repo is None or not isinstance(num, int) or isinstance(num, bool) or not 0 < num < 10**8:
             return _refuse(b, 400, "body must be JSON: kind pr, repo owner/name, integer number", caller=who)
-        if b.pushes is None or (b.life and b.life.stopped):
+        if b.notices is None or (b.life and b.life.stopped):
             return JSONResponse({"hint": "notices are not available right now"}, status_code=403)
-        why = await b.pushes.pr_notice(repo, num)
+        why = await b.notices.pr_notice(repo, num)
         if why:
             b.audit.write("denied", repo=repo, level="push", caller=who, reason=f"notify: {why}")
-            return JSONResponse({"hint": "no notice posted: only open pull requests from ta/** on push-tier repos are announced"},
+            return JSONResponse({"hint": "no notice posted: only open pull requests from an allowed branch on a repo the gate serves are announced"},
                                 status_code=403)
         return JSONResponse({"posted": True})
 
@@ -219,9 +215,9 @@ def sandbox_app(b: Broker) -> Starlette:
         n = request.query_params.get("number", "")
         if repo is None or not n.isdigit() or not 0 < int(n) < 10**8:
             return _refuse(b, 400, "query must carry repo=owner/name and number=<integer>", caller=who)
-        st = await b.pushes.pr_status(repo, int(n)) if b.pushes is not None and not (b.life and b.life.stopped) else None
+        st = await b.notices.pr_status(repo, int(n)) if b.notices is not None and not (b.life and b.life.stopped) else None
         if st is None:
-            return JSONResponse({"hint": "no status: only pull requests from ta/** on eligible repos can be read"}, status_code=403)
+            return JSONResponse({"hint": "no status: only pull requests from an allowed branch on a repo the gate serves can be read"}, status_code=403)
         return JSONResponse(st)
 
     return Starlette(routes=[
@@ -242,38 +238,14 @@ def admin_app(b: Broker) -> Starlette:
             "contract": CONTRACT_VERSION,
             "stopped": bool(b.life and b.life.stopped),
             "policy_invalid": b.life.invalid[0] if b.life and b.life.invalid else None,
+            "policy_version": b.life.policy().version() if b.life else None,
             "audit": dict(zip(("records", "last"), b.audit.head, strict=True)),
             "operators": b.keys.users if b.keys else [],
-            "standing": b.standing.repos() if b.standing else [],
-            "installations": b.standing.installed.selection if b.standing else {},
+            "members": len(b.policy().repos),
             "app_warnings": b.watch.lines() if b.watch else [],
-            "implied": {"read": b.policy().read.implied},
-            "push": {"enabled": b.pushes is not None, "repo-onboard": b.hardens is not None,
-                     "tokens": b.pushes.status() if b.pushes else []},
-            "grants": [
-                {"id": r.id, "repo": r.repo, "level": r.level, "ends": r.grant_ends}
-                for r in b.store.active()
-            ],
+            "reads": b.reads.repos() if b.reads else [],
+            "notices": b.notices is not None,
         })
-
-    async def protection(repo: str, pol) -> str:
-        """Tokens cannot be limited to a branch, so protection on the default branch is the backstop."""
-        if not b.app or b.life and b.life.stopped:
-            return "unknown: no GitHub access right now"
-        if not any(pol.decide(repo, lv).allowed for lv in ("standing", "read")) and not pol.push_eligible(repo).allowed:
-            return "unknown: repo is not in policy"
-        try:
-            inst = await b.app.installation_for_repo(repo)
-            tok = await b.app.installation_token(inst, [repo.split("/", 1)[1]], READ_PERMS)
-        except GitHubError as e:
-            return f"unknown: {e}"
-        try:
-            branch, protected = await b.app.default_branch_protection(tok, repo)
-        except GitHubError as e:
-            return f"unknown: {e}"
-        finally:
-            await b.app.revoke(tok)
-        return f"{branch} is protected" if protected else f"{branch} is NOT protected"
 
     async def check(request: Request) -> JSONResponse:
         repo = _valid_repo(request.query_params.get("repo", ""))
@@ -282,71 +254,45 @@ def admin_app(b: Broker) -> Starlette:
         pol = b.policy()
         return JSONResponse({
             "repo": repo,
-            "standing": pol.decide(repo, "standing").reason,
-            "read": pol.decide(repo, "read").reason,
-            "allowed": {lv: pol.decide(repo, lv).allowed for lv in ("standing", "read")},
-            "protection": await protection(repo, pol),
-            "push": await b.pushes.explain(repo) if b.pushes else "off (no Pusher App configured)",
-            "limits": b.grants.usage() if b.grants else {},
-            "standing_token": bool(b.standing and b.standing.token_for(repo)),
-            "active": [{"id": r.id, "level": r.level} for r in b.store.active(repo)],
+            "member": pol.member(repo) is not None,
+            "read": pol.decide_read(repo).reason,
+            "push": pol.gate_eligible(repo).reason,
+            "allowed": {"read": pol.decide_read(repo).allowed, "push": pol.gate_eligible(repo).allowed},
+            "read_token_held": repo in (b.reads.repos() if b.reads else []),
         })
-
-    async def grant(request: Request) -> JSONResponse:
-        d = await _body(request)
-        repo = _valid_repo(d.get("repo")) if d is not None else None
-        ttl = d.get("ttl") if d is not None else None
-        if d is None or repo is None or not (ttl is None or isinstance(ttl, str)):
-            return _bad("body must be JSON with repo (owner/name) and an optional string ttl")
-        if b.life and b.life.stopped:
-            return JSONResponse({"error": "emergency stop is active; run resume first"}, status_code=409)
-        if d.get("level") != "read" or b.grants is None:
-            return JSONResponse({"error": "level must be read (writes are the push tier or the operator's own push, D22)"}, status_code=400)
-        try:
-            r = await b.grants.grant_read(repo, ttl or None, "operator")
-        except ValueError as e:  # an unparseable ttl
-            return _bad(str(e))
-        except PermissionError as e:
-            return JSONResponse({"error": str(e)}, status_code=403)
-        except TransitionError as e:
-            return JSONResponse({"error": str(e)}, status_code=409)
-        except GitHubError as e:
-            return JSONResponse({"error": str(e)}, status_code=502)
-        return JSONResponse({"id": r.id, "repo": r.repo, "ttl": r.ttl, "ends": r.grant_ends})
 
     async def revoke(request: Request) -> JSONResponse:
         d = await _body(request)
         repo = _valid_repo(d.get("repo")) if d else None
-        level = d.get("level") if d else None
-        if repo is None or level not in (None, "", "read", "write", "push"):
-            return _bad("body must be JSON with repo (owner/name) and level read, write or empty")
-        return JSONResponse({"revoked": await _revoke(b, repo, level or None)})
+        if repo is None:
+            return _bad("body must be JSON with repo (owner/name)")
+        return JSONResponse({"revoked": await _revoke(b, repo)})
 
-    async def harden_list(_: Request) -> JSONResponse:
-        p = _need(b.pushes, "a Pusher App")
+    async def onboard_list(_: Request) -> JSONResponse:
+        p = _need(b.notices, "a Pusher App")
+        pol = b.policy()
         try:
             repos = (await p.installed_repos())[:100]
-            return JSONResponse({"repos": [{"repo": r, "state": await p.explain(r)} for r in repos]})
         except GitHubError as e:
             return JSONResponse({"error": str(e)}, status_code=502)
+        return JSONResponse({"repos": [{"repo": r, "state": "member, served by the gate" if pol.gate_eligible(r).allowed
+                                        else "member" if pol.member(r) else "not a member (no GitRepo document)"} for r in repos]})
 
-    async def harden(request: Request) -> JSONResponse:
+    async def onboard_check(request: Request) -> JSONResponse:
         d = await _body(request)
         raw = d.get("repos") if d is not None else None
         checked = [_valid_repo(x) for x in raw] if isinstance(raw, list) and 1 <= len(raw) <= MAX_REPOS else []
         repos = [r for r in checked if r]
         if d is None or not repos or len(repos) != len(checked):
             return _bad(f"body must be JSON with repos (1 to {MAX_REPOS} owner/name)")
-        if b.hardens is None:
+        if b.notices is None:
             return JSONResponse({"error": "check needs the Pusher App"}, status_code=501)
+        pol = b.policy()
         try:
-            return JSONResponse({"repos": [await b.hardens.dry_run(r) for r in repos]})
+            return JSONResponse({"repos": [{"repo": r, "member": pol.member(r) is not None, "eligible": pol.gate_eligible(r).allowed,
+                                            "why": pol.gate_eligible(r).reason, "pusher_installed": await b.notices.covers(r)} for r in repos]})
         except GitHubError as e:
             return JSONResponse({"error": str(e)}, status_code=502)
-
-    async def harden_template(_: Request) -> JSONResponse:
-        """The ruleset bodies `repo-onboard` would write, from the live profile (for the manual `gh api` path)."""
-        return JSONResponse({"rulesets": ruleset.build(b.policy().write.push.profile)})
 
     async def keys_refresh(_: Request) -> JSONResponse:
         if b.keys is None:
@@ -359,7 +305,7 @@ def admin_app(b: Broker) -> Starlette:
 
     async def policy_show(_: Request) -> JSONResponse:
         life = _need(b.life, 'lifecycle')
-        return JSONResponse({"active": digest(life.active), "applied_at": life.applied_at,
+        return JSONResponse({"active": digest(life.active), "version": life.active.version(), "applied_at": life.applied_at,
                              "invalid": life.invalid and {"since": life.invalid[0], "why": life.invalid[1]}})
 
     async def stop(_: Request) -> JSONResponse:
@@ -370,26 +316,14 @@ def admin_app(b: Broker) -> Starlette:
         b.audit.write("stop", caller="operator")
         errors, revoked, suspended = [] if saved else ["state-not-saved"], 0, 0
         try:
-            revoked = await b.grants.revoke_all() if b.grants else 0
-            if b.grants and b.grants.pending():
+            revoked = await b.reads.revoke_all() if b.reads else 0
+            if b.reads and b.reads.pending():
                 errors.append("read-token-revoke-pending")
         except GitHubError as e:
             errors.append(str(e))
         try:
-            if b.pushes:
-                revoked += await b.pushes.revoke_all()
-                if b.pushes.outstanding():
-                    errors.append("push-token-revoke-pending")
-        except GitHubError as e:
-            errors.append(str(e))
-        try:
-            if b.standing:
-                await b.standing.drop_all()
-        except GitHubError as e:
-            errors.append(str(e))
-        try:
             done, handled = set(life.suspended), set()
-            for app in (_need(b.app, 'a GitHub app'), b.pusher):  # the Pusher's installations too: its key mints write tokens
+            for app in (_need(b.app, 'a GitHub app'), b.pusher):  # the Pusher's installations too: the gate mints its write tokens with that key
                 if app is None:
                     continue
                 for inst in await app.installations():
@@ -425,11 +359,6 @@ def admin_app(b: Broker) -> Starlette:
             return JSONResponse({"error": f"{e}; still stopped, try again"}, status_code=502)
         life.set_stopped(False)
         b.audit.write("resume", caller="operator")
-        if b.standing:
-            try:
-                await b.standing.refresh()
-            except GitHubError as e:
-                b.audit.write("refused", level="standing", reason=str(e))
         return JSONResponse({"stopped": False})
 
     return Starlette(routes=[
@@ -438,10 +367,8 @@ def admin_app(b: Broker) -> Starlette:
         Route("/admin/resume", resume, methods=["POST"]),
         Route("/admin/policy", policy_show),
         Route("/admin/check", check),
-        Route("/admin/grant", grant, methods=["POST"]),
         Route("/admin/revoke", revoke, methods=["POST"]),
-        Route("/admin/repo-onboard", harden, methods=["POST"]),  # check only (A14)
-        Route("/admin/repo-onboard/template", harden_template),
-        Route("/admin/repo-onboard/list", harden_list),
+        Route("/admin/repo-onboard", onboard_check, methods=["POST"]),  # check only (A14)
+        Route("/admin/repo-onboard/list", onboard_list),
         Route("/admin/keys/refresh", keys_refresh, methods=["POST"]),
     ])

@@ -6,7 +6,7 @@ credentials, installs or git, follow this file and tell the user about the confl
 
 ## Words
 
-"Onboard" is never used alone. **Repo onboarding** makes a repo Pusher-capable (rulesets, App installs, an exact `write.push.allow` entry; the user's step, `scripts/repo-onboard.sh`). **App onboarding** is forking, packaging, deploying and registering an application (`ta-app-onboarding`). **Capability onboarding** is the checklist that turns a new workflow proposal into a merged policy PR (`ta-capability-onboarding`).
+"Onboard" is never used alone. **Repo onboarding** makes a repo Pusher-capable (a `GitRepo` document with push enabled in the policy, and the Pusher App installed; the user's step). **App onboarding** is forking, packaging, deploying and registering an application (`ta-app-onboarding`). **Capability onboarding** is the checklist that turns a new workflow proposal into a merged policy PR (`ta-capability-onboarding`).
 
 ## Layout
 
@@ -25,12 +25,12 @@ credentials, installs or git, follow this file and tell the user about the confl
   Git gets access automatically through the workspace's credential helper.
 - Reading public repositories works. Reading a private repository works if the operator has
   allowed it.
-- **Where you may push.** In a repo that has been hardened for agents you push freely, with no approval,
-  but only to branches named `ta/<topic>` (`git switch -c ta/<topic>`). GitHub refuses everything else:
-  the default branch, other branch names, tags, and changes to `.github/workflows/**`. Do not try to get
-  around a refusal. Describe a workflow change in your pull request instead and leave it to the user.
-- **Private repos served by the git gate.** Some private repos (the central OpenSpec repo is one) cannot take GitHub's
-  branch rules. For those the operator lists the repo in `write.push.gate`, `ws clone` and `ws store clone` point
+- **Where you may push.** A repo takes pushes only if the policy has a `GitRepo` document for it with push enabled.
+  Then you push freely, with no approval, to the branches its policy allows: by default only `ta/<topic>`
+  (`git switch -c ta/<topic>`). The gate refuses everything else: the default branch, other branch names, tags,
+  and any path the policy does not list; GitHub itself refuses changes to `.github/workflows/**`. Do not try to
+  get around a refusal. Describe a workflow change in your pull request instead and leave it to the user.
+- **Every push goes through the git gate.** For a member repo with push enabled, `ws clone` and `ws store clone` point
   pushes at the controller's git gate, and the same rules apply: `git push origin HEAD:ta/<topic>` and `ws pr`
   work as above, and you still hold no credential. A refusal reads `remote: gate: push refused by rule <id>: ...`
   (or `GitHub refused the push`, if the branch moved upstream): do not try other names or routes; fix the branch
@@ -64,10 +64,11 @@ credentials, installs or git, follow this file and tell the user about the confl
 - Commit small and often on a branch. Never force-push. Never push the default branch: open a pull
   request instead.
 
-## Repos not yet confined
+## Repos the gate does not serve
 
-If a push is refused because the repo is not confined or not repo-onboarded, tell the user: onboarding is theirs
-(`scripts/repo-onboard.sh OWNER/REPO` on their machine). You cannot request it, approve it, or change policy.
+If a push is refused as "not served by the gate", the repo has no `GitRepo` document with push enabled. Tell the user:
+adding one is theirs (`scripts/repo-onboard.sh OWNER/REPO` on their machine writes it, and the Pusher App must be
+installed on the repo). You cannot request it, approve it, or change policy.
 
 ## Blocked network
 
@@ -133,4 +134,4 @@ wait for the answer.
 
 ## Writing to a repo
 
-A public clone is free. To write, the user forks the repo (if they do not admin it), repo-onboards the fork (`repo-onboard.sh <fork> [--fork]`), and asks you to adopt it: `ws remote adopt-fork OWNER/FORK` (refused unless the broker reports the fork push-eligible). Push `ta/**` branches; the push credential is automatic. Pull requests to the upstream are the user's to open.
+Reading needs no ceremony for a repo the operator has listed. To write, the repo must be a member with push enabled; `ws remote refresh` points this checkout's pushes at the git gate. Push `ta/**` branches and open the pull request with `ws pr`. There is no write credential in the sandbox, and a repo that is not served is the user's to add to the policy.

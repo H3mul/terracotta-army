@@ -44,7 +44,7 @@ def helper(env, stdin, op="get"):
                           input=stdin, capture_output=True, text=True, env=env, check=False)
 
 
-GET = "protocol=https\nhost=github.com\npath=octo/mine.git\nusername=writer\n\n"
+GET = "protocol=https\nhost=github.com\npath=octo/mine.git\n\n"
 
 
 def test_success_prints_credentials_and_sends_identity(broker):
@@ -52,7 +52,7 @@ def test_success_prints_credentials_and_sends_identity(broker):
     ANSWERS["next"] = (200, {"username": "x-access-token", "password": "ghs_abc", "expires_at": 123})
     r = helper(env, GET)
     assert r.stdout.splitlines() == ["username=x-access-token", "password=ghs_abc", "password_expiry_utc=123"]
-    assert SEEN == [("Bearer tok", "1", {"host": "github.com", "path": "octo/mine.git", "username": "writer"})]
+    assert SEEN == [("Bearer tok", "1", {"host": "github.com", "path": "octo/mine.git", "username": ""})]
 
 
 @pytest.mark.parametrize("code,body,expect", [

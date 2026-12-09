@@ -1,4 +1,4 @@
-"""The gate's HTTP surface: `git-receive-pack` for private repos in `write.push.gate`, nothing else (G2, G8)."""
+"""The gate's HTTP surface: `git-receive-pack` for member repos whose `push` is enabled, nothing else (G2, G8)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import gzip
 import json
 import time
 import zlib
+from collections import deque
 from collections.abc import Callable
 
 from starlette.applications import Starlette
@@ -20,9 +21,8 @@ from terracotta_general.gate.cache import Cache, CacheError
 from terracotta_general.gate.receive import Receive
 from terracotta_general.gate.upstream import Upstream
 from terracotta_general.gate.validator import RefUpdate, check
-from terracotta_general.github import GitHubError
-from terracotta_general.policy import Policy
-from terracotta_general.pushes import CHECK_PERMS, PUSH_PERMS
+from terracotta_general.github import PUSH_PERMS, GitHubError
+from terracotta_general.policy_tree.policyset import PolicySet
 from terracotta_general.repo import parse_repo
 
 SERVICE = b"001f# service=git-receive-pack\n0000"
@@ -56,12 +56,38 @@ async def read_body(request: Request, cap: int) -> bytes:
     return bytes(out)
 
 
+class Budget:
+    """The policy's push limits (G15): pushes per repo and in all per rolling day, and pushes in flight. In memory: a restart resets the count."""
+
+    def __init__(self, clock: Callable[[], float] = time.time):
+        self._clock, self._at, self._active = clock, deque[tuple[float, str]](), 0
+
+    def admit(self, repo: str, pol: PolicySet) -> str | None:
+        """None if one more push may start (and it is now counted), else the reason."""
+        while self._at and self._at[0][0] <= self._clock() - 86400:
+            self._at.popleft()
+        if self._active >= pol.max_concurrent:
+            return "too many pushes in flight"
+        if len(self._at) >= pol.per_day:
+            return "daily push limit reached"
+        if sum(1 for _, r in self._at if r == repo) >= pol.per_repo_per_day(repo):
+            return "daily push limit for this repo reached"
+        self._at.append((self._clock(), repo))
+        self._active += 1
+        return None
+
+    def done(self) -> None:
+        self._active -= 1
+
+
 PR_WINDOW = 86400.0  # a PR may only name a branch the gate pushed in the last day (G7)
 TITLE_MAX, BODY_MAX = 200, 8000
 
 
-def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity: str, cache: Cache, up: Upstream,
+def make_app(policy: Callable[[], PolicySet], auth: Authenticator, sandbox_identity: str, cache: Cache, up: Upstream,
              rx: Receive, audit: AuditLog, max_push: int) -> Starlette:
+
+    budget = Budget()
 
     async def authn(request: Request) -> str | Response:
         h = request.headers.get("authorization", "")
@@ -91,19 +117,11 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
             return PlainTextResponse("not found", 404)
         if not policy().gate_eligible(repo).allowed:
             audit.write("gate-refused", repo=repo.lower(), caller=who, reason="not-eligible")
-            return err(f"{repo} is not served by the gate (write.push.gate): push it yourself")
+            return err(f"{repo} is not served by the gate (no GitRepo document with push enabled): push it yourself")
         return repo.lower(), who
 
     def named(request: Request) -> str:
-        return request.path_params["owner"] + "/" + request.path_params["repo"]
-
-    async def private_ok(repo: str) -> str:
-        """"" if the repo is private; else the audit reason: not-private, or unverifiable (stopped, App suspended or not installed)."""
-        try:
-            async with up.token(repo, CHECK_PERMS) as t:
-                return "" if await up.is_private(repo, t) else "not-private"
-        except GitHubError:
-            return "unverifiable"
+        return str(request.path_params["owner"]) + "/" + str(request.path_params["repo"])
 
     async def info_refs(request: Request) -> Response:
         if request.query_params.get("service") != "git-receive-pack":
@@ -112,12 +130,13 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
         if isinstance(g, Response):
             return g
         repo, who = g
-        if why := await private_ok(repo):
-            audit.write("gate-refused", repo=repo, caller=who, reason=why)
-            return err(f"{repo} is not a private repository: the gate serves private repos only" if why == "not-private" else
-                       f"cannot verify {repo} with GitHub (emergency stop, or the Pusher App is suspended or not installed on it)")
         async with cache.use(repo) as d:
-            r = await up.refresh(repo, d)
+            scope = rx.gate(repo)
+            try:
+                r = await up.refresh(repo, d, shallow=scope.paths is None)
+            except GitHubError:
+                audit.write("gate-refused", repo=repo, caller=who, reason="unverifiable")
+                return err(f"cannot verify {repo} with GitHub (emergency stop, or the Pusher App is suspended or not installed on it)")
             if r.rc != 0:
                 return err(f"cannot refresh {repo} from GitHub")
             try:
@@ -132,16 +151,19 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
         if isinstance(g, Response):
             return g
         repo, who = g
-        if why := await private_ok(repo):
+        if why := budget.admit(repo, policy()):
             audit.write("gate-refused", repo=repo, caller=who, reason=why)
-            return PlainTextResponse(why, 403)
+            return PlainTextResponse(f"push refused: {why}", 429)
         try:
-            body = await read_body(request, max_push)
-        except (TooBig, zlib.error, gzip.BadGzipFile):
-            audit.write("gate-refused", repo=repo, caller=who, reason="body-too-large")
-            return PlainTextResponse("push too large", 413)
-        async with cache.use(repo) as d:
-            r = await rx.receive(repo, d, body, who)
+            try:
+                body = await read_body(request, max_push)
+            except (TooBig, zlib.error, gzip.BadGzipFile):
+                audit.write("gate-refused", repo=repo, caller=who, reason="body-too-large")
+                return PlainTextResponse("push too large", 413)
+            async with cache.use(repo) as d:
+                r = await rx.receive(repo, d, body, who)
+        finally:
+            budget.done()
         cache.evict()
         return Response(r.out, media_type="application/x-git-receive-pack-result", headers={"Cache-Control": "no-cache"})
 
@@ -166,7 +188,11 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
         repo, who = g
         if not title.strip() or len(title) > TITLE_MAX or len(text) > BODY_MAX:
             return bad(f"title is required, at most {TITLE_MAX} characters; body at most {BODY_MAX}")
-        v = check([RefUpdate("1" * 40, "2" * 40, f"refs/heads/{head}")])
+        try:
+            default = await up.default_branch(repo)
+        except GitHubError:
+            default = None
+        v = check([RefUpdate("1" * 40, "2" * 40, f"refs/heads/{head}")], rx.gate(repo), default)
         if not v.ok:
             return bad(f"head {head!r} is not a branch the gate serves ({v.rule})")
         if rx.pushed.get((repo, head), 0.0) < time.time() - PR_WINDOW:

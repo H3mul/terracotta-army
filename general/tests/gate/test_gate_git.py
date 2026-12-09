@@ -36,9 +36,9 @@ def test_fast_forward_force_and_delete(gate):
 
 
 @pytest.mark.parametrize("refspec,rule", [
-    pytest.param("HEAD:refs/heads/main", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
-    pytest.param("HEAD:refs/heads/other", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
-    pytest.param("HEAD:refs/heads/ta", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
+    pytest.param("HEAD:refs/heads/main", "ref-allowed", marks=pytest.mark.covers("ref-allowed", case="refuse")),
+    pytest.param("HEAD:refs/heads/other", "ref-allowed", marks=pytest.mark.covers("ref-allowed", case="refuse")),
+    pytest.param("HEAD:refs/heads/ta", "ref-allowed", marks=pytest.mark.covers("ref-allowed", case="refuse")),
     pytest.param("HEAD:refs/tags/v1", "no-tags", marks=pytest.mark.covers("no-tags", case="refuse")),
     pytest.param("HEAD:refs/notes/x", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
     pytest.param("HEAD:refs/pull/1/head", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
@@ -60,7 +60,7 @@ def test_default_branch_refused_even_with_force(gate):
     before = gate.up_ref("refs/heads/main")
     gate.commit(gate.ws)
     r = gate.push("HEAD:refs/heads/main", "--force")
-    assert r.returncode != 0 and "ns-only" in r.stderr
+    assert r.returncode != 0 and "ref-allowed" in r.stderr
     assert gate.up_ref("refs/heads/main") == before
 
 
@@ -83,7 +83,7 @@ def test_human_moved_the_branch_after_the_cache_refreshed_compare_and_swap_refus
     gate.human_push("HEAD:refs/heads/ta/cas")
     gate.commit(gate.ws)
 
-    async def stale(repo, d):                      # the human's push lands after the gate's refresh, before the push
+    async def stale(repo, d, **_kw):                      # the human's push lands after the gate's refresh, before the push
         from terracotta_general.gate.gitrun import Result
         return Result(0, b"", "")
     gate.up.refresh = stale                        # type: ignore[method-assign]
@@ -98,7 +98,7 @@ def test_human_created_the_branch_after_the_refresh_refuses_a_create(gate):
     human = gate.commit(gate.seed, "h", "human")
     gate.human_push("HEAD:refs/heads/ta/new")
 
-    async def stale(repo, d):
+    async def stale(repo, d, **_kw):
         from terracotta_general.gate.gitrun import Result
         return Result(0, b"", "")
     gate.up.refresh = stale                        # type: ignore[method-assign]
@@ -116,13 +116,10 @@ def test_chunked_5mb_push(gate):
     assert gate.up_ref("refs/heads/ta/big")
 
 
-def test_public_repo_is_refused(gate):
-    gate.app.private = False
+def test_a_public_repo_is_served_like_any_member(gate):
     gate.commit(gate.ws)
-    r = gate.push("HEAD:refs/heads/ta/x")
-    assert r.returncode != 0 and "private" in r.stderr
-    assert gate.up_ref("refs/heads/ta/x") is None
-    assert gate.events("gate-refused")[0]["reason"] == "not-private"
+    assert gate.push("HEAD:refs/heads/ta/x").returncode == 0      # no visibility check: membership decides (ta-policy-tree 10.4)
+    assert gate.up_ref("refs/heads/ta/x")
 
 
 def test_repo_not_in_gate_list_is_refused(gate):
@@ -154,7 +151,7 @@ def test_no_credential_reaches_the_audit_log(gate):
     pytest.param("refs/heads/ta/x y", "ref-charset", marks=pytest.mark.covers("ref-charset", case="refuse")),
     pytest.param("HEAD", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
     pytest.param("refs/remotes/origin/ta/x", "no-oddball-refs", marks=pytest.mark.covers("no-oddball-refs", case="refuse")),
-    pytest.param("refs/heads/TA/x", "ns-only", marks=pytest.mark.covers("ns-only", case="refuse")),
+    pytest.param("refs/heads/TA/x", "ref-allowed", marks=pytest.mark.covers("ref-allowed", case="refuse")),
 ])
 def test_crafted_ref_commands_are_refused(gate, ref, rule):
     main = gate.up_ref("refs/heads/main")
@@ -172,7 +169,7 @@ def test_crafted_all_or_nothing_and_bad_sha(gate):
     main, zero = gate.up_ref("refs/heads/main"), "0" * 40
     gate.raw([(zero, main, "refs/heads/ta/a"), (zero, main, "refs/heads/main2")])
     assert gate.up_ref("refs/heads/ta/a") is None
-    assert {r["reason"] for r in gate.events("gate-refused")} == {"ns-only"}
+    assert {r["reason"] for r in gate.events("gate-refused")} == {"ref-allowed"}
     gate.raw([(zero, main, "refs/heads/ta/a"), (zero, main, "refs/heads/ta/a")])
     assert gate.up_ref("refs/heads/ta/a") is None
     assert "duplicate-ref" in {r["reason"] for r in gate.events("gate-refused")}
@@ -239,7 +236,7 @@ def test_pr_refusals(gate):
     assert gate.pr(head=7, title="T").status_code == 400
     assert not gate.app.pulls
     bad = gate.pr(head="ta/x", title="T", repo="octo/other")
-    assert bad.status_code == 200 and b"not served" in bad.content        # not in write.push.gate
+    assert bad.status_code == 200 and b"not served" in bad.content        # no GitRepo document with push enabled
     import httpx
     assert httpx.post(gate.url.rsplit("/git/", 1)[0] + "/v1/pr", json={}).status_code == 401
 
@@ -250,3 +247,9 @@ def test_a_suspended_or_missing_installation_refuses_with_its_own_message(gate):
     r = gate.push("HEAD:refs/heads/ta/x")
     assert r.returncode != 0 and "cannot verify" in r.stderr
     assert gate.events("gate-refused")[0]["reason"] == "unverifiable" and gate.up_ref("refs/heads/ta/x") is None
+
+
+def test_an_unscoped_repos_cache_stays_shallow(gate):
+    gate.commit(gate.ws)
+    assert gate.push("HEAD:refs/heads/ta/x").returncode == 0
+    assert list((gate.root / "cache").rglob("shallow"))

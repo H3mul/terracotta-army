@@ -55,7 +55,7 @@ jobs:
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
       - id: general
         uses: docker/build-push-action@v6
-        with: { context: ., file: general/Dockerfile, push: true, tags: "${{ env.GENERAL }}:${{ github.ref_name }}" }
+        with: { context: ., file: general/Dockerfile, push: true, tags: "${{ env.GENERAL }}:${{ github.ref_name }}", build-args: "ENGINE_VERSION=${{ github.ref_name }}" }
       - id: workspace
         uses: docker/build-push-action@v6
         with: { context: ., file: workspace/Dockerfile, push: true, tags: "${{ env.WORKSPACE }}:${{ github.ref_name }}" }

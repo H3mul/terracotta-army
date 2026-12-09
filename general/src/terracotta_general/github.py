@@ -17,6 +17,10 @@ from terracotta_general.audit import AuditLog
 
 API = "https://api.github.com"
 WEB = "https://github.com"  # where operator SSH keys are listed
+READ_PERMS = {"contents": "read", "metadata": "read"}  # what a member's read token carries
+CI_READ = {"checks": "read", "actions": "read", "statuses": "read"}  # added when a repo's `grants.push.ci_read` is on; read only
+CHECK_PERMS = {"contents": "read", "metadata": "read"}  # the token the gate uses to look at a repo before any write token exists
+PUSH_PERMS = {"contents": "write", "pull_requests": "write", "metadata": "read"}  # the gate's one-repo token; never workflows or administration
 HEADERS = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
 
 

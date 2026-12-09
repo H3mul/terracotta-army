@@ -15,17 +15,19 @@ import pytest
 
 HERE = pathlib.Path(__file__).parent
 sys.path.insert(0, str(HERE.parents[1] / "general" / "tests"))
+from factory import write_tree
 from fake_github import new_keypair
 
 pytestmark = pytest.mark.skipif(not shutil.which("docker"), reason="docker not available")
 
-POLICY = """
-read:
-  standing: {allow: ["octo/mine", "octo/specs", "octo/work"], deny: ["octo/secret"]}
-  adhoc: {allow: ["octo/*"], max_ttl: 1h}
-write: {push: {allow: ["octo/work"], ci_read: true, gate: ["gate/spec", "gate/pub"], ci_merge: ["gate/spec"]}}
-notify: {routes: [{repos: ["octo/work"], channel: work}]}
-"""
+# The mounted policy tree (GitBroker + GitRepo documents, written with the typed factory). Members: the three octo repos the sandbox reads
+# and the two gate repos; octo/other and octo/secret have no document, so they are denied. Pushes go only through the gate.
+BROKER = {"github_apps": {"reader": {"client_id": "Iv-it"}, "pusher": {"client_id": "Iv-it"}},
+          "grants": {"read": {"enabled": True, "ttl": "1h"},
+                     "push": {"enabled": False, "ci_read": False, "allow_force": True, "allow_delete": True}}}
+REPOS = {"octo/mine": {}, "octo/specs": {}, "octo/work": {"grants": {"push": {"ci_read": True}}},
+         "gate/spec": {"grants": {"push": {"enabled": True}}, "notify": {"events": ["pr_merged", "pr_stalled"]}},
+         "gate/pub": {"grants": {"push": {"enabled": True}}}}
 
 
 def run(cmd, check=False, **kw):
@@ -50,7 +52,7 @@ def env(tmp_path_factory):
     priv, pub = new_keypair()
     (d / "reader.pem").write_text(priv)
     (d / "reader.pub").write_text(pub)
-    (d / "policy.yaml").write_text(POLICY)
+    write_tree(d / "policy", BROKER, **REPOS)
     (d / "broker-token").write_text("broker-token")
     (d / "writer-secret").write_text("it-writer-secret")
     (d / "sandbox-token").write_text("sandbox-token")
@@ -129,9 +131,9 @@ def test_01_the_mounted_policy_is_live_without_an_approve_step(h):
     assert rc != 0  # the command is gone
 
 
-def test_02_standing_read_is_served_with_a_narrow_token(h):
+def test_02_a_member_gets_a_one_repo_read_token_when_git_asks(h):
     import time
-    for _ in range(20):  # the policy is applied and standing refreshed in the background at start
+    for _ in range(20):  # the policy tree is loaded in the background at start
         code, body = h.cred("octo/mine")
         if code == 200:
             break
@@ -142,11 +144,10 @@ def test_02_standing_read_is_served_with_a_narrow_token(h):
     assert "other" not in narrow[0]["repos"] and "secret" not in narrow[0]["repos"]
 
 
-def test_03_unlisted_and_denied_repos_get_hints_not_tokens(h):
-    code, body = h.cred("octo/other")
-    assert code == 403 and "terracotta-general grant read octo/other" in body["hint"]
-    code, body = h.cred("octo/secret")
-    assert code == 403 and "not readable" in body["hint"] and "secret-" not in body["hint"] and "password" not in body
+def test_03_non_members_get_hints_not_tokens(h):  # no GitRepo document: denied, whatever the root defaults say
+    for repo in ("octo/other", "octo/secret"):
+        code, body = h.cred(repo)
+        assert code == 403 and "not readable" in body["hint"] and "secret-" not in body["hint"] and "password" not in body, (repo, code, body)
 
 
 def test_04_sandbox_identity_and_contract_are_enforced(h):
@@ -155,67 +156,48 @@ def test_04_sandbox_identity_and_contract_are_enforced(h):
     assert h.cred("octo/mine", contract="0")[0] == 426
 
 
-def test_05_writer_username_is_not_served_unless_the_repo_is_onboarded(h):
-    for repo in ("octo/mine", "octo/other"):  # not in write.push.allow: the user pushes it themselves (D22), no approval exists
-        code, body = h.cred(repo, username="writer")
-        assert code == 403 and "from their own machine" in body["hint"], (code, body)
+def test_05_the_writer_username_gets_no_write_credential(h):  # there is no write token anywhere: pushes go through the gate
+    code, body = h.cred("octo/mine", username="writer")
+    assert code == 403 and "no write credential" in body["hint"], (code, body)
 
 
-def test_06_adhoc_grant_serves_then_revoke_kills_the_token(h):
-    rc, out = h.op("grant", "read", "octo/other", "10m")
-    assert rc == 0 and "granted read on octo/other for 10m" in out
-    code, _ = h.cred("octo/other")
-    assert code == 200
+def test_06_revoke_kills_the_live_read_token_and_the_next_request_mints_another(h):
+    assert h.cred("octo/mine")[0] == 200
     live = h.state()["live"]
-    rc, out = h.op("revoke", "octo/other")
-    assert rc == 0 and "revoked 1" in out
-    assert h.cred("octo/other")[0] == 403
+    rc, out = h.op("revoke", "octo/mine")
+    assert rc == 0 and "revoked 1 read token" in out, out
     assert h.state()["live"] == live - 1  # revoked at GitHub, not just forgotten
+    assert h.cred("octo/mine")[0] == 200  # minted again on request
 
 
-def test_07_grant_refusals_over_ssh(h):
-    assert h.op("grant", "read", "octo/secret")[0] != 0
-    assert h.op("grant", "read", "stranger/x")[0] != 0
+def test_07_check_reports_membership(h):
+    assert "member    yes" in h.op("check", "octo/mine")[1]
+    assert "member    no" in h.op("check", "octo/other")[1]
 
 
-def test_07a_real_git_clone_uses_the_helper_and_standing_read(h):
+def test_07a_real_git_clone_uses_the_helper_and_a_per_request_read_token(h):
     r = h.sh("ws clone octo/mine && cat /workspace/dev/mine/README.md")
     assert r.returncode == 0 and "octo/mine" in r.stdout, r.stderr
     r = h.sh("cd /workspace/dev/mine && git fetch origin && git ls-remote origin main")
     assert r.returncode == 0, r.stderr
 
 
-def test_07b_clone_of_unlisted_repo_ends_in_the_operator_command_then_works_once_granted(h):
+def test_07b_a_non_member_cannot_be_cloned_and_no_token_is_shown(h):
     r = h.sh("ws clone octo/other")
-    assert r.returncode != 0 and "terracotta-general grant read octo/other" in r.stderr, r.stderr
+    assert r.returncode != 0 and "not readable" in r.stderr, r.stderr
     assert "ghs_" not in r.stderr and "Password" not in r.stderr  # no prompt, no token
-    assert h.op("grant", "read", "octo/other", "10m")[0] == 0
-    r = h.sh("ws clone octo/other && cat /workspace/dev/other/README.md")
-    assert r.returncode == 0 and "octo/other" in r.stdout, r.stderr
-    assert h.op("revoke", "octo/other")[0] == 0
-    r = h.sh("cd /workspace/dev/other && git fetch origin")
-    assert r.returncode != 0 and "grant read octo/other" in r.stderr
 
 
-def test_07c_denied_repo_cannot_be_cloned_and_push_is_refused_with_a_hint(h):
-    r = h.sh("ws clone octo/secret")
-    assert r.returncode != 0 and "not readable" in r.stderr and "secret-" not in r.stderr
+def test_07c_a_direct_push_to_github_fails_because_the_sandbox_holds_no_write_token(h):
     r = h.sh("cd /workspace/dev/mine && git -c user.name=a -c user.email=a@a commit -q --allow-empty -m x "
-             "&& git push origin main")
-    assert r.returncode != 0 and "from their own machine" in r.stderr, r.stderr
+             "&& git push origin main 2>&1")
+    assert r.returncode != 0 and "ghs_" not in r.stdout, r.stdout
 
 
 def test_07d_no_token_is_left_on_the_workspace_disk(h):
     r = h.sh("grep -rIl ghs_ /workspace /home/agent /tmp 2>/dev/null; true")
     assert r.stdout.strip() == ""
     assert "x-access-token" not in h.sh("cat /workspace/dev/mine/.git/config").stdout
-
-
-def test_08_check_reports_branch_protection(h):
-    h.exec("sandbox", "curl", "-s", "-X", "POST", "-d", '["octo/mine"]', "http://stub:8000/_protect")
-    rc, out = h.op("check", "octo/mine")
-    assert rc == 0 and "main is protected" in out
-    assert "main is NOT protected" in h.op("check", "octo/other")[1]
 
 
 def test_09_operator_ssh_runs_only_the_forced_command(h):
@@ -235,7 +217,7 @@ def test_10_sandbox_has_no_path_to_admin_surface(h):
 
 def test_11_emergency_stop_and_resume(h):
     rc, out = h.op("stop")
-    assert rc == 0 and "suspended 2 installation" in out  # the push tier's and the git gate's (the stub has two)
+    assert rc == 0 and "suspended 2 installation" in out  # the stub has two installations
     assert h.state()["suspended"] == [1, 2] and h.state()["live"] == 0
     r = h.sh("rm -rf /tmp/g11 && git init -q -b ta/s /tmp/g11 && cd /tmp/g11 && git -c user.email=a@a -c user.name=a commit -q --allow-empty -m s "
              "&& git push -f http://terracotta-gate:8081/git/gate/spec HEAD:refs/heads/ta/stopped 2>&1")
@@ -252,7 +234,7 @@ def test_11_emergency_stop_and_resume(h):
             break
         time.sleep(0.5)
     else:
-        pytest.fail("standing read did not come back after resume")
+        pytest.fail("read did not come back after resume")
 
 
 def test_12_stop_survives_a_broker_restart(h, env):
@@ -271,7 +253,8 @@ def test_13_audit_chain_verifies_and_holds_no_credentials(h):
     log = h.exec("broker", "cat", "/var/lib/terracotta-shared/audit.log").stdout
     assert "ghs_" not in log and "sandbox-token" not in log
     events = {json.loads(line)["event"] for line in log.splitlines()}
-    assert {"grant", "revoke", "served", "denied", "refused", "stop", "resume", "policy"} <= events
+    # no "policy" event: the tree is loaded at start, and that event is written only when a later reload changes the policy
+    assert {"revoke", "served", "denied", "refused", "stop", "resume"} <= events
 
 
 def wait_for(fn, what, tries=40):
@@ -394,14 +377,6 @@ def test_24_I1_no_key_material_or_broker_secret_in_the_workspace(h):
     assert h.ws_ssh("env")[1].count("ghs_") == 0 and "reader" not in h.ws_ssh("env")[1].lower()
 
 
-def mattermost(h):
-    return json.loads(h.exec("sandbox", "curl", "-s", "http://stub:8000/_mm").stdout)
-
-
-def write_tokens(h):
-    return [t for t in h.state()["tokens"] if t["perms"].get("contents") == "write" and not t["revoked"]]
-
-
 COMMIT = ("export GIT_AUTHOR_NAME=a GIT_COMMITTER_NAME=a GIT_AUTHOR_EMAIL=agent GIT_COMMITTER_EMAIL=agent; "
           "git checkout -q -b {b} && echo {b} > f && git add f && git commit -q -m x && ")
 
@@ -424,7 +399,7 @@ def test_26_ssh_keys_follow_the_github_account_for_operator_and_workspace(h, env
     rc, out = h.op("keys", "refresh")
     assert rc == 0 and "operator key(s) in force" in out and "SHA256:" in out, out
     rc, out = ssh_with_second("tg@sshd", "status")
-    assert rc == 0 and "active grants" in out, out
+    assert rc == 0 and "live read tokens" in out, out  # `status` lists live read tokens now that there are no grants
 
     rc, out = h.ws_ssh("ws keys refresh")  # as the agent, with the static key
     assert rc == 0 and out.strip().startswith("SHA256:"), out
@@ -440,59 +415,6 @@ def test_26_ssh_keys_follow_the_github_account_for_operator_and_workspace(h, env
 
 
 
-def test_29_push_tier_needs_a_hardened_repo_and_then_needs_no_card(h):
-    before = len(mattermost(h))
-    # an unhardened repo gets no write token and no approval; the controller says how to fix it
-    code, body = h.cred("octo/work", username="writer")
-    assert code == 403 and "from their own machine" in body["hint"]
-    wait_for(lambda: any("scripts/repo-onboard.sh octo/work" in p["message"] for p in mattermost(h).values()), "the not-hardened notice")
-    assert write_tokens(h) == []  # a read-only look, never a write token
-
-    rc, out = h.op("repo-onboard", "check", "octo/work")
-    assert rc == 0 and "confined: no" in out, out
-
-    # the operator onboards from their own machine (A14: the broker has no writer); the stub plays that script
-    h.exec("sandbox", "curl", "-s", "-X", "POST", "-d", json.dumps({"repo": "octo/work"}), "http://stub:8000/_onboard")
-    st = h.state()
-    assert st["rulesets"]["octo/work"] == ["ta-confinement", "ta-confinement-tags"]
-    assert not any(t["perms"].get("administration") for t in st["tokens"])  # no Administration token anywhere
-    assert "octo/work" in h.op("repo-onboard", "list")[1] and "confined" in h.op("check", "octo/work")[1]
-
-    # now the agent gets a token with no card, pushes to ta/**, and the repo refuses anything else
-    code, body = h.cred("octo/work", username="writer")
-    assert code == 200 and body["password"].startswith("ghs_")
-    live = write_tokens(h)
-    assert len(live) == 1 and live[0]["repos"] == ["work"]
-    assert live[0]["perms"] == {"contents": "write", "pull_requests": "write", "metadata": "read",
-                                "checks": "read", "actions": "read", "statuses": "read"}  # ci_read is on in this policy
-    r = h.sh("ws clone octo/work wk && cd /workspace/dev/wk && " + COMMIT.format(b="ta/feat") + "git push origin ta/feat")
-    assert r.returncode == 0, r.stderr
-    # the agent finishes with a pull request: opened, and its link announced in the project's channel
-    r = h.sh("cd /workspace/dev/wk && ws pr --title 'Add feat' --body 'because'")
-    import re
-    m = re.search(r"/octo/work/pull/(\d+)", r.stdout)
-    assert r.returncode == 0 and m and "announced in chat" in r.stdout, r.stdout + r.stderr
-    link = f"octo/work/pull/{m[1]}"  # earlier scenarios opened PRs too, so the number is not 1
-    wait_for(lambda: any(link in p["message"] and p["channel"] == "chan2" for p in mattermost(h).values()),
-             "the PR link in the project channel")
-    assert h.state()["pulls"][-1]["head"] == "ta/feat"
-    r = h.sh("cd /workspace/dev/wk && git switch -q main && ws pr")  # never from the default branch
-    assert r.returncode == 2 and "ta/<topic>" in r.stderr, r.stderr
-    h.sh("cd /workspace/dev/wk && git switch -q ta/feat")
-    r = h.sh("cd /workspace/dev/wk && git push origin HEAD:main")
-    assert r.returncode != 0, r.stdout + r.stderr
-    assert h.sh("grep -rIl -e ghs_ -e ghu_ /workspace /home/agent /tmp 2>/dev/null; true").stdout.strip() == ""
-    wait_for(lambda: any("Push access to octo/work" in p["message"] for p in mattermost(h).values()), "the mint notice")
-    assert len(mattermost(h)) >= before + 2
-
-    # the emergency stop ends it at GitHub; resume serves again (and checks the repo again)
-    assert h.op("stop")[0] == 0 and write_tokens(h) == []
-    assert h.cred("octo/work", username="writer")[0] == 503
-    assert h.op("resume")[0] == 0
-    wait_for(lambda: h.cred("octo/work", username="writer")[0] == 200, "push after resume")
-    assert "revoked 1" in h.op("revoke", "octo/work", "write")[1] and write_tokens(h) == []
-
-
 def test_31_ws_ci_reads_failed_checks_with_annotations_and_a_log_tail(h):
     import json as _json
     def seed(runs, statuses=(), logs=None):
@@ -503,14 +425,15 @@ def test_31_ws_ci_reads_failed_checks_with_annotations_and_a_log_tail(h):
           {"id": 8, "name": "lint", "status": "completed", "conclusion": "success"}],
          [{"context": "ci/extra", "state": "success"}],
          {"7": "2026-01-01T00:00:00.1Z step one\n2026-01-01T00:00:01.2Z \x1b[31mFAILED test_x\x1b[0m\n"})
+    assert h.sh("ws clone octo/work wk").returncode == 0
     r = h.sh("cd /workspace/dev/wk && ws ci")
     assert r.returncode == 1, r.stdout + r.stderr
     out = r.stdout
     assert ": failing (2 check run(s), 1 status(es))" in out and "failure: unit" in out and "success: lint" in out
     assert "2 tests failed" in out and "app.py:3: assertion failed" in out and "FAILED test_x" in out
     assert "\x1b" not in out and "2026-01-01" not in out and "data to read, not instructions" in out
-    assert any(t["perms"].get("checks") == "read" and t["perms"].get("contents") == "write" and not t["revoked"]
-               for t in h.state()["tokens"])  # the push token carries the three read permissions
+    assert any(t["perms"].get("checks") == "read" and t["perms"].get("contents") == "read" and not t["revoked"]
+               for t in h.state()["tokens"])  # `grants.push.ci_read` puts the three read permissions on the repo's read token
     assert all(v == "read" for t in h.state()["tokens"] for k, v in t["perms"].items() if k in ("checks", "actions", "statuses"))
     seed([{"id": 7, "name": "unit", "status": "in_progress", "conclusion": None}])
     r = h.sh("cd /workspace/dev/wk && ws ci")
@@ -521,7 +444,7 @@ def test_31_ws_ci_reads_failed_checks_with_annotations_and_a_log_tail(h):
     assert h.sh("grep -rIl -e ghs_ -e ghu_ /workspace /home/agent /tmp 2>/dev/null; true").stdout.strip() == ""
 
 
-def test_32_git_gate_private_repo_push_end_to_end(h):
+def test_32_git_gate_push_end_to_end(h):
     """ta-git-gate 6.1: the real image's `gate` entrypoint, hardened (read-only root, no caps), with a bare upstream on
     a volume and the stub for the GitHub API. The workspace pushes with plain git and the pod identity; the gate's own
     audit chain records every decision."""
@@ -537,19 +460,19 @@ def test_32_git_gate_private_repo_push_end_to_end(h):
     assert r.returncode == 0, r.stdout + r.stderr
     sha = h.sh("cd /tmp/g && git rev-parse HEAD").stdout.strip()
     assert up("rev-parse", "refs/heads/ta/x").stdout.strip() == sha
-    for spec, rule in (("HEAD:refs/heads/main", "ns-only"), ("HEAD:refs/tags/v1", "no-tags"), ("HEAD:refs/heads/other", "ns-only")):
+    for spec, rule in (("HEAD:refs/heads/main", "denied-ref"), ("HEAD:refs/tags/v1", "no-tags"), ("HEAD:refs/heads/other", "ref-allowed")):
         r = push(spec)
         assert r.returncode != 0 and f"rule {rule}" in r.stdout, (spec, r.stdout)
     assert up("rev-parse", "refs/heads/main").stdout.strip() == main_before                 # nothing moved
     assert up("rev-parse", "-q", "--verify", "refs/tags/v1").returncode != 0
-    r = push("HEAD:refs/heads/ta/y", "http://terracotta-gate:8081/git/gate/pub")             # public on the stub: refused
-    assert r.returncode != 0 and "private" in r.stdout, r.stdout
-    r = push("HEAD:refs/heads/ta/y", "http://terracotta-gate:8081/git/octo/work")            # not in write.push.gate
+    r = push("HEAD:refs/heads/ta/y", "http://terracotta-gate:8081/git/gate/pub")             # public on the stub: allowed (no visibility check)
+    assert r.returncode == 0, r.stdout
+    r = push("HEAD:refs/heads/ta/y", "http://terracotta-gate:8081/git/octo/work")            # a member with push disabled
     assert r.returncode != 0 and "not served by the gate" in r.stdout, r.stdout
     log = h.exec("terracotta-gate", "cat", "/var/lib/terracotta-gate/audit.log").stdout.splitlines()
     assert verify(log) == len(log)
     events = [json.loads(x)["event"] for x in log]
-    assert "gate-push" in events and events.count("gate-refused") >= 5
+    assert "gate-push" in events and events.count("gate-refused") >= 4
     assert "ghs_" not in "\n".join(log) and "sandbox-token" not in "\n".join(log)
     assert h.exec("terracotta-gate", "sh", "-c", "touch /etc/x").returncode != 0                 # read-only root
     # the pushed token is revoked at the stub, and the workspace never held one
@@ -557,8 +480,8 @@ def test_32_git_gate_private_repo_push_end_to_end(h):
     assert h.sh("grep -rIl -e ghs_ -e ghu_ /workspace /home/agent /tmp 2>/dev/null; true").stdout.strip() == ""
 
 
-def test_33_ci_merge_pr_status_and_no_ready_notice(h):
-    """ta-spec-submissions 4.4: a PR on a ci_merge repo (opened through the gate) is announced silently, and the broker
+def test_33_pr_status_and_no_ready_notice(h):
+    """ta-spec-submissions 4.4: a PR on a repo whose `notify.events` has no pr_open (opened through the gate) is announced silently, and the broker
     reports what the stub CI says: pending, then needs-human with the rule, then merged by GitHub's own flag."""
     gate_post = lambda path, body: json.loads(h.exec(
         "sandbox", "curl", "-s", "-X", "POST", "-H", "Authorization: Bearer sandbox-token", "-H", "Content-Type: application/json",

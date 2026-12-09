@@ -12,7 +12,7 @@ def test_gate_records_carry_refs_and_shas_and_the_chain_verifies():
     buf = io.StringIO()
     log = AuditLog(buf, clock=lambda: 1.0)
     log.write("gate-push", repo="o/r", ref="refs/heads/ta/x", old=SHA_A, new=SHA_B, caller="ws")
-    log.write("gate-refused", repo="o/r", ref="refs/heads/main", old=SHA_A, new=SHA_B, caller="ws", reason="ns-only")
+    log.write("gate-refused", repo="o/r", ref="refs/heads/main", old=SHA_A, new=SHA_B, caller="ws", reason="ref-allowed")
     log.write("gate-evict", repo="o/old", reason="cache over cap")
     assert verify(buf.getvalue().splitlines()) == 3
 

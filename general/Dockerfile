@@ -14,6 +14,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
     && chmod 2770 /run/terracotta && chmod 2775 /var/lib/terracotta-shared \
     && chown tg /var/lib/terracotta-ssh
 WORKDIR /app
+ARG ENGINE_VERSION=0.0.0
+ENV SETUPTOOLS_SCM_PRETEND_VERSION=${ENGINE_VERSION}
 COPY general/ ./
 RUN pip install --no-cache-dir .
 COPY general/ssh/sshd_config /etc/terracotta/sshd_config

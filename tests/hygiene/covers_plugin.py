@@ -9,7 +9,7 @@ import pytest
 def pytest_collection_modifyitems(items):
     out = []
     for it in items:
-        layer = "git" if it.path.name == "test_gate_git.py" else "unit"
+        layer = "git" if it.path.name in ("test_gate_git.py", "test_gate_scope.py") else "unit"
         for m in it.iter_markers("covers"):
             out.append({"ids": list(m.args), "case": m.kwargs.get("case", "any"), "layer": layer, "test": it.nodeid})
     with open(os.environ["COVERS_OUT"], "w") as f:

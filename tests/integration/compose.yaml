@@ -11,7 +11,7 @@ x-hardened: &hardened
   tmpfs: ["/tmp"]
 
 x-broker-env: &broker-env
-  TG_POLICY_PATH: /etc/terracotta/policy.yaml
+  TG_POLICY_PATH: /etc/terracotta/policy
   TG_SANDBOX_IDENTITY: system:serviceaccount:ws:sandbox
   TG_GITHUB_APP_READER_CLIENT_ID: Iv-it
   TG_GITHUB_APP_READER_KEY_PATH: /etc/terracotta/reader.pem
@@ -40,7 +40,7 @@ services:
     build: {context: ../.., dockerfile: general/Dockerfile}
     environment: *broker-env
     volumes:
-      - ${TG_IT_DIR}/policy.yaml:/etc/terracotta/policy.yaml:ro
+      - ${TG_IT_DIR}/policy:/etc/terracotta/policy:ro
       - ${TG_IT_DIR}/reader.pem:/etc/terracotta/reader.pem:ro
       - ${TG_IT_DIR}/broker-token:/etc/terracotta/broker-token:ro
       - ${TG_IT_DIR}/writer-secret:/etc/terracotta/writer-secret:ro
@@ -75,7 +75,7 @@ services:
     build: {context: ../.., dockerfile: general/Dockerfile}
     command: ["gate"]
     environment:
-      TG_POLICY_PATH: /etc/terracotta/policy.yaml
+      TG_POLICY_PATH: /etc/terracotta/policy
       TG_SANDBOX_IDENTITY: system:serviceaccount:ws:sandbox
       TG_GITHUB_APP_PUSHER_CLIENT_ID: Iv-it
       TG_GITHUB_APP_PUSHER_KEY_PATH: /etc/terracotta/reader.pem
@@ -86,7 +86,7 @@ services:
       TG_GATE_CACHE_DIR: /var/lib/terracotta-gate
       TG_AUDIT_FILE: /var/lib/terracotta-gate/audit.log
     volumes:
-      - ${TG_IT_DIR}/policy.yaml:/etc/terracotta/policy.yaml:ro
+      - ${TG_IT_DIR}/policy:/etc/terracotta/policy:ro
       - ${TG_IT_DIR}/reader.pem:/etc/terracotta/reader.pem:ro
       - ${TG_IT_DIR}/broker-token:/etc/terracotta/broker-token:ro
       - upstream:/upstream

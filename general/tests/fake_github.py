@@ -261,6 +261,7 @@ class FakeGitHub:
             p = self.pulls[n - 1]
             return httpx.Response(200, json={"number": n, "state": p.get("state", "open"), "title": p["title"],
                                              "head": {"ref": p["head"], "repo": {"full_name": p["repo"]}},
+                                             "base": {"ref": p["base"], "repo": {"full_name": p["repo"], "default_branch": "main"}},
                                              "merged": p.get("merged", False), "labels": [{"name": x} for x in p.get("labels", [])]})
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/issues/(\d+)/comments", path)
         if m and req.method == "GET":

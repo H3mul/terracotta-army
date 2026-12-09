@@ -1,6 +1,6 @@
 """The policy-coverage rule (ta-git-gate G13): policy support cannot grow without tests.
 
-Every gate rule id, `write.push.gate` key, loader rejection and gate audit event must be named by a
+Every gate rule id, policy key, loader rejection and gate audit event must be named by a
 `@pytest.mark.covers(...)` marker. A rule needs an accepting and a refusing case, each at unit level and
 against real git. A marker naming something that does not exist is stale and fails too.
 """
@@ -15,14 +15,14 @@ def vocabulary() -> dict[str, dict[str, set[str]]]:
     """kind -> id -> the (case, layer) pairs it needs."""
     from terracotta_general.gate.events import GATE_EVENTS
     from terracotta_general.gate.validator import RULES
-    from terracotta_general.policy import GATE_KEYS, GATE_LOAD_RULES
+    from terracotta_general.policy_tree import vocabulary as tree
     need_rule = {f"{c}/{ly}" for c in ("accept", "refuse") for ly in ("unit", "git")}
     return {
         "rule": {r: need_rule - ({f"{c}/git" for c in ("accept", "refuse")} if r in NOT_REACHABLE_VIA_GIT else set())
                  for r in RULES},
-        "policy-key": {k: {"any"} for k in GATE_KEYS},
-        "load-rejection": {r: {"refuse/any"} for r in GATE_LOAD_RULES},
         "event": {e: {"any"} for e in GATE_EVENTS},
+        "tree-key": {k: {"any"} for k in tree()["key"]},  # ta-policy-tree 6.3: derived from the models
+        "tree-rule": {r: {"refuse/any"} for r in tree()["rule"]},
     }
 
 

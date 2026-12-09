@@ -8,8 +8,7 @@ from fake_github import FakeGitHub, new_keypair
 
 from terracotta_general.appcheck import Watch
 from terracotta_general.audit import AuditLog
-from terracotta_general.github import App, GitHubError
-from terracotta_general.pushes import CI_READ, PUSH_PERMS
+from terracotta_general.github import CI_READ, PUSH_PERMS, App, GitHubError
 
 PRIV, PUB = new_keypair()
 FULL = {**PUSH_PERMS, **CI_READ}

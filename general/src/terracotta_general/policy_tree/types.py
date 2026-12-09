@@ -1,0 +1,44 @@
+"""Validated string types of the policy tree: ref patterns and path scopes (ta-git-gate G16)."""
+
+from __future__ import annotations
+
+from typing import Annotated
+
+from pydantic import AfterValidator
+
+from terracotta_general.gate.validator import _ref_rule, matches_path, matches_ref  # noqa: F401  (re-exported: the matchers live with the validator)
+
+DEFAULT_TOKEN = "$default"  # in `allowed_refs` and `denied_refs`: the repo's live default branch
+_BAD_PATH_CHARS = set("\\*?[]") | {chr(c) for c in range(32)} | {chr(127)}
+
+
+class RuleError(ValueError):
+    """A load refusal that names its rule id, so tests and the coverage lint can find it."""
+
+    def __init__(self, rule: str, msg: str):
+        super().__init__(f"{msg} [{rule}]")
+        self.rule = rule
+
+
+def _ref(v: str) -> str:
+    if v == DEFAULT_TOKEN:
+        return v
+    name = v.removesuffix("/**")
+    if not name or v != v.strip() or any(c in name for c in "*?[]{}$") or name.startswith(("refs/", "/")):
+        raise RuleError("ref-grammar", f"{v!r} is not a branch name or a `dir/**` prefix (no tags, no refs/ spelling, no other wildcards)")
+    if (rule := _ref_rule("refs/heads/" + name, "refs/heads/")):
+        raise RuleError("ref-grammar", f"{v!r} is not a valid branch name ({rule})")
+    return v
+
+
+def _path(v: str) -> str:
+    body = v.removesuffix("/")
+    parts = body.split("/")
+    if (not body or v.startswith("/") or any(c in _BAD_PATH_CHARS for c in v)
+            or any(p in ("", ".", "..") or p.casefold().startswith(".git") for p in parts)):
+        raise RuleError("path-grammar", f"{v!r} is not an exact file or a `dir/` prefix (no `..`, `.git*`, wildcards or absolute paths)")
+    return v
+
+
+Ref = Annotated[str, AfterValidator(_ref)]
+PathScope = Annotated[str, AfterValidator(_path)]

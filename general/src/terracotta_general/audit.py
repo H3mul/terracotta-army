@@ -19,12 +19,17 @@ from typing import TextIO
 GENESIS = "0" * 64
 FIELDS = frozenset({
     "event", "request", "repo", "level", "ttl", "caller", "state", "reason",
-    "expires", "status", "contract", "installation", "op", "ref", "old", "new",
+    "expires", "status", "contract", "installation", "op", "ref", "old", "new", "entry", "widened", "version", "commit", "manifest",
 })
 _SECRETISH = re.compile(
     r"gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|-----BEGIN [A-Z ]*KEY-----"
     r"|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\."
 )
+
+
+def looks_like_credential(value: str) -> bool:
+    """The filter that keeps tokens out of the audit log; the policy loader reuses it for annotation values (T11)."""
+    return bool(_SECRETISH.search(value))
 
 
 class AuditError(Exception):
@@ -39,6 +44,7 @@ class AuditLog:
     def __init__(self, *sinks: TextIO, clock: Callable[[], float] = time.time,
                  prev: str = GENESIS, seq: int = 0):
         self._sinks, self._clock, self._prev, self._seq = sinks, clock, prev, seq
+        self.version: Callable[[], str | None] = lambda: None  # the policy release in force; every record carries it (ta-policy-tree 2.6)
 
     @property
     def head(self) -> tuple[int, str]:
@@ -47,12 +53,14 @@ class AuditLog:
 
     def write(self, event: str, **fields: str | int) -> dict:
         fields["event"] = event
+        if "version" not in fields and (ver := self.version()):
+            fields["version"] = ver[:64]
         for k, v in fields.items():
             if k not in FIELDS:
                 raise AuditError(f"field {k!r} is not loggable")
             if not isinstance(v, str | int) or isinstance(v, bool):
                 raise AuditError(f"field {k!r} must be str or int")
-            if isinstance(v, str) and _SECRETISH.search(v):
+            if isinstance(v, str) and looks_like_credential(v):
                 raise AuditError(f"field {k!r} looks like a credential; refusing to log")
         seq = self._seq + 1
         body = {"seq": seq, "ts": int(self._clock()), **fields}

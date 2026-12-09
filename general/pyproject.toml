@@ -1,6 +1,6 @@
 [project]
 name = "terracotta-general"
-version = "0.0.0"
+dynamic = ["version"]
 description = "Access broker for the terracotta-army agent workspace"
 requires-python = ">=3.12"
 dependencies = [
@@ -20,8 +20,12 @@ terracotta-general = "terracotta_general.cli:app"
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.10", "types-PyYAML"]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
+
+[tool.hatch.version]
+source = "vcs"  # the engine version is the git tag (v0.2.1 -> 0.2.1); an image build passes it as SETUPTOOLS_SCM_PRETEND_VERSION
+raw-options = { root = "..", fallback_version = "0.0.0" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/terracotta_general"]
@@ -34,5 +38,18 @@ python_version = "3.12"
 ignore_missing_imports = true
 warn_unused_ignores = true
 
+# ta-policy-tree 6.6: strict per module, the ones that touch policy first. Add a module here when it is clean.
+[[tool.mypy.overrides]]
+module = ["terracotta_general.policy", "terracotta_general.credential", "terracotta_general.pushes", "terracotta_general.api",
+          "terracotta_general.harden", "terracotta_general.lifecycle", "terracotta_general.cli", "terracotta_general.gate.*",
+          "terracotta_general.policy_tree.*"]
+# the per-module form of `strict` (mypy accepts `strict` only globally); untyped calls into other modules are left alone
+disallow_untyped_defs = true
+disallow_incomplete_defs = true
+check_untyped_defs = true
+disallow_any_generics = true
+warn_return_any = true
+no_implicit_reexport = true
+
 [tool.pytest.ini_options]
-markers = ["cache_cap(bytes): gate fixture cache size cap", "max_push(bytes): gate fixture push size cap", "covers(id): names the policy rule, policy key, loader rejection or audit event this test covers (tests/hygiene policy-coverage check)"]
+markers = ["cache_cap(bytes): gate fixture cache size cap", "max_push(bytes): gate fixture push size cap", "gate_policy(Gate): gate fixture resolved gate policy (G16)", "covers(id): names the policy rule, policy key, loader rejection or audit event this test covers (tests/hygiene policy-coverage check)"]

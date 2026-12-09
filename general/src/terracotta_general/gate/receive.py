@@ -16,13 +16,16 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from terracotta_general.audit import AuditLog
 from terracotta_general.gate.gitrun import Result, config_env, git
+from terracotta_general.gate.scope import check_scope
 from terracotta_general.gate.upstream import Upstream
-from terracotta_general.gate.validator import RefUpdate, check
+from terracotta_general.gate.validator import Gate, RefUpdate, check
 
 MAX_PUSH = 256 * 1024 * 1024
+SCOPE_TIMEOUT = 120.0
 
 
 def install_hooks(root: Path) -> Path:
@@ -36,15 +39,20 @@ def install_hooks(root: Path) -> Path:
 
 
 class Receive:
-    def __init__(self, upstream: Upstream, audit: AuditLog, hooks: Path, namespace: Callable[[], str] = lambda: "ta/**",
-                 max_push: int = MAX_PUSH):
-        self._up, self._audit, self._hooks, self._ns, self._max = upstream, audit, hooks, namespace, max_push
+    def __init__(self, upstream: Upstream, audit: AuditLog, hooks: Path, gate_for: Callable[[str], Gate], max_push: int = MAX_PUSH):
+        """`gate_for(repo)` is the repo's resolved gate policy (G16)."""
+        self._up, self._audit, self._hooks, self._max, self._gate_for = upstream, audit, hooks, max_push, gate_for
         self.pushed: dict[tuple[str, str], float] = {}  # (repo, branch) -> when the gate last pushed it (G7); lost on restart
 
-    def _log(self, event: str, repo: str, caller: str, u: RefUpdate, reason: str = "") -> None:
+    def gate(self, repo: str) -> Gate:
+        return self._gate_for(repo)
+
+    def _log(self, event: str, repo: str, caller: str, u: RefUpdate, reason: str = "", entries: dict[str, str] | None = None) -> None:
         f: dict[str, str | int] = {"repo": repo, "ref": u.ref[:200], "old": u.old[:64], "new": u.new[:64], "caller": caller}
         if reason:
-            f["reason"] = reason[:200]
+            f["reason"] = reason[:200]  # a refusal: the rule id
+        if entries is not None and (entry := entries.get(u.ref)):
+            f["entry"] = entry[:200]  # the policy's `allowed_refs` entry that let the ref through
         self._audit.write(event, **f)
 
     async def advertise(self, cache_dir: Path) -> bytes:
@@ -78,9 +86,11 @@ class Receive:
             await server.wait_closed()
             shutil.rmtree(sockdir, ignore_errors=True)
 
-    async def _decide(self, repo: str, cache_dir: Path, msg: dict, caller: str) -> dict:
+    async def _decide(self, repo: str, cache_dir: Path, msg: dict[str, Any], caller: str) -> dict[str, Any]:
         updates = [RefUpdate(o, n, r) for o, n, r in msg["cmds"]]
-        verdict = check(updates, self._ns())
+        gate = self._gate_for(repo)
+        default = await self._up.default_branch(repo)
+        verdict = check(updates, gate, default)
         if not verdict.ok:
             for u in updates:  # every ref command is recorded, the one that broke a rule and its siblings alike
                 self._log("gate-refused", repo, caller, u, verdict.rule)
@@ -95,14 +105,20 @@ class Receive:
             for u in updates:
                 self._log("gate-refused", repo, caller, u, "bad-quarantine")
             return {"ok": False, "messages": ["gate: push refused (bad object directory)"]}
+        scoped = await asyncio.wait_for(check_scope(updates, gate, default, cache_dir, {k: str(v) for k, v in env.items()}), SCOPE_TIMEOUT)  # a timeout is an internal error: refused and recorded
+        if not scoped.ok:
+            for u in updates:
+                self._log("gate-refused", repo, caller, u, scoped.rule)
+            return {"ok": False, "messages": [f"gate: push refused by rule {scoped.rule}: {scoped.reason}"]}
+        entries = dict(verdict.entries)
         r = await self._up.push(repo, cache_dir, updates, {k: str(v) for k, v in msg["env"].items()})
         if r.rc != 0:
             for u in updates:
-                self._log("gate-upstream-refused", repo, caller, u, r.err.strip().splitlines()[-1] if r.err.strip() else "push failed")
+                self._log("gate-upstream-refused", repo, caller, u, r.err.strip().splitlines()[-1] if r.err.strip() else "push failed", entries)
             tail = [ln for ln in r.err.splitlines() if ln.strip()][-3:]
             return {"ok": False, "messages": ["gate: GitHub refused the push (a branch changed upstream, or it was not allowed):", *tail]}
         for u in updates:
-            self._log("gate-push", repo, caller, u)
+            self._log("gate-push", repo, caller, u, entries=entries)
             if not u.deletes:
                 self.pushed[(repo, u.ref.removeprefix("refs/heads/"))] = time.time()
         return {"ok": True, "messages": []}

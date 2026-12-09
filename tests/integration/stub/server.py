@@ -75,15 +75,6 @@ async def state(_: Request) -> Response:
     })
 
 
-async def onboard(request: Request) -> Response:
-    """Stands in for the operator running ta-policy/tools/repo_onboard.py (A14): the broker has no writer."""
-    from terracotta_general import ruleset
-    from terracotta_general.policy import Policy
-    repo = (await request.json())["repo"]
-    fake.rulesets[repo] = [{**b, "id": i + 1} for i, b in enumerate(ruleset.build(Policy.load("{}").write.push.profile))]
-    return JSONResponse({"ok": True})
-
-
 async def mm_post(request: Request) -> Response:
     if request.headers.get("authorization") != f"Bearer {MM_TOKEN}":
         return Response(status_code=401)
@@ -139,11 +130,6 @@ async def approve(request: Request) -> Response:
     return Response(status_code=204)
 
 
-async def protect(request: Request) -> Response:
-    fake.protected = set(await request.json())
-    return Response(status_code=204)
-
-
 GIT_ROOT = pathlib.Path("/srv/git")
 GIT_URL = re.compile(r"^/([^/]+)/([^/]+)\.git/.*")
 
@@ -155,15 +141,6 @@ EXTRA_FILES = {  # beyond README.md: a project that names its spec store, and th
 }
 
 
-def seed_tree(name: str) -> dict[str, str]:
-    """ta-policy starts as the policy-seed template (the broker policy file and its tools)."""
-    if name != "ta-policy":
-        return {}
-    root = pathlib.Path("/seed")
-    return {str(p.relative_to(root)): p.read_text() for p in root.rglob("*")
-            if p.is_file() and "__pycache__" not in p.parts}
-
-
 def seed_repos() -> None:
     for name in ("mine", "other", "secret", "specs", "ta-policy", "work"):
         bare = GIT_ROOT / "octo" / f"{name}.git"
@@ -172,7 +149,7 @@ def seed_repos() -> None:
             def g(*a):
                 subprocess.run(["git", "-C", w, "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True)
             g("init", "-q", "-b", "main")
-            files = {"README.md": f"octo/{name}\n", **EXTRA_FILES.get(name, {}), **seed_tree(name)}
+            files = {"README.md": f"octo/{name}\n", **EXTRA_FILES.get(name, {})}
             for rel, text in files.items():
                 f = pathlib.Path(w, rel)
                 f.parent.mkdir(parents=True, exist_ok=True)
@@ -251,8 +228,6 @@ async def github(request: Request) -> Response:
 app = Starlette(routes=[
     Route("/apis/authentication.k8s.io/v1/tokenreviews", tokenreview, methods=["POST"]),
     Route("/_state", state),
-    Route("/_protect", protect, methods=["POST"]),
-    Route("/_onboard", onboard, methods=["POST"]),
     Route("/_approve", approve, methods=["POST"]),
     Route("/_keys", set_keys, methods=["POST"]),
     Route("/_ci", set_ci, methods=["POST"]),
