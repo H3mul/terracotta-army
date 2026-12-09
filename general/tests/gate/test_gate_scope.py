@@ -314,3 +314,19 @@ def test_the_gate_builds_the_refspec_itself_from_validated_refs(old, new, delete
     (args,) = seen
     lease = f"--force-with-lease=refs/heads/main:{'' if old == '0' * 40 else old}"
     assert args == ("push", "--quiet", "--atomic", lease, "REMOTE", ":refs/heads/main" if deletes else f"{new}:refs/heads/main")
+
+
+@pytest.mark.covers("protected-ref", case="refuse")
+@pytest.mark.gate_policy(Gate(refs=("ta/**", "release/**"), protected=("release/**",), paths=("export/",)))
+def test_a_glob_never_opens_a_protected_ref(gate):
+    put(gate, "export/a")
+    refused(gate, gate.push("HEAD:refs/heads/release/1"), "protected-ref")
+
+
+@pytest.mark.covers("no-delete", case="refuse")
+def test_delete_false_refuses_deleting_a_ta_branch(gate):
+    put(gate, "export/a")
+    assert gate.push("HEAD:refs/heads/ta/x").returncode == 0
+    reset_log(gate)
+    r = gate.push(":refs/heads/ta/x")
+    assert r.returncode != 0 and gate.events("gate-refused")[0]["reason"] == "no-delete" and gate.up_ref("refs/heads/ta/x")

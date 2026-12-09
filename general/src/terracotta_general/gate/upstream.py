@@ -11,6 +11,7 @@ import time
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any, cast
 
 from terracotta_general.gate.gitrun import Result, auth_config, config_env, git
 from terracotta_general.gate.validator import RefUpdate
@@ -59,9 +60,9 @@ class Upstream:
         async with self.token(repo, CHECK_PERMS) as tok:
             return (await self._repo_info(repo, tok))[1]
 
-    def api(self, tok: Token):
+    def api(self, tok: Token) -> Callable[..., Any]:
         """GitHub API calls with `tok` bound: (method, path, **kw) -> response."""
-        return self._app.requester(tok)
+        return cast("Callable[..., Any]", self._app.requester(tok))
 
     async def refresh(self, repo: str, cache_dir: Path) -> Result:
         """Bring the cache's branches up to date (shallow: the cache needs tips, not history)."""

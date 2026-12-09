@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import re
 import time
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -18,7 +20,7 @@ from terracotta_general.github import GitHubError
 from terracotta_general.harden import MAX_REPOS
 from terracotta_general.keys import KeysError
 from terracotta_general.lifecycle import digest
-from terracotta_general.policy import Level
+from terracotta_general.policy import Level, Policy
 from terracotta_general.pushes import Eligibility
 from terracotta_general.repo import parse_repo
 from terracotta_general.requests import TransitionError
@@ -55,7 +57,7 @@ def _need[T](value: T | None, what: str) -> T:
     return value
 
 
-async def _body(request: Request) -> dict | None:
+async def _body(request: Request) -> dict[str, Any] | None:
     try:
         d = await request.json()
     except ValueError:
@@ -176,7 +178,7 @@ def sandbox_app(b: Broker) -> Starlette:
         return JSONResponse({"pending": [], "resolved": [], "notices": (b.pushes.feed() if b.pushes else [])
                             + (b.watch.feed() if b.watch else [])})
 
-    def push_eligible(role: str):
+    def push_eligible(role: str) -> Callable[[Request], Awaitable[JSONResponse]]:
         async def handler(request: Request) -> JSONResponse:
             """Read-only: could a push token be minted for this repo right now? Fixed-word reasons, no token.
             The controller asks before dispatch (A2); the workspace asks before adopting a fork (`ws remote adopt-fork`)."""
@@ -258,7 +260,7 @@ def admin_app(b: Broker) -> Starlette:
             ],
         })
 
-    async def protection(repo: str, pol) -> str:
+    async def protection(repo: str, pol: Policy) -> str:
         """Tokens cannot be limited to a branch, so protection on the default branch is the backstop."""
         if not b.app or b.life and b.life.stopped:
             return "unknown: no GitHub access right now"

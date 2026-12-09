@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from terracotta_general.broker import Broker
 from terracotta_general.policy import Code, Level
 from terracotta_general.repo import parse_repo
@@ -19,7 +21,7 @@ PUSH_YOURSELF = ("this repo is not repo-onboarded for agent pushes. Do not retry
                  "fetch the branch from the workspace and push it from their own machine, or fork the repo, onboard the fork, then ask me to adopt it (ws remote adopt-fork)")
 
 
-def _write_refused(b: Broker, repo: str, caller: str) -> tuple[int, dict]:
+def _write_refused(b: Broker, repo: str, caller: str) -> tuple[int, dict[str, Any]]:
     """No push token (D22): the operator pushes it by hand. A repo that policy forbids says so instead."""
     d = b.policy().push_eligible(repo) if b.pushes is not None else None
     if d is None:
@@ -34,7 +36,7 @@ def _write_refused(b: Broker, repo: str, caller: str) -> tuple[int, dict]:
     return 403, {"hint": f"terracotta: {PUSH_YOURSELF}"}
 
 
-async def serve_credential(b: Broker, host: str, path: str, username: str, caller: str) -> tuple[int, dict]:
+async def serve_credential(b: Broker, host: str, path: str, username: str, caller: str) -> tuple[int, dict[str, Any]]:
     """Returns (http status, json body). Denials carry a `hint` naming the operator command."""
     if b.life and b.life.stopped:
         b.audit.write("denied", caller=caller, reason="emergency stop")

@@ -16,6 +16,7 @@ import tempfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from terracotta_general.audit import AuditLog
 from terracotta_general.gate.gitrun import Result, config_env, git
@@ -85,7 +86,7 @@ class Receive:
             await server.wait_closed()
             shutil.rmtree(sockdir, ignore_errors=True)
 
-    async def _decide(self, repo: str, cache_dir: Path, msg: dict, caller: str) -> dict:
+    async def _decide(self, repo: str, cache_dir: Path, msg: dict[str, Any], caller: str) -> dict[str, Any]:
         updates = [RefUpdate(o, n, r) for o, n, r in msg["cmds"]]
         gate = self._gate_for(repo)
         default = await self._up.default_branch(repo) if DEFAULT_TOKEN in gate.protected else None

@@ -7,6 +7,7 @@ The broker only follows policy and verifies confinement; it never writes ruleset
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 from terracotta_general import ruleset
 from terracotta_general.policy import Policy, Tier
@@ -19,7 +20,7 @@ class Hardens:
     def __init__(self, pushes: PushGrants, policy: Callable[[], Policy]):
         self._pushes, self._policy = pushes, policy
 
-    async def dry_run(self, repo: str) -> dict:
+    async def dry_run(self, repo: str) -> dict[str, Any]:
         """The survey, and the rulesets the onboarding script would write."""
         pol = self._policy()
         d = pol.gate_eligible(repo)

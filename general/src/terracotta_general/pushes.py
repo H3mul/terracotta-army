@@ -18,10 +18,11 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Any
 
 from terracotta_general import ruleset
 from terracotta_general.audit import AuditLog
-from terracotta_general.github import App, GitHubError, Token
+from terracotta_general.github import App, GitHubError, Installation, Token
 from terracotta_general.ledger import Ledger
 from terracotta_general.policy import Code, Policy, Tier
 
@@ -72,7 +73,7 @@ class PushGrants:
 
     # --- looking at a repo --------------------------------------------------------------------
 
-    async def survey(self, repo: str) -> dict:
+    async def survey(self, repo: str) -> dict[str, Any]:
         """What the repo looks like to the bot's App: `confined` (None or the reason), `ci` (findings),
         `branches` (non-default branches outside the namespace). Raises GitHubError when it cannot look."""
         pol = self._policy()
@@ -107,12 +108,12 @@ class PushGrants:
         except (KeyError, ValueError, TypeError, AttributeError):
             return "cannot verify: unexpected GitHub answer"
         if s["confined"]:
-            return s["confined"]
+            return str(s["confined"])
         if s["ci"] and (pol.push_kind(repo) == Tier.CRITICAL or not pol.ci_accepted(repo)):  # critical CI is never accepted
             return f"ci-exposed: {s['ci'][0]}" + (f" (+{len(s['ci']) - 1} more)" if len(s["ci"]) > 1 else "")
         return None
 
-    async def installation(self, owner: str):
+    async def installation(self, owner: str) -> Installation | None:
         """The Pusher App's installation on `owner` (None: none, or suspended)."""
         return next((i for i in await self._app.installations()
                      if i.login.lower() == owner.lower() and not i.suspended), None)
@@ -171,7 +172,7 @@ class PushGrants:
         while len(self._notices) > 50:
             del self._notices[next(iter(self._notices))]
 
-    def feed(self) -> list[dict]:
+    def feed(self) -> list[dict[str, Any]]:
         return [{"id": k, "text": t, **({"channel": c} if c else {})} for k, (t, c) in self._notices.items()]
 
     async def pr_notice(self, repo: str, number: int) -> str:
@@ -288,7 +289,7 @@ class PushGrants:
     def outstanding(self) -> int:
         return self._ledger.pending()
 
-    async def pr_status(self, repo: str, number: int) -> dict | None:
+    async def pr_status(self, repo: str, number: int) -> dict[str, Any] | None:
         """Where a spec PR stands: {"state": pending|merged|needs-human|failed|closed, "rule"}; None if it cannot be read
         or is not a namespace PR on an eligible repo. Only the fixed `spec-merge:` first line of a comment by a repo
         owner/member user (not a bot) counts, then the `needs-human` label; GitHub's own `merged` flag decides merged."""
@@ -339,7 +340,7 @@ class PushGrants:
                              self._policy().notify_channel(repo))
                 self._audit.write("notify", repo=repo, level="push", state="posted", reason=f"pr {n} {st['state']}")
 
-    def status(self) -> list[dict]:
+    def status(self) -> list[dict[str, Any]]:
         return [{"repo": r, "expires": int(h.token.expires_at), "checked": int(h.checked)} for r, h in self._held.items()]
 
     async def sweep(self) -> None:

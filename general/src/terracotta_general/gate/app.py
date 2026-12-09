@@ -95,7 +95,7 @@ def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity
         return repo.lower(), who
 
     def named(request: Request) -> str:
-        return request.path_params["owner"] + "/" + request.path_params["repo"]
+        return str(request.path_params["owner"]) + "/" + str(request.path_params["repo"])
 
     async def private_ok(repo: str) -> str:
         """"" if the repo is private; else the audit reason: not-private, or unverifiable (stopped, App suspended or not installed)."""

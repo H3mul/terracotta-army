@@ -9,13 +9,14 @@ from __future__ import annotations
 import asyncio
 import os
 import pathlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Any, TextIO
 
 import httpx
 import uvicorn
 
-from terracotta_general.auth import TokenReview
+from terracotta_general.auth import Authenticator, TokenReview
 from terracotta_general.daemon import open_audit
 from terracotta_general.gate.app import make_app
 from terracotta_general.gate.cache import GB, Cache
@@ -68,7 +69,7 @@ class GateSettings:
 class FilePolicy:
     """The mounted policy file, re-read when it changes. A file that no longer loads keeps the last good policy."""
 
-    def __init__(self, path: str, on_error=lambda msg: None):
+    def __init__(self, path: str, on_error: Callable[[str], Any] = lambda msg: None):
         self._path, self._on_error = pathlib.Path(path), on_error
         self._mtime = -1.0
         self._policy = Policy.load(self._path.read_text())  # the first load must succeed
@@ -84,7 +85,7 @@ class FilePolicy:
         return self._policy
 
 
-def build(settings: GateSettings, auth=None, http: httpx.AsyncClient | None = None, sinks=None):
+def build(settings: GateSettings, auth: Authenticator | None = None, http: httpx.AsyncClient | None = None, sinks: list[TextIO] | None = None) -> Any:
     audit = open_audit(settings.audit_file, sinks)
     policy = FilePolicy(settings.policy_path, lambda msg: audit.write("refused", level="policy", reason=msg))
     cid = settings.pusher_client_id or policy().github_apps.pusher.client_id

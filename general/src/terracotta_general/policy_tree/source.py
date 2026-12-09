@@ -109,7 +109,7 @@ def parse_manifest(raw: bytes, tag: str) -> dict[str, Any]:
         ok = False
     if not ok:
         raise BadRelease("manifest.json is malformed or names a different version")
-    return m
+    return dict(m)
 
 
 def extract(data: bytes, files: dict[str, str], dest: Path) -> None:

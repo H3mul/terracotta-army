@@ -33,8 +33,8 @@ class _UniqueKeys(yaml.SafeLoader):
     """SafeLoader that refuses a repeated mapping key: the last one would silently win."""
 
 
-def _no_duplicates(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> dict:
-    seen: set = set()
+def _no_duplicates(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool = False) -> dict[object, object]:
+    seen: set[object] = set()
     for k, _ in node.value:
         key = loader.construct_object(k, deep=True)
         if key in seen:

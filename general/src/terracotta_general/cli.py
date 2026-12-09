@@ -5,7 +5,7 @@ import os
 import sys
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import httpx
 import typer
@@ -45,7 +45,7 @@ def admin_client() -> httpx.Client:
     return httpx.Client(transport=httpx.HTTPTransport(uds=sock), base_url="http://broker", timeout=30.0)
 
 
-def call(method: str, path: str, **kw) -> dict:
+def call(method: str, path: str, **kw: Any) -> dict[str, Any]:
     """Talk to the daemon; any failure is a one-line message and exit 1."""
     try:
         r = admin_client().request(method, path, **kw)
@@ -56,7 +56,7 @@ def call(method: str, path: str, **kw) -> dict:
     if r.status_code >= 400:
         typer.echo(f"refused ({r.status_code}): {out.get('error', out)}", err=True)
         raise typer.Exit(1)
-    return out
+    return dict(out)
 
 
 @app.command()
