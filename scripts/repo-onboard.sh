@@ -5,7 +5,10 @@
 #
 #   scripts/repo-onboard.sh OWNER/REPO... [--apply] [--pr] [--critical|--gate] [--fork [ORG[/NAME]]]
 #   env: TA_POLICY=path to your ta-policy checkout (default: ../ta-policy)
+# The tool reads the policy tree with the engine pinned by the checkout's ENGINE_REF, so it judges files as CI and the broker do.
 set -euo pipefail
 policy="${TA_POLICY:-$(dirname "$0")/../../ta-policy}"
 [ -f "$policy/tools/repo_onboard.py" ] || { echo "set TA_POLICY to your ta-policy checkout" >&2; exit 2; }
-exec python3 "$policy/tools/repo_onboard.py" --policy "$policy/deploy/broker.yaml" "$@"
+ref="$(cat "$policy/ENGINE_REF")"
+exec uv run --no-project --with "terracotta-general @ git+https://github.com/H3mul/terracotta-army@${ref}#subdirectory=general" \
+  python3 "$policy/tools/repo_onboard.py" --policy "$policy/policy" "$@"
