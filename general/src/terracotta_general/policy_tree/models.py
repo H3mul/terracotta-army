@@ -31,6 +31,9 @@ RULES: dict[str, str] = {
     "paths-empty": "`paths: []`: omit the key for the whole repo, or list at least one path",
     "policy-paths-floor": "a policy-remote path that reaches a path agents may never write",
     "namespace": "a push namespace that is not a `dir/**` prefix",
+    "gate-denied": "a gate repo matched by a deny pattern",
+    "ci-merge-critical": "a `push.ci_merge` pattern that matches a critical repo",
+    "policy-once": "more than one `policy` tier file: there is one policy remote",
     "schema-version": "a file whose `schema` is missing or not a version this engine reads",
     "ttl": "a duration that is not a number plus s, m or h",
 }
