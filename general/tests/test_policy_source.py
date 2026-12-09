@@ -118,7 +118,7 @@ def poll(src):
 
 
 def test_a_good_release_is_applied_audited_and_reported(env):
-    api, src, log, _, _ = env
+    _api, src, log, _, _ = env
     a = poll(src)
     assert a and a.version == "20261208.1" and src.current.is_critical("o/a")
     st = src.status()
@@ -142,7 +142,7 @@ def test_the_same_version_with_a_new_etag_changes_nothing(env):
 
 
 def test_a_newer_release_replaces_the_applied_one(env):
-    api, src, log, _, tmp = env
+    api, src, _log, _, tmp = env
     poll(src)
     api.add("20261208.2", build(tmp, "20261208.2", {"o/b.yaml": "schema: 1\ntier: critical\n"}))
     assert poll(src).version == "20261208.2" and src.current.is_critical("o/b") and not src.current.is_critical("o/a")
@@ -211,7 +211,7 @@ def test_members_that_differ_from_the_manifest_are_refused(env):
 
 
 def test_an_outage_changes_nothing_and_records_no_bad_release(env):
-    api, src, log, nags, tmp = env
+    api, src, _log, nags, tmp = env
     poll(src)
     api.down = True
     assert poll(src) is None
