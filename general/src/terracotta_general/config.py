@@ -20,6 +20,8 @@ class Settings:
     push_tokens_path: str | None = None  # default: next to the state file
     policy_repo: str | None = None  # owner/name of ta-policy: `repo-onboard` opens its policy PR there (off when unset)
     policy_file: str = "deploy/broker.yaml"
+    policy_source: bool = False  # TG_POLICY_SOURCE=release: the policy is ta-policy's latest release (needs TG_POLICY_REPO); TG_POLICY_PATH is then unused
+    policy_pin: str | None = None  # TG_POLICY_PIN: hold this release tag instead of following `latest`
     controller_identity: str | None = None  # the one ServiceAccount allowed to call /c/v1 (read-only)
     operator_github_users: tuple[str, ...] = ()  # their GitHub keys become operator SSH keys
     operator_keys_path: str = "/var/lib/terracotta-shared/authorized_keys.github"  # shared read-only with sshd
@@ -33,11 +35,14 @@ class Settings:
 
     @classmethod
     def from_env(cls, env: Mapping[str, str]) -> Settings:
-        missing = [k for k in ("TG_POLICY_PATH", "TG_SANDBOX_IDENTITY", "TG_GITHUB_APP_READER_KEY_PATH") if not env.get(k)]
+        source = env.get("TG_POLICY_SOURCE", "") == "release"
+        missing = [k for k in ("TG_POLICY_PATH", "TG_SANDBOX_IDENTITY", "TG_GITHUB_APP_READER_KEY_PATH", *(("TG_POLICY_REPO",) if source else ())) if not env.get(k) and not (source and k == "TG_POLICY_PATH")]
         if missing:
             raise SystemExit(f"missing required environment: {', '.join(missing)}")
         return cls(
-            policy_path=env["TG_POLICY_PATH"],
+            policy_path=env.get("TG_POLICY_PATH", ""),
+            policy_source=source,
+            policy_pin=env.get("TG_POLICY_PIN") or None,
             sandbox_identity=env["TG_SANDBOX_IDENTITY"],
             reader_client_id=env.get("TG_GITHUB_APP_READER_CLIENT_ID") or None,
             reader_key_path=env["TG_GITHUB_APP_READER_KEY_PATH"],

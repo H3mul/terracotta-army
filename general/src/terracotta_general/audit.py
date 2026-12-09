@@ -39,6 +39,7 @@ class AuditLog:
     def __init__(self, *sinks: TextIO, clock: Callable[[], float] = time.time,
                  prev: str = GENESIS, seq: int = 0):
         self._sinks, self._clock, self._prev, self._seq = sinks, clock, prev, seq
+        self.version: Callable[[], str | None] = lambda: None  # the policy release in force; every record carries it (ta-policy-tree 2.6)
 
     @property
     def head(self) -> tuple[int, str]:
@@ -47,6 +48,8 @@ class AuditLog:
 
     def write(self, event: str, **fields: str | int) -> dict:
         fields["event"] = event
+        if "version" not in fields and (ver := self.version()):
+            fields["version"] = ver[:64]
         for k, v in fields.items():
             if k not in FIELDS:
                 raise AuditError(f"field {k!r} is not loggable")

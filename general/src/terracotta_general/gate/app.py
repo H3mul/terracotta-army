@@ -21,7 +21,7 @@ from terracotta_general.gate.receive import Receive
 from terracotta_general.gate.upstream import Upstream
 from terracotta_general.gate.validator import RefUpdate, check
 from terracotta_general.github import GitHubError
-from terracotta_general.policy import Policy
+from terracotta_general.policy import Policy, PolicyView
 from terracotta_general.policy_tree.models import path
 from terracotta_general.pushes import CHECK_PERMS, PUSH_PERMS
 from terracotta_general.repo import parse_repo
@@ -61,7 +61,7 @@ PR_WINDOW = 86400.0  # a PR may only name a branch the gate pushed in the last d
 TITLE_MAX, BODY_MAX = 200, 8000
 
 
-def make_app(policy: Callable[[], Policy], auth: Authenticator, sandbox_identity: str, cache: Cache, up: Upstream,
+def make_app(policy: Callable[[], PolicyView], auth: Authenticator, sandbox_identity: str, cache: Cache, up: Upstream,
              rx: Receive, audit: AuditLog, max_push: int) -> Starlette:
 
     async def authn(request: Request) -> str | Response:

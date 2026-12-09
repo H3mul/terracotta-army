@@ -10,7 +10,7 @@ from collections.abc import Callable
 from terracotta_general.audit import AuditLog
 from terracotta_general.github import App, GitHubError, Token
 from terracotta_general.ledger import Ledger, key_for
-from terracotta_general.policy import Installed, Level, Policy
+from terracotta_general.policy import Installed, Level, PolicyView
 
 READ_PERMS = {"contents": "read", "metadata": "read"}
 LISTING_PERMS = {"metadata": "read"}
@@ -20,7 +20,7 @@ RESCAN = 120.0  # seconds between looks at the installations while policy implie
 
 
 class StandingRead:
-    def __init__(self, app: App, policy: Callable[[], Policy], audit: AuditLog,
+    def __init__(self, app: App, policy: Callable[[], PolicyView], audit: AuditLog,
                  clock: Callable[[], float] = time.time,
                  paused: Callable[[], bool] = lambda: False, ledger: Ledger | None = None,
                  installed: Installed | None = None):

@@ -12,7 +12,7 @@ from dataclasses import replace
 from terracotta_general.audit import AuditLog
 from terracotta_general.github import App, GitHubError, Token
 from terracotta_general.ledger import Ledger
-from terracotta_general.policy import Level, Policy
+from terracotta_general.policy import Level, PolicyView
 from terracotta_general.requests import Request, RequestStore, TransitionError
 from terracotta_general.standing import READ_PERMS
 
@@ -21,7 +21,7 @@ REMINT_BEFORE = 300  # a grant outlives its 1h token; re-mint when this close to
 
 
 class Grants:
-    def __init__(self, app: App, store: RequestStore, policy: Callable[[], Policy],
+    def __init__(self, app: App, store: RequestStore, policy: Callable[[], PolicyView],
                  audit: AuditLog, clock: Callable[[], float] = time.time, ledger: Ledger | None = None):
         self._app, self._store, self._policy, self._audit, self._clock = app, store, policy, audit, clock
         self._ledger = ledger or Ledger(None, app, audit, clock)  # tests without a file keep it in memory

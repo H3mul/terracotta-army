@@ -24,7 +24,7 @@ from terracotta_general import ruleset
 from terracotta_general.audit import AuditLog
 from terracotta_general.github import App, GitHubError, Installation, Token
 from terracotta_general.ledger import Ledger
-from terracotta_general.policy import Code, Policy, Tier
+from terracotta_general.policy import Code, PolicyView, Tier
 
 PUSH_PERMS = {"contents": "write", "pull_requests": "write", "metadata": "read"}  # never workflows or administration
 CI_READ = {"checks": "read", "actions": "read", "statuses": "read"}  # added when write.push.ci_read is on; read only
@@ -61,7 +61,7 @@ class _Held:
 
 
 class PushGrants:
-    def __init__(self, app: App, policy: Callable[[], Policy], audit: AuditLog, ledger: Ledger,
+    def __init__(self, app: App, policy: Callable[[], PolicyView], audit: AuditLog, ledger: Ledger,
                  paused: Callable[[], bool] = lambda: False, clock: Callable[[], float] = time.time):
         self._app, self._policy, self._audit, self._ledger = app, policy, audit, ledger
         self._paused, self._clock = paused, clock
@@ -80,18 +80,18 @@ class PushGrants:
         inst = await self._app.installation_for_repo(repo)
         tok = await self._app.installation_token(inst, [repo.split("/", 1)[1]], CHECK_PERMS)
         try:
-            req, ns = self._app.requester(tok), pol.write.push.profile.namespace
+            req, ns = self._app.requester(tok), pol.profile.namespace
             kind = pol.push_kind(repo)
             hidden_ok = pol.push_eligible(repo).allowed  # exact names only (loader): the PR that listed it is the check
             rulesets = await ruleset.fetch(req, repo)
             files = await ruleset.workflows(req, repo)
             found = (ruleset.ci_findings(files, ns) if kind == Tier.STANDARD
-                     else ruleset.static_findings(files, pol.write.push.static_workflows.get(repo.lower(), []), ns) if kind == Tier.CRITICAL
+                     else ruleset.static_findings(files, pol.static_workflows(repo), ns) if kind == Tier.CRITICAL
                      else ruleset.ci_findings(files, ns))
             default = (await req("GET", f"/repos/{repo}")).json().get("default_branch")
             br = await req("GET", f"/repos/{repo}/branches?per_page=100")
             names = [b["name"] for b in br.json()] if br.status_code == 200 else []
-            return {"confined": ruleset.confined(pol.write.push.profile, rulesets, hidden_ok, kind), "ci": found,
+            return {"confined": ruleset.confined(pol.profile, rulesets, hidden_ok, kind), "ci": found,
                     "rulesets": sorted(r.get("name", "") for r in rulesets),
                     "branches": [n for n in names if n != default and not _in_ns(n, ns)]}
         finally:
@@ -165,6 +165,10 @@ class PushGrants:
             self._spent.popleft()
         return sum(1 for _, r in self._spent if repo is None or r == repo)
 
+    def notice(self, nid: str, text: str) -> None:
+        """For callers outside this class (a refused policy release): one notice per id, posted by the controller."""
+        self._notice(nid, text)
+
     def _notice(self, nid: str, text: str, channel: str = "") -> None:
         """Text for a chat message: repo content (a workflow file name, a PR title) may be in it, so only plain characters pass."""
         self._notices.pop(nid, None)
@@ -192,7 +196,7 @@ class PushGrants:
         try:
             r = await self._app.requester(tok)("GET", f"/repos/{repo}/pulls/{number}")
             pr = r.json() if r.status_code == 200 else {}
-            ns = pol.write.push.profile.namespace
+            ns = pol.profile.namespace
             if (pr.get("state") != "open" or not _in_ns(str(pr["head"]["ref"]), ns)
                     or str(pr["head"]["repo"]["full_name"]).lower() != repo):
                 return "no open pull request from the namespace"
@@ -229,8 +233,8 @@ class PushGrants:
             h.checked = self._clock()
             self._unconfined.discard(repo)
             return h.token, ""
-        p = self._policy().write.push
-        if self._recent() >= p.per_day or self._recent(repo) >= p.per_repo_per_day:
+        p = self._policy()
+        if self._recent() >= p.per_day or self._recent(repo) >= p.per_repo_per_day(repo):
             self._audit.write("refused", repo=repo, level="push", reason="daily push limit reached")
             return None, "daily push limit reached"
         if len(self._held) - (1 if h else 0) >= p.max_concurrent:
@@ -246,7 +250,7 @@ class PushGrants:
         try:
             inst = await self._app.installation_for_repo(repo)
             tok = await self._app.installation_token(inst, [repo.split("/", 1)[1]],
-                                                  {**PUSH_PERMS, **(CI_READ if self._policy().write.push.ci_read else {})})
+                                                  {**PUSH_PERMS, **(CI_READ if self._policy().ci_read(repo) else {})})
         except GitHubError as e:
             return None, f"could not mint: {e}"
         try:
@@ -305,7 +309,7 @@ class PushGrants:
             call = self._app.requester(tok)
             r = await call("GET", f"/repos/{repo}/pulls/{number}")
             pr = r.json() if r.status_code == 200 else {}
-            if (not _in_ns(str(pr["head"]["ref"]), pol.write.push.profile.namespace)
+            if (not _in_ns(str(pr["head"]["ref"]), pol.profile.namespace)
                     or str(pr["head"]["repo"]["full_name"]).lower() != repo):
                 return None
             if pr.get("merged"):

@@ -24,7 +24,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from importlib import metadata
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from terracotta_general.policy_tree.loader import TreeError
 from terracotta_general.policy_tree.models import SCHEMA_VERSIONS
@@ -141,9 +141,9 @@ def extract(data: bytes, files: dict[str, str], dest: Path) -> None:
 
 
 class PolicySource:
-    def __init__(self, api: ReleaseApi, state_dir: str | Path, *, pin: str | None = None, engine: str | None = None,
+    def __init__(self, api: ReleaseApi | None, state_dir: str | Path, *, pin: str | None = None, engine: str | None = None,
                  clock: Callable[[], float] = time.time, audit: Callable[..., Any] | None = None, nag: Callable[[str, str], Any] | None = None):
-        self._api, self._dir, self._pin, self._engine, self._clock = api, Path(state_dir), pin, engine or engine_version(), clock
+        self._api, self._dir, self._pin, self._engine, self._clock = cast(ReleaseApi, api), Path(state_dir), pin, engine or engine_version(), clock
         self._audit, self._nag = audit or (lambda *a, **k: None), nag or (lambda *a: None)
         self._etag: str | None = None
         self._seen_etag: str | None = None
@@ -151,6 +151,10 @@ class PolicySource:
         self.applied_at: float | None = None
         self.error: str | None = None
         self.bad: dict[str, str] = {}  # tag -> reason, each nagged once
+
+    def bind_api(self, api: ReleaseApi) -> None:
+        """The release API needs the Reader App, which needs the policy's client id: so it is attached after construction."""
+        self._api = api
 
     # --- what callers read ------------------------------------------------------------------------------------------
     @property

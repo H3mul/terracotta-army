@@ -13,7 +13,7 @@ from terracotta_general.grants import Grants
 from terracotta_general.harden import Hardens
 from terracotta_general.keys import KeyRefresher
 from terracotta_general.lifecycle import Lifecycle
-from terracotta_general.policy import Policy
+from terracotta_general.policy import PolicyView
 from terracotta_general.pushes import PushGrants
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import StandingRead
@@ -21,7 +21,7 @@ from terracotta_general.standing import StandingRead
 
 @dataclass
 class Broker:
-    policy: Callable[[], Policy]  # the active policy; a callable so activation can swap it
+    policy: Callable[[], PolicyView]  # the active policy; a callable so activation can swap it
     store: RequestStore
     audit: AuditLog
     auth: Authenticator

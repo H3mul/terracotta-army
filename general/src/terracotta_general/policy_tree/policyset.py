@@ -7,11 +7,23 @@ from __future__ import annotations
 
 import copy
 import fnmatch
+import json
 from collections.abc import Callable
 from pathlib import Path
 
 from terracotta_general.gate.validator import DEFAULT_TOKEN, Gate
-from terracotta_general.policy import Code, Decision, Level, Tier, _hits, parse_ttl
+from terracotta_general.policy import (
+    Apps,
+    Code,
+    Decision,
+    Level,
+    Limits,
+    Profile,
+    Read,
+    Tier,
+    _hits,
+    parse_ttl,
+)
 from terracotta_general.policy_tree.loader import Problem, Tree, TreeError, load_tree
 from terracotta_general.policy_tree.models import (
     CriticalRepo,
@@ -56,6 +68,7 @@ class PolicySet:
         if problems := check_invariants(tree):
             raise TreeError(problems)
         self.root, self.repos = tree.root, tree.repos
+        self.release: str | None = None  # set by the source that loaded it
         self.critical = frozenset(n for n, r in self.repos.items() if isinstance(r, CriticalRepo))
         self._installed: Callable[[str], bool] | None = None
 
@@ -68,6 +81,46 @@ class PolicySet:
         p = copy.copy(self)
         p._installed = installed
         return p
+
+    # --- the surface both policy kinds share, so callers do not care which one the deployment runs ---
+    @property
+    def github_apps(self) -> Apps:
+        return self.root.github_apps
+
+    @property
+    def read(self) -> Read:
+        return self.root.read
+
+    @property
+    def limits(self) -> Limits:
+        return self.root.limits
+
+    @property
+    def profile(self) -> Profile:
+        return self.root.push.profile
+
+    @property
+    def per_day(self) -> int:
+        return self.root.push.per_day
+
+    @property
+    def max_concurrent(self) -> int:
+        return self.root.push.max_concurrent
+
+    def ci_read_any(self) -> bool:
+        """Does any push token need the checks and runs permissions? (What the Pusher App must be granted.)"""
+        return self.root.push.ci_read or any(getattr(r, "ci_read", None) for r in self.repos.values())
+
+    def static_workflows(self, repo: str) -> list[str]:
+        rf = self.repos.get(repo.lower())
+        return rf.static_workflows if isinstance(rf, CriticalRepo) else []
+
+    def version(self) -> str | None:
+        return self.release
+
+    def model_dump_json(self) -> str:
+        """What `digest` hashes: the whole tree, so any file change is a change."""
+        return json.dumps({"root": self.root.model_dump(mode="json"), "repos": {n: r.model_dump(mode="json") for n, r in sorted(self.repos.items())}}, sort_keys=True)
 
     def is_critical(self, repo: str) -> bool:
         return repo.lower() in self.critical

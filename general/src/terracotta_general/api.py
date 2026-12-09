@@ -20,7 +20,7 @@ from terracotta_general.github import GitHubError
 from terracotta_general.harden import MAX_REPOS
 from terracotta_general.keys import KeysError
 from terracotta_general.lifecycle import digest
-from terracotta_general.policy import Level, Policy
+from terracotta_general.policy import Level, PolicyView
 from terracotta_general.pushes import Eligibility
 from terracotta_general.repo import parse_repo
 from terracotta_general.requests import TransitionError
@@ -246,6 +246,7 @@ def admin_app(b: Broker) -> Starlette:
             "contract": CONTRACT_VERSION,
             "stopped": bool(b.life and b.life.stopped),
             "policy_invalid": b.life.invalid[0] if b.life and b.life.invalid else None,
+            "policy_version": b.life.policy().version() if b.life else None,
             "audit": dict(zip(("records", "last"), b.audit.head, strict=True)),
             "operators": b.keys.users if b.keys else [],
             "standing": b.standing.repos() if b.standing else [],
@@ -260,7 +261,7 @@ def admin_app(b: Broker) -> Starlette:
             ],
         })
 
-    async def protection(repo: str, pol: Policy) -> str:
+    async def protection(repo: str, pol: PolicyView) -> str:
         """Tokens cannot be limited to a branch, so protection on the default branch is the backstop."""
         if not b.app or b.life and b.life.stopped:
             return "unknown: no GitHub access right now"
@@ -350,7 +351,7 @@ def admin_app(b: Broker) -> Starlette:
 
     async def harden_template(_: Request) -> JSONResponse:
         """The ruleset bodies `repo-onboard` would write, from the live profile (for the manual `gh api` path)."""
-        return JSONResponse({"rulesets": ruleset.build(b.policy().write.push.profile)})
+        return JSONResponse({"rulesets": ruleset.build(b.policy().profile)})
 
     async def keys_refresh(_: Request) -> JSONResponse:
         if b.keys is None:
@@ -363,7 +364,7 @@ def admin_app(b: Broker) -> Starlette:
 
     async def policy_show(_: Request) -> JSONResponse:
         life = _need(b.life, 'lifecycle')
-        return JSONResponse({"active": digest(life.active), "applied_at": life.applied_at,
+        return JSONResponse({"active": digest(life.active), "version": life.active.version(), "applied_at": life.applied_at,
                              "invalid": life.invalid and {"since": life.invalid[0], "why": life.invalid[1]}})
 
     async def stop(_: Request) -> JSONResponse:

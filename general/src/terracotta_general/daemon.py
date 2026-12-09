@@ -25,8 +25,10 @@ from terracotta_general.harden import Hardens
 from terracotta_general.keys import KeyRefresher
 from terracotta_general.ledger import Ledger
 from terracotta_general.lifecycle import Lifecycle
-from terracotta_general.policy import Installed, Policy
+from terracotta_general.policy import Installed, Policy, PolicyView
+from terracotta_general.policy_tree.fetch import release_getter
 from terracotta_general.policy_tree.models import path
+from terracotta_general.policy_tree.source import GitHubReleaseApi, PolicySource
 from terracotta_general.pushes import CI_READ, PUSH_PERMS, PushGrants
 from terracotta_general.requests import RequestStore
 from terracotta_general.standing import READ_PERMS, StandingRead
@@ -54,8 +56,16 @@ def open_audit(audit_file: str | None, sinks=None) -> AuditLog:
 
 
 def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | None = None) -> Broker:
-    life = Lifecycle(settings.state_path, settings.policy_path)
     audit = open_audit(settings.audit_file, sinks)
+    def nag(tag: str, why: str) -> None:
+        for p in later:
+            p.notice(f"policy-{tag}", f"policy release {tag} refused: {why}")
+
+    later: list[PushGrants] = []  # the push tier is built below; a refused release is posted through it once it exists
+    source = PolicySource(None, pathlib.Path(settings.state_path).with_name("policy"), pin=settings.policy_pin, audit=audit.write,
+                          nag=nag) if settings.policy_source else None
+    life = Lifecycle(settings.state_path, settings.policy_path, source=source)
+    audit.version = lambda: life.policy().version()
     store = RequestStore()
     key = normalize_pem(pathlib.Path(settings.reader_key_path).read_text())
     try:
@@ -67,12 +77,16 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         return lambda: getattr(life.policy().github_apps, role).client_id or env or ""
 
     if not client_id("reader", settings.reader_client_id)():
-        raise SystemExit("the reader App's client id is not set: put " + path(Policy, "github_apps.reader.client_id") + " in the policy")
-    app = App(client_id("reader", settings.reader_client_id), key,
-              http or httpx.AsyncClient(timeout=10.0), base=settings.github_api, audit=audit)
+        raise SystemExit("the reader App's client id is not set: put " + path(Policy, "github_apps.reader.client_id") + " in the policy"
+                         + (" (a first start from releases needs TG_GITHUB_APP_READER_CLIENT_ID too)" if source else ""))
+    client = http or httpx.AsyncClient(timeout=10.0)
+    app = App(client_id("reader", settings.reader_client_id), key, client, base=settings.github_api, audit=audit)
+    if source:
+        assert settings.policy_repo  # from_env requires it with TG_POLICY_SOURCE
+        source.bind_api(GitHubReleaseApi(settings.policy_repo, release_getter(app, settings.policy_repo, client, settings.github_api)))
     installed = Installed()  # filled by the standing refresh; `implied` policy is checked against it
 
-    def active() -> Policy:
+    def active() -> PolicyView:
         return life.policy().bind(installed)
 
     ledger = Ledger(str(pathlib.Path(settings.state_path).with_name("read-tokens.json")), app, audit)
@@ -88,11 +102,12 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
                      base=settings.github_api, audit=audit)
         push_path = settings.push_tokens_path or str(pathlib.Path(settings.state_path).with_name("push-tokens.json"))
         pushes = PushGrants(pusher, active, audit, Ledger(push_path, pusher, audit), paused=lambda: life.stopped)
+        later.append(pushes)
         hardens = Hardens(pushes, active)  # read-only; onboarding is ta-policy/tools/repo_onboard.py (A14)
     apps = {"reader": app, **({"pusher": pusher} if pusher else {})}
 
     def expect(name: str) -> dict[str, str]:
-        return READ_PERMS if name == "reader" else {**PUSH_PERMS, **(CI_READ if active().write.push.ci_read else {})}
+        return READ_PERMS if name == "reader" else {**PUSH_PERMS, **(CI_READ if active().ci_read_any() else {})}
 
     watch = Watch(apps, expect, audit)
     for n, a in apps.items():
@@ -145,6 +160,8 @@ async def watch_policy(b: Broker) -> None:
 async def run(settings: Settings) -> None:
     b = build(settings)
     b.audit.write("start", contract=1)
+    if b.life and b.life._source:
+        asyncio.get_running_loop().create_task(b.life._source.run())  # polls GitHub; `watch_policy` applies what it finds
     assert b.grants
     await b.grants.sweep()  # read tokens a previous run left at GitHub die before anything is served
     if b.pushes:

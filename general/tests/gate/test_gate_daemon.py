@@ -49,7 +49,7 @@ def test_build_wires_the_service_and_refuses_unauthenticated_callers(tmp_path):
     class Deny:
         async def identify(self, t):
             return None
-    asgi, _audit, _ = build(s, auth=Deny(), sinks=[io.StringIO()])
+    asgi, _audit, _, _src = build(s, auth=Deny(), sinks=[io.StringIO()])
     c = TestClient(asgi)
     assert c.get("/git/octo/spec/info/refs?service=git-receive-pack").status_code == 401
     assert c.post("/v1/pr", json={}).status_code == 401

@@ -12,7 +12,7 @@ import warnings
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Literal
+from typing import TYPE_CHECKING, Literal, Protocol
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
@@ -45,6 +45,10 @@ def _no_duplicates(loader: yaml.SafeLoader, node: yaml.MappingNode, deep: bool =
 
 _UniqueKeys.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _no_duplicates)
 REMOVED_WRITE_KEYS = ("allow", "implied", "permissions", "max_ttl", "default_ttl")  # the approved write tier (D22)
+
+
+if TYPE_CHECKING:
+    from terracotta_general.gate.validator import Gate
 
 
 class _Strict(BaseModel):
@@ -323,6 +327,41 @@ class Policy(_Strict):
             data = {("github_apps" if k == "apps" else k): v for k, v in data.items()}
         return data
 
+    # --- the surface both policy kinds share (PolicyView), so callers do not care which one the deployment runs ---
+    @property
+    def profile(self) -> Profile:
+        return self.write.push.profile
+
+    @property
+    def per_day(self) -> int:
+        return self.write.push.per_day
+
+    @property
+    def max_concurrent(self) -> int:
+        return self.write.push.max_concurrent
+
+    def per_repo_per_day(self, repo: str) -> int:
+        return self.write.push.per_repo_per_day
+
+    def ci_read(self, repo: str) -> bool:
+        return self.write.push.ci_read
+
+    def ci_read_any(self) -> bool:
+        """Does any push token need the checks, runs and statuses permissions? (What the Pusher App must be granted.)"""
+        return self.write.push.ci_read
+
+    def static_workflows(self, repo: str) -> list[str]:
+        return self.write.push.static_workflows.get(repo.lower(), [])
+
+    def gate(self, repo: str) -> Gate:
+        """The gate policy for `repo`: the namespace profile and nothing else (the single-file policy has no per-repo gate keys)."""
+        from terracotta_general.gate.validator import Gate
+
+        return Gate.namespace(self.write.push.profile.namespace)
+
+    def version(self) -> str | None:
+        return None  # a file has no release
+
     def bind(self, installed: Callable[[str], bool]) -> Policy:
         """A copy that can see which repos the Apps are installed on (what `implied` is checked against)."""
         p = self.model_copy()
@@ -449,3 +488,39 @@ class Policy(_Strict):
         if not requested:
             return d.ttl_default
         return min(parse_ttl(requested), d.ttl_max)
+
+
+class PolicyView(Protocol):
+    """What the broker and the gate ask of a policy. `Policy` (one file) and `PolicySet` (a tree) both answer it, so a deployment runs either."""
+
+    @property
+    def github_apps(self) -> Apps: ...
+    @property
+    def read(self) -> Read: ...
+    @property
+    def limits(self) -> Limits: ...
+
+    @property
+    def profile(self) -> Profile: ...
+    @property
+    def per_day(self) -> int: ...
+    @property
+    def max_concurrent(self) -> int: ...
+    def per_repo_per_day(self, repo: str) -> int: ...
+    def ci_read(self, repo: str) -> bool: ...
+    def ci_read_any(self) -> bool: ...
+    def static_workflows(self, repo: str) -> list[str]: ...
+    def gate(self, repo: str) -> Gate: ...
+    def version(self) -> str | None: ...
+    def model_dump_json(self) -> str: ...
+    def bind(self, installed: Callable[[str], bool]) -> PolicyView: ...
+    def is_critical(self, repo: str) -> bool: ...
+    def decide(self, repo: str, level: Level) -> Decision: ...
+    def push_eligible(self, repo: str) -> Decision: ...
+    def gate_eligible(self, repo: str) -> Decision: ...
+    def push_kind(self, repo: str) -> Tier: ...
+    def notify_channel(self, repo: str) -> str: ...
+    def ci_accepted(self, repo: str) -> bool: ...
+    def ci_merge(self, repo: str) -> bool: ...
+    def adhoc_permitted(self, repo: str) -> bool: ...
+    def clamp_ttl(self, level: Level, requested: str | None, repo: str) -> int: ...
