@@ -1,0 +1,262 @@
+{
+  "$defs": {
+    "Grants": {
+      "additionalProperties": false,
+      "description": "What agents may do with a repo: read it, push to it.",
+      "properties": {
+        "push": {
+          "$ref": "#/$defs/PushGrant",
+          "description": "Push access through the git gate. Required at the root."
+        },
+        "read": {
+          "$ref": "#/$defs/ReadGrant",
+          "description": "Read access. Required at the root."
+        }
+      },
+      "required": [
+        "read",
+        "push"
+      ],
+      "title": "Grants",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "description": "The header block every document carries.",
+      "properties": {
+        "annotations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Ad hoc notes for tools and people (a tool's record, an owner, a link): never selected on and never decisive, so no enforcement code reads them. Keys are lowercase with an optional namespace (`onboard.ta/verified-at`), at most 63 characters; values at most 1 KiB; 8 KiB per document; a value that looks like a credential is refused because the policy repo is public. Default: none.",
+          "title": "Annotations",
+          "type": "object"
+        },
+        "labels": {
+          "description": "Free tags, and the only thing a selector reads (lowercase letters, digits, `.`, `_`, `-`). The broker and gate give them no meaning. Default: none.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "name": {
+          "description": "The unique identifier other documents reference this one by: lowercase letters, digits, `.`, `_` and `-`, at most 63 characters, unique among documents of the same kind. Required.",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    },
+    "Notify": {
+      "additionalProperties": false,
+      "description": "Which pull-request notices a repo posts, and where.",
+      "properties": {
+        "channel": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "The chat channel for this repo's notices. Default: none, which is the controller's default channel.",
+          "title": "Channel"
+        },
+        "events": {
+          "description": "The events that post a notice: `pr_open` (a pull request is ready for review), `pr_merged` (the outcome of a pull request a CI merger handles), `pr_stalled` (a watched pull request had no outcome in the watch window). A list replaces the inherited one; `[]` is silence. Required at the root.",
+          "items": {
+            "$ref": "#/$defs/NotifyEvent"
+          },
+          "title": "Events",
+          "type": "array"
+        }
+      },
+      "required": [
+        "events"
+      ],
+      "title": "Notify",
+      "type": "object"
+    },
+    "NotifyEvent": {
+      "description": "The pull-request events a repo can notify on.",
+      "enum": [
+        "pr_open",
+        "pr_merged",
+        "pr_stalled"
+      ],
+      "title": "NotifyEvent",
+      "type": "string"
+    },
+    "PushGrant": {
+      "additionalProperties": false,
+      "description": "Whether agents may push to the repo through the git gate, and where.",
+      "properties": {
+        "allow_delete": {
+          "description": "Whether a non-default ref may be deleted. The default branch is never deleted. Required at the root.",
+          "title": "Allow Delete",
+          "type": "boolean"
+        },
+        "allow_force": {
+          "description": "Whether a non-default ref may be force-pushed. The default branch is always fast-forward only. Required at the root.",
+          "title": "Allow Force",
+          "type": "boolean"
+        },
+        "allowed_refs": {
+          "description": "Branches the gate lets agents create and update: exact names (`main`), `dir/**` prefixes (`ta/**`), or `$default` (the live default branch). Never a tag, a bare `*` or a mid-name wildcard [ref-grammar]. The default branch opens only through an exact entry or `$default`, and only with `paths`. Required at the root.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowed Refs",
+          "type": "array"
+        },
+        "ci_read": {
+          "description": "Whether the read tokens for this member also read checks, Actions runs and statuses (the Reader App must have those permissions). Required at the root.",
+          "title": "Ci Read",
+          "type": "boolean"
+        },
+        "denied_refs": {
+          "description": "Branches taken out of `allowed_refs`, same grammar; a ref is pushable when it matches `allowed_refs` and not `denied_refs`. The root default `[$default]` keeps agents off the default branch. Required at the root.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Denied Refs",
+          "type": "array"
+        },
+        "enabled": {
+          "description": "Whether the gate accepts pushes for this member. Required at the root.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "limits": {
+          "$ref": "#/$defs/PushLimits",
+          "description": "Rate limits on pushes. Required at the root."
+        },
+        "paths": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Where a push may change files: exact files or `dir/` prefixes, checked on every commit the push adds, renames and mode changes counted. Applies to every allowed ref. Default: absent, the whole repo. Required (non-empty) when `allowed_refs` opens the default branch [default-needs-paths]. An empty list is refused [paths-empty].",
+          "title": "Paths"
+        }
+      },
+      "required": [
+        "enabled",
+        "ci_read",
+        "allowed_refs",
+        "denied_refs",
+        "allow_force",
+        "allow_delete",
+        "limits"
+      ],
+      "title": "PushGrant",
+      "type": "object"
+    },
+    "PushLimits": {
+      "additionalProperties": false,
+      "description": "Rate limits on pushes through the gate.",
+      "properties": {
+        "max_concurrent": {
+          "description": "Pushes the gate processes at once. Root only. Required.",
+          "minimum": 1,
+          "title": "Max Concurrent",
+          "type": "integer"
+        },
+        "per_day": {
+          "description": "Pushes the gate accepts across all repos in a rolling 24 hours. Root only. Required.",
+          "minimum": 1,
+          "title": "Per Day",
+          "type": "integer"
+        },
+        "per_repo_per_day": {
+          "description": "Pushes the gate accepts for one repo in a rolling 24 hours. Required at the root.",
+          "minimum": 1,
+          "title": "Per Repo Per Day",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "per_repo_per_day",
+        "per_day",
+        "max_concurrent"
+      ],
+      "title": "PushLimits",
+      "type": "object"
+    },
+    "ReadGrant": {
+      "additionalProperties": false,
+      "description": "Whether the sandbox may read the repo, and how long the credential lives.",
+      "properties": {
+        "enabled": {
+          "description": "Whether the sandbox may read this member: when git asks, the broker mints a one-repo read token. A repo that is not a member is never served. Required at the root.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "ttl": {
+          "description": "How long the read credential the broker hands out lives, as a number plus s, m or h (`30m`). A request cannot ask for another; GitHub's own 1 hour limit on installation tokens caps anything longer. Required at the root.",
+          "title": "Ttl",
+          "type": "string"
+        }
+      },
+      "required": [
+        "enabled",
+        "ttl"
+      ],
+      "title": "ReadGrant",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A file under `policy/brokers/`: the git family's policy root: the defaults every member inherits. It names no repo. GitHub Apps are not policy: their client ids and keys come from the deployment (`TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_PUSHER_CLIENT_ID`).",
+  "properties": {
+    "grants": {
+      "$ref": "#/$defs/Grants",
+      "description": "The defaults every member's grants start from; a GitRepo document overrides them key by key. Required: nothing is implied."
+    },
+    "kind": {
+      "const": "GitBroker",
+      "description": "The resource type. Required.",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata",
+      "description": "The document's name, labels and annotations. Required."
+    },
+    "notify": {
+      "$ref": "#/$defs/Notify",
+      "description": "The default notification settings every member starts from. Required."
+    },
+    "schema": {
+      "const": 1,
+      "description": "Schema version of this document. Required; an unknown version is refused.",
+      "title": "Schema",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "metadata",
+    "kind",
+    "grants",
+    "notify"
+  ],
+  "title": "GitBroker",
+  "type": "object"
+}

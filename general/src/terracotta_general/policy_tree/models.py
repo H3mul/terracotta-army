@@ -257,20 +257,6 @@ class GrantsOverride(_Strict):
     push: PushOverride | None = Field(default=None, description="Overrides push settings for this repo, key by key. Default: inherit the root block.")
 
 
-class AppRef(_Strict):
-    """One GitHub App, as the policy names it: public identifiers only (the key stays in the deployment)."""
-
-    client_id: str = Field(default="", description="The App's public client id. Default: empty (the App is off).")
-    slug: str = Field(default="", description="The App's URL name; onboarding finds its installation by it. Default: empty.")
-
-
-class Apps(_Strict):
-    """The two GitHub Apps the broker acts as."""
-
-    reader: AppRef = Field(default_factory=AppRef, description="The read-only App that mints members' read tokens. Default: off.")
-    pusher: AppRef = Field(default_factory=AppRef, description="The App whose key the git gate uses to push, open pull requests and look at repos. Default: off.")
-
-
 class Document(_Strict):
     """The header every document carries; the loader dispatches on `kind` before parsing the rest."""
 
@@ -284,10 +270,18 @@ class Document(_Strict):
 
 
 class GitBroker(Document):
-    """A file under `policy/brokers/`: the git family's policy root, the GitHub Apps and the defaults every member inherits. It names no repo."""
+    """A file under `policy/brokers/`: the git family's policy root: the defaults every member inherits. It names no repo. GitHub Apps are not policy: their client ids and keys come from the deployment (`TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_PUSHER_CLIENT_ID`)."""
 
     kind: Literal["GitBroker"] = Field(description="The resource type. Required.")
-    github_apps: Apps = Field(default_factory=Apps, description="The GitHub Apps' public identifiers (keys stay in the deployment). Default: both empty.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_apps(cls, data: object) -> object:
+        if isinstance(data, dict) and "github_apps" in data:
+            raise ValueError("github_apps is no longer policy: remove it; the Apps' client ids come from the deployment "
+                             "(TG_GITHUB_APP_READER_CLIENT_ID, TG_GITHUB_APP_PUSHER_CLIENT_ID)")
+        return data
+
     grants: Grants = Field(description="The defaults every member's grants start from; a GitRepo document overrides them key by key. Required: nothing is implied.")
     notify: Notify = Field(description="The default notification settings every member starts from. Required.")
 

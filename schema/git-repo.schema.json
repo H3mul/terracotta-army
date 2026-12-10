@@ -1,0 +1,362 @@
+{
+  "$defs": {
+    "GrantsOverride": {
+      "additionalProperties": false,
+      "description": "A repo's grants: a block it omits, or a key it leaves out, is inherited from the GitBroker.",
+      "properties": {
+        "push": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PushOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides push settings for this repo, key by key. Default: inherit the root block."
+        },
+        "read": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ReadOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides read settings for this repo, key by key. Default: inherit the root block."
+        }
+      },
+      "title": "GrantsOverride",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "description": "The header block every document carries.",
+      "properties": {
+        "annotations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Ad hoc notes for tools and people (a tool's record, an owner, a link): never selected on and never decisive, so no enforcement code reads them. Keys are lowercase with an optional namespace (`onboard.ta/verified-at`), at most 63 characters; values at most 1 KiB; 8 KiB per document; a value that looks like a credential is refused because the policy repo is public. Default: none.",
+          "title": "Annotations",
+          "type": "object"
+        },
+        "labels": {
+          "description": "Free tags, and the only thing a selector reads (lowercase letters, digits, `.`, `_`, `-`). The broker and gate give them no meaning. Default: none.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "name": {
+          "description": "The unique identifier other documents reference this one by: lowercase letters, digits, `.`, `_` and `-`, at most 63 characters, unique among documents of the same kind. Required.",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    },
+    "NotifyEvent": {
+      "description": "The pull-request events a repo can notify on.",
+      "enum": [
+        "pr_open",
+        "pr_merged",
+        "pr_stalled"
+      ],
+      "title": "NotifyEvent",
+      "type": "string"
+    },
+    "NotifyOverride": {
+      "additionalProperties": false,
+      "description": "A repo's notification settings: each key it sets overrides the GitBroker's.",
+      "properties": {
+        "channel": {
+          "anyOf": [
+            {
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides the root channel for this repo. Default: inherit the root value.",
+          "title": "Channel"
+        },
+        "events": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/NotifyEvent"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides the root event list for this repo (it replaces it; `[]` is silence). Default: inherit the root value.",
+          "title": "Events"
+        }
+      },
+      "title": "NotifyOverride",
+      "type": "object"
+    },
+    "PushLimitsOverride": {
+      "additionalProperties": false,
+      "description": "A repo's push limits: only the per-repo one may be overridden.",
+      "properties": {
+        "per_repo_per_day": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides the pushes per rolling 24 hours for this repo. Default: inherit the root value.",
+          "title": "Per Repo Per Day"
+        }
+      },
+      "title": "PushLimitsOverride",
+      "type": "object"
+    },
+    "PushOverride": {
+      "additionalProperties": false,
+      "description": "A repo's push settings: each key it sets overrides the root's.",
+      "properties": {
+        "allow_delete": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides whether non-default refs may be deleted on this repo. Default: inherit the root value.",
+          "title": "Allow Delete"
+        },
+        "allow_force": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides whether non-default refs may be force-pushed on this repo. Default: inherit the root value.",
+          "title": "Allow Force"
+        },
+        "allowed_refs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides (replaces) the allowed refs for this repo. Default: inherit the root value.",
+          "title": "Allowed Refs"
+        },
+        "ci_read": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides whether read tokens for this repo also read checks and runs. Default: inherit the root value.",
+          "title": "Ci Read"
+        },
+        "denied_refs": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides (replaces) the denied refs for this repo; `[]` clears the root's. Default: inherit the root value.",
+          "title": "Denied Refs"
+        },
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides whether the gate accepts pushes for this repo. Default: inherit the root value.",
+          "title": "Enabled"
+        },
+        "limits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PushLimitsOverride"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides this repo's push limits. Default: inherit the root values."
+        },
+        "paths": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides (replaces) the path scope for this repo. Default: inherit the root value, which may be the whole repo.",
+          "title": "Paths"
+        }
+      },
+      "title": "PushOverride",
+      "type": "object"
+    },
+    "ReadOverride": {
+      "additionalProperties": false,
+      "description": "A repo's read settings: each key it sets overrides the root's.",
+      "properties": {
+        "enabled": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides whether the sandbox may read this repo. Default: inherit the root value.",
+          "title": "Enabled"
+        },
+        "ttl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides the read credential lifetime for this repo. Default: inherit the root value.",
+          "title": "Ttl"
+        }
+      },
+      "title": "ReadOverride",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A member repo. A repo with no document is denied everything; one with a bare document inherits the GitBroker's defaults.",
+  "properties": {
+    "grants": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GrantsOverride"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Overrides the GitBroker's grants for this repo, key by key. Default: inherit all of them."
+    },
+    "kind": {
+      "const": "GitRepo",
+      "description": "The resource type. Required.",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata",
+      "description": "The document's name, labels and annotations. Required."
+    },
+    "notify": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NotifyOverride"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Overrides the GitBroker's notification settings for this repo, key by key. Default: inherit them."
+    },
+    "project": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "The project this repo belongs to, by name; a project's repo list is derived from these. Default: none.",
+      "title": "Project"
+    },
+    "repo": {
+      "description": "The actual remote, host-qualified and lowercase: `github.com/owner/name`. Only github.com is served today. One document may claim a remote. Required.",
+      "title": "Repo",
+      "type": "string"
+    },
+    "schema": {
+      "const": 1,
+      "description": "Schema version of this document. Required; an unknown version is refused.",
+      "title": "Schema",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "metadata",
+    "kind",
+    "repo"
+  ],
+  "title": "GitRepo",
+  "type": "object"
+}

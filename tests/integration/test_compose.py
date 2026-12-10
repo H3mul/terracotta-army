@@ -22,8 +22,7 @@ pytestmark = pytest.mark.skipif(not shutil.which("docker"), reason="docker not a
 
 # The mounted policy tree (GitBroker + GitRepo documents, written with the typed factory). Members: the three octo repos the sandbox reads
 # and the two gate repos; octo/other and octo/secret have no document, so they are denied. Pushes go only through the gate.
-BROKER = {"github_apps": {"reader": {"client_id": "Iv-it"}, "pusher": {"client_id": "Iv-it"}},
-          "grants": {"read": {"enabled": True, "ttl": "1h"},
+BROKER = {"grants": {"read": {"enabled": True, "ttl": "1h"},
                      "push": {"enabled": False, "ci_read": False, "allow_force": True, "allow_delete": True}}}
 REPOS = {"octo/mine": {}, "octo/specs": {}, "octo/work": {"grants": {"push": {"ci_read": True}}},
          "gate/spec": {"grants": {"push": {"enabled": True}}, "notify": {"events": ["pr_merged", "pr_stalled"]}},

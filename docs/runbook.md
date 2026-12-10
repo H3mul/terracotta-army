@@ -42,7 +42,6 @@ policy keeps serving). **A repo with no `GitRepo` document is denied.** Every ke
 schema: 1
 kind: GitBroker
 metadata: {name: default}
-github_apps: {reader: {client_id: Iv...}, pusher: {client_id: Iv...}}
 grants:
   read: {enabled: true, ttl: 1h}        # members are readable; a read token lives this long
   push:
@@ -104,8 +103,8 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 | `TG_POLICY_SOURCE`, `TG_POLICY_REPO`, `TG_POLICY_PIN` | `TG_POLICY_SOURCE=release` makes the broker and gate follow the latest release of the `owner/ta-policy` named by `TG_POLICY_REPO` (read through the Reader App, polled about every 60 s; a release counts only if `github-actions[bot]` published it from a commit on `main`); `TG_POLICY_PIN=<version>` freezes on a release |
 | `TG_POLICY_PATH` | a mounted policy tree (a directory with `brokers/` and `repos/`), re-read when anything in it changes; for Compose and development, unused in release mode |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
-| `TG_GITHUB_APP_READER_KEY_PATH` | the path to the Reader App's PEM. Its Client ID is `github_apps.reader.client_id` in the policy (the env `TG_GITHUB_APP_READER_CLIENT_ID` is only a fallback while the policy has none) |
-| `TG_GITHUB_APP_PUSHER_KEY_PATH` | the path to the Pusher App's PEM; with it and `github_apps.pusher.client_id` in the policy (or the env fallback `TG_GITHUB_APP_PUSHER_CLIENT_ID`) PR notices are on, else off (the gate has its own copy of this setting) |
+| `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the Reader App's Client ID (required) and the path to its PEM. GitHub Apps are not policy: a tree with `github_apps` is refused |
+| `TG_GITHUB_APP_PUSHER_CLIENT_ID`, `TG_GITHUB_APP_PUSHER_KEY_PATH` | the Pusher App's Client ID and the path to its PEM; with both, PR notices are on, else off (the gate has its own copy of these settings and requires them) |
 | `TG_CONTROLLER_IDENTITY` | the one ServiceAccount (`system:serviceaccount:<ns>:<name>`) allowed to read `/c/v1/pending`; unset, that route refuses everyone |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`) |
 | `TG_STATE_PATH` | where the last applied policy version and stop flag persist (read tokens sit in `read-tokens.json` beside it); mount a small volume (default `/var/lib/terracotta/state.json`) |

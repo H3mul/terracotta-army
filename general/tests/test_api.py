@@ -80,10 +80,10 @@ def test_the_admin_app_settings_are_gone():
 
 
 
-def test_the_policys_app_id_wins_over_the_deployments_and_tracks_reloads(tmp_path):
-    from terracotta_general.github import App
-    ids = ["Iv.policy"]
-    app = App(lambda: ids[0] or "Iv.env", "k", None)
-    assert app.client_id == "Iv.policy"
-    ids[0] = ""
-    assert app.client_id == "Iv.env"
+def test_a_tree_with_github_apps_is_refused_and_names_the_env_var():
+    from pydantic import ValidationError
+
+    from terracotta_general.policy_tree.models import GitBroker
+    from factory import BROKER
+    with pytest.raises(ValidationError, match="TG_GITHUB_APP_READER_CLIENT_ID"):
+        GitBroker.model_validate({**BROKER, "github_apps": {"reader": {"client_id": "x"}}})

@@ -70,15 +70,10 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
         check_key(key)
     except ValueError as e:
         raise SystemExit(str(e)) from None
-    def client_id(role: str, env: str | None):
-        """The policy's App id wins over the deployment's (a policy change is picked up without a restart)."""
-        return lambda: getattr(life.policy().github_apps, role).client_id or env or ""
-
-    if not client_id("reader", settings.reader_client_id)():
-        raise SystemExit("the reader App's client id is not set: put " + path(BrokerDoc, "github_apps.reader.client_id") + " in the policy"
-                         + (" (a first start from releases needs TG_GITHUB_APP_READER_CLIENT_ID too)" if source else ""))
+    if not settings.reader_client_id:
+        raise SystemExit("the reader App's client id is not set: set TG_GITHUB_APP_READER_CLIENT_ID (GitHub Apps are not policy)")
     client = http or httpx.AsyncClient(timeout=10.0)
-    app = App(client_id("reader", settings.reader_client_id), key, client, base=settings.github_api, audit=audit)
+    app = App(settings.reader_client_id, key, client, base=settings.github_api, audit=audit)
     if source:
         assert settings.policy_repo  # from_env requires it with TG_POLICY_SOURCE
         source.bind_api(GitHubReleaseApi(settings.policy_repo, release_getter(app, settings.policy_repo, client, settings.github_api)))
@@ -86,13 +81,13 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
     ledger = Ledger(str(pathlib.Path(settings.state_path).with_name("read-tokens.json")), app, audit)
     reads = ReadTokens(app, active, audit, ledger, paused=lambda: life.stopped)
     pusher = notices = None
-    if settings.pusher_key_path and client_id("pusher", settings.pusher_client_id)():
+    if settings.pusher_key_path and settings.pusher_client_id:
         pkey = normalize_pem(pathlib.Path(settings.pusher_key_path).read_text())
         try:
             check_key(pkey)
         except ValueError as e:
             raise SystemExit(str(e)) from None
-        pusher = App(client_id("pusher", settings.pusher_client_id), pkey, http or httpx.AsyncClient(timeout=10.0),
+        pusher = App(settings.pusher_client_id, pkey, http or httpx.AsyncClient(timeout=10.0),
                      base=settings.github_api, audit=audit)
         notices = Notices(pusher, active, audit)
         later.append(notices)

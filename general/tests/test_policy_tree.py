@@ -21,7 +21,6 @@ PUSH = {"enabled": True, "ci_read": True, "allowed_refs": ["ta/**", "main"], "de
         "limits": {"per_repo_per_day": 1, "per_day": 2, "max_concurrent": 1}}
 BROKER_FULL = {
     "schema": 1, "kind": "GitBroker", "metadata": META,
-    "github_apps": {"reader": {"client_id": "a", "slug": "b"}, "pusher": {"client_id": "c", "slug": "d"}},
     "grants": {"read": {"enabled": True, "ttl": "30m"}, "push": PUSH},
     "notify": {"channel": "c", "events": ["pr_open", "pr_merged", "pr_stalled"]},
 }

@@ -8,7 +8,7 @@ from dataclasses import dataclass
 class Settings:
     policy_path: str  # a directory holding brokers/ and repos/ (a mounted tree); unused with a release source
     sandbox_identity: str
-    reader_client_id: str | None  # fallback: the policy's `github_apps.reader.client_id` wins
+    reader_client_id: str | None  # required: GitHub Apps are not policy
     reader_key_path: str
     audience: str = "terracotta-general"
     admin_socket: str = "/run/terracotta/admin.sock"

@@ -7,7 +7,7 @@ from terracotta_general.policy_tree.models import vocabulary
 
 ROOT = pathlib.Path(__file__).parents[2]
 DOCS = ["README.md", "docs/general.md", "docs/runbook.md", "workspace/AGENTS.md"]
-ROOTS = ("grants.", "notify.", "metadata.", "github_apps.")
+ROOTS = ("grants.", "notify.", "metadata.")
 REMOVED = re.compile(r"^(write\.|read\.(standing|adhoc|implied)|critical$|accept_ci|ci_merge)")
 
 

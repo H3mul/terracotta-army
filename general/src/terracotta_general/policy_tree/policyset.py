@@ -13,7 +13,6 @@ from terracotta_general.gate.validator import DEFAULT_TOKEN, Gate
 from terracotta_general.policy import Code, Decision, parse_ttl
 from terracotta_general.policy_tree.loader import Problem, Tree, TreeError, load_tree
 from terracotta_general.policy_tree.models import (
-    Apps,
     GitBroker,
     GitRepo,
     Grants,
@@ -75,9 +74,6 @@ class PolicySet:
         """No members and every default off: what runs until a policy loads, and what a tree with no GitBroker is."""
         return cls(Tree(_DENY_ALL, {}))
 
-    @property
-    def github_apps(self) -> Apps:
-        return self.broker.github_apps
 
     def version(self) -> str | None:
         return self.release
