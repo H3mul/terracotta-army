@@ -80,10 +80,29 @@ def test_the_admin_app_settings_are_gone():
 
 
 
-def test_the_policys_app_id_wins_over_the_deployments_and_tracks_reloads(tmp_path):
-    from terracotta_general.github import App
-    ids = ["Iv.policy"]
-    app = App(lambda: ids[0] or "Iv.env", "k", None)
-    assert app.client_id == "Iv.policy"
-    ids[0] = ""
-    assert app.client_id == "Iv.env"
+def test_a_tree_with_github_apps_is_refused_and_names_the_env_var():
+    from factory import BROKER
+    from pydantic import ValidationError
+
+    from terracotta_general.policy_tree.models import GitBroker
+    with pytest.raises(ValidationError, match="TG_GITHUB_APP_READER_CLIENT_ID"):
+        GitBroker.model_validate({**BROKER, "github_apps": {"reader": {"client_id": "x"}}})
+
+
+def test_workspace_tools_are_served_read_only_from_the_active_policy():
+    from terracotta_general.policy_tree.models import WorkspaceTool
+    from terracotta_general.policy_tree.policyset import PolicySet
+    pol = policy_set()
+    tool = WorkspaceTool.model_validate({"schema": 1, "kind": "WorkspaceTool", "metadata": {"name": "shellcheck"},
+                                         "pin": {"backend": "aqua", "tool": "koalaman/shellcheck", "version": "0.10.0"}})
+    pol.tools[tool.key] = tool
+    b = Broker(lambda: pol, AuditLog(io.StringIO()), FakeAuth(), SANDBOX)
+    c = TestClient(sandbox_app(b))
+    assert c.get("/v1/workspace-tools").status_code == 400            # no contract header
+    assert c.get("/v1/workspace-tools", headers=hdr(token=None)).status_code == 401
+    assert c.get("/v1/workspace-tools", headers=hdr(token="other")).status_code == 403
+    out = c.get("/v1/workspace-tools", headers=hdr()).json()
+    assert out["tools"] == [{"name": "shellcheck", "spec": "aqua:koalaman/shellcheck", "version": "0.10.0", "sha256": {}}]
+    assert c.post("/v1/workspace-tools", headers=hdr()).status_code == 405  # nothing to ask for: the list is policy
+    empty = TestClient(sandbox_app(Broker(lambda: PolicySet.deny_all(), AuditLog(io.StringIO()), FakeAuth(), SANDBOX)))
+    assert empty.get("/v1/workspace-tools", headers=hdr()).json() == {"policy": None, "tools": []}

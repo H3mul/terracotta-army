@@ -57,14 +57,14 @@ def test_validate_refuses_a_cross_document_invariant(tmp_path):
 def test_schema_is_deterministic_and_describes_the_models(tmp_path):
     r = runner.invoke(app, ["policy", "schema", str(tmp_path)])
     assert r.exit_code == 0
-    assert {p.name for p in tmp_path.iterdir()} == {"git-broker.schema.json", "git-repo.schema.json"}
+    assert {p.name for p in tmp_path.iterdir()} == {"git-broker.schema.json", "git-repo.schema.json", "workspace-tool.schema.json"}
     for name, text in schemas().items():
         assert (tmp_path / name).read_text() == text
     broker = json.loads((tmp_path / "git-broker.schema.json").read_text())
     assert broker["properties"]["schema"]["description"] and set(broker["required"]) == {"schema", "kind", "metadata", "grants", "notify"}
     repo = json.loads((tmp_path / "git-repo.schema.json").read_text())
     assert set(repo["required"]) == {"schema", "kind", "metadata", "repo"} and repo["properties"]["kind"]["const"] == "GitRepo"
-    assert set(KINDS) == {"GitBroker", "GitRepo"}  # one schema per kind in the table
+    assert set(KINDS) == {"GitBroker", "GitRepo", "WorkspaceTool"}  # one schema per kind in the table
 
 
 PACK_ROOT = {"policy/brokers/git.yaml": yaml.safe_dump(BROKER), "policy/repos/a.yaml": yaml.safe_dump(repo_doc("o/a")), "schema/broker.schema.json": "{}\n"}

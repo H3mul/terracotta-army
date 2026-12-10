@@ -8,7 +8,7 @@ from starlette.testclient import TestClient
 
 from terracotta_general.gate.daemon import DirPolicy, GateSettings, build
 
-APPS = {"github_apps": {"pusher": {"client_id": "Iv-gate"}}}
+APPS: dict = {}
 
 
 def test_settings_need_the_pusher_key_and_nothing_of_the_reader():
@@ -45,7 +45,7 @@ def test_build_wires_the_service_and_refuses_unauthenticated_callers(tmp_path):
     write_tree(tmp_path / "p", APPS, **{"octo/spec": {}})
     (tmp_path / "k.pem").write_text(priv)
     s = GateSettings.from_env({"TG_POLICY_PATH": str(tmp_path / "p"), "TG_SANDBOX_IDENTITY": "ws",
-                               "TG_GITHUB_APP_PUSHER_KEY_PATH": str(tmp_path / "k.pem"), "TG_GATE_CACHE_DIR": str(tmp_path / "c")})
+                               "TG_GITHUB_APP_PUSHER_KEY_PATH": str(tmp_path / "k.pem"), "TG_GITHUB_APP_PUSHER_CLIENT_ID": "Iv-gate", "TG_GATE_CACHE_DIR": str(tmp_path / "c")})
 
     class Deny:
         async def identify(self, t):
@@ -64,5 +64,5 @@ def test_a_missing_pusher_client_id_stops_the_start(tmp_path):
     (tmp_path / "k.pem").write_text(priv)
     s = GateSettings.from_env({"TG_POLICY_PATH": str(tmp_path / "p"), "TG_SANDBOX_IDENTITY": "ws",
                                "TG_GITHUB_APP_PUSHER_KEY_PATH": str(tmp_path / "k.pem")})
-    with pytest.raises(SystemExit, match="client id"):
+    with pytest.raises(SystemExit, match="TG_GITHUB_APP_PUSHER_CLIENT_ID"):
         build(s, sinks=[io.StringIO()])

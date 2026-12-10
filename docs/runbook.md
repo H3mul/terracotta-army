@@ -42,7 +42,6 @@ policy keeps serving). **A repo with no `GitRepo` document is denied.** Every ke
 schema: 1
 kind: GitBroker
 metadata: {name: default}
-github_apps: {reader: {client_id: Iv...}, pusher: {client_id: Iv...}}
 grants:
   read: {enabled: true, ttl: 1h}        # members are readable; a read token lives this long
   push:
@@ -84,14 +83,14 @@ Install the Pusher App on the repo by hand, in GitHub (Settings > Applications >
 
 **App setup feedback.** The broker compares the Reader's and the Pusher's real permissions (`GET /app`) and what each installation has accepted with what it will ask for, at start, hourly, and at once (once a minute at most) after a refused token mint. A mismatch shows as `APP SETUP:` lines in `status`, an `app-warning` audit record, and a chat notice, each saying what to change by hand and where: a missing permission (for example Checks, Actions or Commit statuses on the Reader when a repo's `grants.push.ci_read` is on), a permission the Pusher must never hold (Administration, Workflows, Secrets) or the Reader holding write, an installation owner who has not accepted new permissions, or a key GitHub rejects. The sandbox only ever sees the generic refusal.
 
-With `grants.push.ci_read` on for a repo, the agent runs `ws ci` to see its branch's checks and the log tail of failed ones, and fixes them on the same branch (exit codes: 0 passing, 1 failing, 3 running, 4 not readable). After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, an allowed branch) and the controller posts its link to the repo's `notify.channel`, or the default one, if `notify.events` has `pr_open`. Titles are posted as plain text only.
+With `grants.push.ci_read` on for a repo, the agent runs `ws ci status` to see its branch's checks and the log tail of failed ones, and fixes them on the same branch (exit codes: 0 passing, 1 failing, 3 running, 4 not readable). After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, an allowed branch) and the controller posts its link to the repo's `notify.channel`, or the default one, if `notify.events` has `pr_open`. Titles are posted as plain text only.
 
 ### The git gate (deployment)
 
 1. Run it: the `terracotta-gate` HelmRelease (homelab repo) runs `terracotta-general gate` with the Pusher key and the same policy source as the broker (`TG_POLICY_SOURCE=release` with `TG_POLICY_REPO`, or a mounted `TG_POLICY_PATH`).
    Settings: `TG_GIT_GATE_PORT` (8081), `TG_GATE_CACHE_DIR`, `TG_GATE_CACHE_MAX` (bytes, 20 GiB), `TG_GATE_REPO_MAX` (5 GiB), `TG_GATE_MAX_PUSH` (256 MiB), `TG_AUDIT_FILE`. The workspace needs `TG_GIT_GATE`, the gate base URL (default `http://terracotta-gate:8081`; the dotfiles `pushInsteadOf` rule and `ws` read it) and egress to it.
-2. Existing checkouts: `ws remote refresh` points their pushes at the gate (new `ws clone`s do it themselves).
-3. Check it: `check OWNER/REPO` over SSH shows membership; push a `ta/<topic>` branch from the workspace and open the PR with `ws pr`; a push to the default branch must come back `remote: gate: push refused by rule denied-ref`.
+2. Existing checkouts: `ws repo remote refresh` points their pushes at the gate (new `ws repo clone`s do it themselves).
+3. Check it: `check OWNER/REPO` over SSH shows membership; push a `ta/<topic>` branch from the workspace and open the PR with `ws pr open`; a push to the default branch must come back `remote: gate: push refused by rule denied-ref`.
 
 Cache: nothing to back up. Eviction is automatic (`gate-evict` in the audit log); deleting the volume costs a re-fetch per repo. The gate's audit log is its own hash chain; read it like the broker's.
 
@@ -104,8 +103,8 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 | `TG_POLICY_SOURCE`, `TG_POLICY_REPO`, `TG_POLICY_PIN` | `TG_POLICY_SOURCE=release` makes the broker and gate follow the latest release of the `owner/ta-policy` named by `TG_POLICY_REPO` (read through the Reader App, polled about every 60 s; a release counts only if `github-actions[bot]` published it from a commit on `main`); `TG_POLICY_PIN=<version>` freezes on a release |
 | `TG_POLICY_PATH` | a mounted policy tree (a directory with `brokers/` and `repos/`), re-read when anything in it changes; for Compose and development, unused in release mode |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
-| `TG_GITHUB_APP_READER_KEY_PATH` | the path to the Reader App's PEM. Its Client ID is `github_apps.reader.client_id` in the policy (the env `TG_GITHUB_APP_READER_CLIENT_ID` is only a fallback while the policy has none) |
-| `TG_GITHUB_APP_PUSHER_KEY_PATH` | the path to the Pusher App's PEM; with it and `github_apps.pusher.client_id` in the policy (or the env fallback `TG_GITHUB_APP_PUSHER_CLIENT_ID`) PR notices are on, else off (the gate has its own copy of this setting) |
+| `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the Reader App's Client ID (required) and the path to its PEM. GitHub Apps are not policy: a tree with `github_apps` is refused |
+| `TG_GITHUB_APP_PUSHER_CLIENT_ID`, `TG_GITHUB_APP_PUSHER_KEY_PATH` | the Pusher App's Client ID and the path to its PEM; with both, PR notices are on, else off (the gate has its own copy of these settings and requires them) |
 | `TG_CONTROLLER_IDENTITY` | the one ServiceAccount (`system:serviceaccount:<ns>:<name>`) allowed to read `/c/v1/pending`; unset, that route refuses everyone |
 | `TG_OPERATOR_GITHUB_USERS` | space or comma separated GitHub logins whose SSH keys (`github.com/<login>.keys`) become operator keys; refreshed at start and every 6 hours, keys from the static `authorized_keys` file still work. The first login is the **administrator** (shown by `status`) |
 | `TG_STATE_PATH` | where the last applied policy version and stop flag persist (read tokens sit in `read-tokens.json` beside it); mount a small volume (default `/var/lib/terracotta/state.json`) |
@@ -153,7 +152,7 @@ There is no approve step: review happens in the `ta-policy` PR.
 ## 6. Day to day
 
 ```
-setup owner/repo            # checks the repo is a member, then prints the `ws clone` line for the sandbox
+setup owner/repo            # checks the repo is a member, then prints the `ws repo clone` line for the sandbox
 revoke owner/repo           # take its read token back now (the token is revoked at GitHub too; the next request mints another)
 log --since 1h              # recent events (needs the audit file)
 log --verify                # check the audit hash chain
@@ -210,6 +209,14 @@ The deterministic `spec-merge` workflow merges guarded spec PRs with a fine-grai
 
 **Dry-run first.** `spec-merge` only comments `spec-merge: dry-run: would merge (squash)` until you set the repository variable `SPEC_MERGE_LIVE` to `1` (Settings > Secrets and variables > Actions > Variables). Watch a week of dry-run comments, then flip it; set it back to anything else to stop merging at once.
 
-**CI-merged repos.** Give the spec repo a `GitRepo` document with push enabled and `notify: {events: [pr_merged, pr_stalled]}` (no `pr_open`). Then `ws pr` posts no "ready for review" notice for it; the broker watches the PR every 60 s and posts one chat notice only if the outcome is `needs-human`, `failed` or closed unmerged, or when the PR has no outcome after the watch window (`pr_stalled`). `ws pr --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`.
+**CI-merged repos.** Give the spec repo a `GitRepo` document with push enabled and `notify: {events: [pr_merged, pr_stalled]}` (no `pr_open`). Then `ws pr open` posts no "ready for review" notice for it; the broker watches the PR every 60 s and posts one chat notice only if the outcome is `needs-human`, `failed` or closed unmerged, or when the PR has no outcome after the watch window (`pr_stalled`). `ws pr status --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`.
 
 **A PR that waits.** The newest `spec-merge:` comment names the rule (`needs-human: path-outside`, `size`, ...; the list is `RULES` in `tools/spec_guard.py`) and the PR has the `needs-human` label. Review it as any PR; merge it yourself or close it.
+
+## Workspace tools (WorkspaceTool documents)
+
+The image ships a vetted tool list (`workspace/etc/mise.toml`). Anything else is requested by the agent with `ws tool request` (a pull request to the policy repo that adds `policy/workspace-tools/<name>.yaml`) and approved by merging it. The policy release carries it; the broker serves the list at `GET /v1/workspace-tools`; `ws tool sync` (the supervisor runs it every 6 hours) pins and installs each tool with its checksums, without npm lifecycle scripts or pipx source builds. A removed document removes the pin; installed files stay until `mise prune`.
+
+- Set `WS_POLICY_REPO=<owner>/<policy repo>` in the Sandbox env so `ws tool request` knows where to file the request, and make that repo a member with push enabled (a `GitRepo` document) so the gate opens the pull request.
+- Backends are `aqua`, `github` (needs `sha256` per platform), `npm` and `pipx`; versions are exact. Review a request as you would a dependency bump: who publishes the tool, what it runs, whether the version exists. The policy CI installs the tool once on a runner to prove the pin resolves.
+

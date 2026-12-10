@@ -45,4 +45,4 @@ def test_policy_validate_checks_a_tree_offline(tmp_path):
 
 def test_policy_schema_writes_a_file_per_kind(tmp_path):
     r = runner.invoke(app, ["policy", "schema", str(tmp_path)])
-    assert r.exit_code == 0 and sorted(p.name for p in tmp_path.iterdir()) == ["git-broker.schema.json", "git-repo.schema.json"]
+    assert r.exit_code == 0 and sorted(p.name for p in tmp_path.iterdir()) == ["git-broker.schema.json", "git-repo.schema.json", "workspace-tool.schema.json"]

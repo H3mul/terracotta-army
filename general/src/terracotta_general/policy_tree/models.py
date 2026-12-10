@@ -38,6 +38,10 @@ RULES: dict[str, str] = {
     "label-grammar": "a label that is not lowercase letters, digits, `.`, `_` or `-`",
     "annotation-limits": "an annotation key, value or total over the size caps, or a key that is not lowercase with an optional namespace",
     "annotation-secret": "an annotation value that looks like a credential (the policy repo is public)",
+    "tool-name": "a `tool` that is not a plain package or `owner/repo` name for its backend",
+    "tool-version": "a tool `version` that is not one exact version (a range, `latest` or a moving tag)",
+    "tool-checksum": "a `sha256` that is not a map of platform to 64 lowercase hex digits, missing for the `github` backend, or given for another backend",
+    "tool-once": "two WorkspaceTool documents pinning the same backend and tool",
 }
 
 SCHEMA_VERSIONS = (1,)  # versions this engine reads; a bump adds a migration here (ta-policy-tree 2.5)
@@ -257,20 +261,6 @@ class GrantsOverride(_Strict):
     push: PushOverride | None = Field(default=None, description="Overrides push settings for this repo, key by key. Default: inherit the root block.")
 
 
-class AppRef(_Strict):
-    """One GitHub App, as the policy names it: public identifiers only (the key stays in the deployment)."""
-
-    client_id: str = Field(default="", description="The App's public client id. Default: empty (the App is off).")
-    slug: str = Field(default="", description="The App's URL name; onboarding finds its installation by it. Default: empty.")
-
-
-class Apps(_Strict):
-    """The two GitHub Apps the broker acts as."""
-
-    reader: AppRef = Field(default_factory=AppRef, description="The read-only App that mints members' read tokens. Default: off.")
-    pusher: AppRef = Field(default_factory=AppRef, description="The App whose key the git gate uses to push, open pull requests and look at repos. Default: off.")
-
-
 class Document(_Strict):
     """The header every document carries; the loader dispatches on `kind` before parsing the rest."""
 
@@ -284,10 +274,18 @@ class Document(_Strict):
 
 
 class GitBroker(Document):
-    """A file under `policy/brokers/`: the git family's policy root, the GitHub Apps and the defaults every member inherits. It names no repo."""
+    """A file under `policy/brokers/`: the git family's policy root: the defaults every member inherits. It names no repo. GitHub Apps are not policy: their client ids and keys come from the deployment (`TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_PUSHER_CLIENT_ID`)."""
 
     kind: Literal["GitBroker"] = Field(description="The resource type. Required.")
-    github_apps: Apps = Field(default_factory=Apps, description="The GitHub Apps' public identifiers (keys stay in the deployment). Default: both empty.")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _no_apps(cls, data: object) -> object:
+        if isinstance(data, dict) and "github_apps" in data:
+            raise ValueError("github_apps is no longer policy: remove it; the Apps' client ids come from the deployment "
+                             "(TG_GITHUB_APP_READER_CLIENT_ID, TG_GITHUB_APP_PUSHER_CLIENT_ID)")
+        return data
+
     grants: Grants = Field(description="The defaults every member's grants start from; a GitRepo document overrides them key by key. Required: nothing is implied.")
     notify: Notify = Field(description="The default notification settings every member starts from. Required.")
 
@@ -318,7 +316,75 @@ class GitRepo(Document):
         return self.repo.removeprefix("github.com/")
 
 
-Doc = Annotated[GitBroker | GitRepo, Field(discriminator="kind")]
+ToolBackend = Literal["aqua", "github", "npm", "pipx"]
+_TOOL_NAME: dict[str, re.Pattern[str]] = {
+    "aqua": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*"),
+    "github": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*"),
+    "npm": re.compile(r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*"),
+    "pipx": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*"),
+}
+_VERSION = re.compile(r"[0-9][0-9A-Za-z._+-]{0,63}")  # starts with a digit and has no `x` or `*` component: no `latest`, `lts`, `^1`, `~1`, `>=1`, `*`, `v`-less tags
+_PLATFORM = re.compile(r"(?:linux|macos|windows)-(?:x64|arm64)")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+class ToolPin(_Strict):
+    """One tool at one exact version from one backend: what a `mise` install pins. Shared by WorkspaceTool and, later, by toolchain declarations."""
+
+    backend: ToolBackend = Field(description=(
+        "Where the tool comes from: `aqua` (the aqua registry, which verifies its downloads), `github` (a release asset, needs `sha256`), `npm` or `pipx` "
+        "(a package). No other backend is accepted: asdf plugins run arbitrary shell. Required."))
+    tool: str = Field(description=(
+        "The tool's name at its backend: `owner/repo` for `aqua` and `github`, the package name for `npm` and `pipx`. Letters, digits, `.`, `_`, `-` "
+        "(and one `@scope/` for npm) only. Required."))
+    version: str = Field(description=(
+        "One exact version, starting with a digit: no range, no `latest`, no tag that moves. Required."))
+    sha256: dict[str, str] = Field(default_factory=dict, description=(
+        "SHA-256 of the release asset per platform (`linux-x64`, `linux-arm64`, ...), lowercase hex; `mise` refuses a download that does not match. Required for `github` and refused for the other backends (aqua, npm and pipx verify through their own registries). Default: none."))
+
+    @field_validator("version")
+    @classmethod
+    def _version(cls, v: str) -> str:
+        if not _VERSION.fullmatch(v) or re.search(r"(?:^|\.)[xX*](?:$|\.)", v):
+            raise RuleError("tool-version", f"{v!r} is not one exact version: start with a digit, no range, `latest` or moving tag")
+        return v
+
+    @field_validator("sha256")
+    @classmethod
+    def _sha(cls, v: dict[str, str]) -> dict[str, str]:
+        for plat, digest in v.items():
+            if not _PLATFORM.fullmatch(plat) or not _SHA256.fullmatch(digest):
+                raise RuleError("tool-checksum", f"sha256 {plat!r}: platform like `linux-x64` and 64 lowercase hex digits")
+        return v
+
+    @model_validator(mode="after")
+    def _pin(self) -> ToolPin:
+        if not _TOOL_NAME[self.backend].fullmatch(self.tool):
+            raise RuleError("tool-name", f"{self.tool!r} is not a name the {self.backend} backend takes (aqua and github: owner/repo; npm: package; pipx: package)")
+        if self.backend == "github" and not self.sha256:
+            raise RuleError("tool-checksum", "the github backend needs `sha256` per platform: a release asset has no other integrity check")
+        if self.backend != "github" and self.sha256:
+            raise RuleError("tool-checksum", f"`sha256` is only for the github backend: {self.backend} verifies through its own registry")
+        return self
+
+    @property
+    def spec(self) -> str:
+        """The mise tool spec, `backend:tool`."""
+        return f"{self.backend}:{self.tool}"
+
+
+class WorkspaceTool(Document):
+    """A file under `policy/workspace-tools/`: one extra tool the workspace may install beyond the image's vetted list. An agent asks for it with a pull request, a human merges it, and `ws tool sync` installs it at the pinned version."""
+
+    kind: Literal["WorkspaceTool"] = Field(description="The resource type. Required.")
+    pin: ToolPin = Field(description="The tool, its backend and its exact version. Required.")
+
+    @property
+    def key(self) -> str:
+        return self.pin.spec
+
+
+Doc = Annotated[GitBroker | GitRepo | WorkspaceTool, Field(discriminator="kind")]
 
 
 @dataclass(frozen=True)
@@ -335,6 +401,7 @@ class Kind:
 KINDS = {k.name: k for k in (
     Kind("GitBroker", GitBroker, "brokers", "broker, gate"),
     Kind("GitRepo", GitRepo, "repos", "broker, gate"),
+    Kind("WorkspaceTool", WorkspaceTool, "workspace-tools", "broker (serves the list), workspace (`ws tool sync`)"),
 )}
 
 

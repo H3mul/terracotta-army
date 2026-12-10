@@ -24,7 +24,6 @@ from terracotta_general.gate.receive import MAX_PUSH, Receive, install_hooks
 from terracotta_general.gate.upstream import Upstream
 from terracotta_general.github import App, check_key, normalize_pem
 from terracotta_general.policy_tree.fetch import release_getter
-from terracotta_general.policy_tree.models import GitBroker, path
 from terracotta_general.policy_tree.policyset import PolicySet
 from terracotta_general.policy_tree.source import GitHubReleaseApi, PolicySource
 
@@ -38,7 +37,7 @@ class GateSettings:
     policy_repo: str | None = None
     policy_pin: str | None = None
     policy_state: str = "/var/lib/terracotta-gate/policy"  # the last good release; on a volume that outlives the pod
-    pusher_client_id: str | None = None  # the policy's `github_apps.pusher.client_id` wins
+    pusher_client_id: str | None = None  # required: GitHub Apps are not policy
     audience: str = "terracotta-general"
     listen_host: str = "0.0.0.0"
     listen_port: int = 8081
@@ -123,16 +122,16 @@ def build(settings: GateSettings, auth: Authenticator | None = None, http: httpx
     else:
         policy = DirPolicy(settings.policy_path, lambda msg: audit.write("refused", level="policy", reason=msg))
     audit.version = lambda: policy().version()
-    cid = settings.pusher_client_id or policy().github_apps.pusher.client_id
+    cid = settings.pusher_client_id
     if not cid:
-        raise SystemExit("the Pusher App's client id is not set: put " + path(GitBroker, "github_apps.pusher.client_id") + " in the policy")
+        raise SystemExit("the Pusher App's client id is not set: set TG_GITHUB_APP_PUSHER_CLIENT_ID (GitHub Apps are not policy)")
     key = normalize_pem(pathlib.Path(settings.pusher_key_path).read_text())
     try:
         check_key(key)
     except ValueError as e:
         raise SystemExit(str(e)) from None
     client = http or httpx.AsyncClient(timeout=10.0)
-    app = App(lambda: policy().github_apps.pusher.client_id or cid, key, client, base=settings.github_api, audit=audit)
+    app = App(cid, key, client, base=settings.github_api, audit=audit)
     if source:
         assert settings.policy_repo  # from_env requires it with TG_POLICY_SOURCE
         source.bind_api(GitHubReleaseApi(settings.policy_repo, release_getter(app, settings.policy_repo, client, settings.github_api)))

@@ -13,6 +13,11 @@ jobs:
       - run: uv run --project general ruff check general workspace controller tests
       - run: uv run --directory general mypy src
       - run: uv run --project general pytest general/tests workspace/tests controller/tests tests/hygiene
+      - name: Generated policy key reference is current (docs/policy/ comes from schema/)
+        run: |
+          uv venv "$RUNNER_TEMP/jsfh" && uv pip install -q --python "$RUNNER_TEMP/jsfh/bin/python" json-schema-for-humans==1.5.1
+          PATH="$RUNNER_TEMP/jsfh/bin:$PATH" sh tools/gen_docs.sh "$RUNNER_TEMP/docs" schema
+          diff -r "$RUNNER_TEMP/docs" docs/policy
   secrets:
     runs-on: ubuntu-latest
     steps:

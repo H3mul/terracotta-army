@@ -1,0 +1,110 @@
+{
+  "$defs": {
+    "Metadata": {
+      "additionalProperties": false,
+      "description": "The header block every document carries.",
+      "properties": {
+        "annotations": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Ad hoc notes for tools and people (a tool's record, an owner, a link): never selected on and never decisive, so no enforcement code reads them. Keys are lowercase with an optional namespace (`onboard.ta/verified-at`), at most 63 characters; values at most 1 KiB; 8 KiB per document; a value that looks like a credential is refused because the policy repo is public. Default: none.",
+          "title": "Annotations",
+          "type": "object"
+        },
+        "labels": {
+          "description": "Free tags, and the only thing a selector reads (lowercase letters, digits, `.`, `_`, `-`). The broker and gate give them no meaning. Default: none.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Labels",
+          "type": "array"
+        },
+        "name": {
+          "description": "The unique identifier other documents reference this one by: lowercase letters, digits, `.`, `_` and `-`, at most 63 characters, unique among documents of the same kind. Required.",
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    },
+    "ToolPin": {
+      "additionalProperties": false,
+      "description": "One tool at one exact version from one backend: what a `mise` install pins. Shared by WorkspaceTool and, later, by toolchain declarations.",
+      "properties": {
+        "backend": {
+          "description": "Where the tool comes from: `aqua` (the aqua registry, which verifies its downloads), `github` (a release asset, needs `sha256`), `npm` or `pipx` (a package). No other backend is accepted: asdf plugins run arbitrary shell. Required.",
+          "enum": [
+            "aqua",
+            "github",
+            "npm",
+            "pipx"
+          ],
+          "title": "Backend",
+          "type": "string"
+        },
+        "sha256": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "SHA-256 of the release asset per platform (`linux-x64`, `linux-arm64`, ...), lowercase hex; `mise` refuses a download that does not match. Required for `github` and refused for the other backends (aqua, npm and pipx verify through their own registries). Default: none.",
+          "title": "Sha256",
+          "type": "object"
+        },
+        "tool": {
+          "description": "The tool's name at its backend: `owner/repo` for `aqua` and `github`, the package name for `npm` and `pipx`. Letters, digits, `.`, `_`, `-` (and one `@scope/` for npm) only. Required.",
+          "title": "Tool",
+          "type": "string"
+        },
+        "version": {
+          "description": "One exact version, starting with a digit: no range, no `latest`, no tag that moves. Required.",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "backend",
+        "tool",
+        "version"
+      ],
+      "title": "ToolPin",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "A file under `policy/workspace-tools/`: one extra tool the workspace may install beyond the image's vetted list. An agent asks for it with a pull request, a human merges it, and `ws tool sync` installs it at the pinned version.",
+  "properties": {
+    "kind": {
+      "const": "WorkspaceTool",
+      "description": "The resource type. Required.",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata",
+      "description": "The document's name, labels and annotations. Required."
+    },
+    "pin": {
+      "$ref": "#/$defs/ToolPin",
+      "description": "The tool, its backend and its exact version. Required."
+    },
+    "schema": {
+      "const": 1,
+      "description": "Schema version of this document. Required; an unknown version is refused.",
+      "title": "Schema",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "schema",
+    "metadata",
+    "kind",
+    "pin"
+  ],
+  "title": "WorkspaceTool",
+  "type": "object"
+}

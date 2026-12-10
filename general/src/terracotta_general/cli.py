@@ -131,7 +131,7 @@ def setup(repo: Repo) -> None:
         typer.echo(f"not readable: {out['read']}", err=True)
         raise typer.Exit(1)
     typer.echo(f"read: {repo} is a member; a read token is minted per request")
-    typer.echo(f"\nin the sandbox: ws clone {repo}")
+    typer.echo(f"\nin the sandbox: ws repo clone {repo}")
 
 
 @app.command()

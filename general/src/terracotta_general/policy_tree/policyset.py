@@ -8,18 +8,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 from terracotta_general.gate.validator import DEFAULT_TOKEN, Gate
 from terracotta_general.policy import Code, Decision, parse_ttl
 from terracotta_general.policy_tree.loader import Problem, Tree, TreeError, load_tree
 from terracotta_general.policy_tree.models import (
-    Apps,
     GitBroker,
     GitRepo,
     Grants,
     Notify,
     NotifyEvent,
     PushGrant,
+    WorkspaceTool,
     overlay,
     path,
 )
@@ -64,6 +65,7 @@ class PolicySet:
             raise TreeError(problems)
         self.broker: GitBroker = broker
         self.repos: dict[str, GitRepo] = repos
+        self.tools: dict[str, WorkspaceTool] = tree.tools
         self.release: str | None = None  # set by the source that loaded it
 
     @classmethod
@@ -75,18 +77,21 @@ class PolicySet:
         """No members and every default off: what runs until a policy loads, and what a tree with no GitBroker is."""
         return cls(Tree(_DENY_ALL, {}))
 
-    @property
-    def github_apps(self) -> Apps:
-        return self.broker.github_apps
 
     def version(self) -> str | None:
         return self.release
 
     def model_dump_json(self) -> str:
         """What `digest` hashes: every document, so any change is a change."""
-        return json.dumps({"broker": self.broker.model_dump(mode="json"), "repos": {n: r.model_dump(mode="json") for n, r in sorted(self.repos.items())}}, sort_keys=True)
+        return json.dumps({"broker": self.broker.model_dump(mode="json"), "repos": {n: r.model_dump(mode="json") for n, r in sorted(self.repos.items())},
+                           "tools": {n: t.model_dump(mode="json") for n, t in sorted(self.tools.items())}}, sort_keys=True)
 
     # --- per repo: membership, then the resolved settings ---
+    def workspace_tools(self) -> list[dict[str, Any]]:
+        """What `GET /v1/workspace-tools` serves: each approved extra tool as a mise spec, an exact version and its checksums."""
+        return [{"name": t.metadata.name, "spec": t.pin.spec, "version": t.pin.version, "sha256": dict(sorted(t.pin.sha256.items()))}
+                for _, t in sorted(self.tools.items())]
+
     def member(self, repo: str) -> GitRepo | None:
         return self.repos.get(repo.lower())
 

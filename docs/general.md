@@ -153,13 +153,13 @@ There is no pool, no standing set and no grant: membership decides, per request.
 helper per operation), never past its own GitHub expiry, and revoked at the end of its ttl, by `revoke`, by `stop`, or when a policy
 change forbids the repo. A request cannot ask for another ttl. If GitHub is unreachable, cached tokens keep serving until they expire and
 new mints fail loudly. When `grants.push.ci_read` is on for a repo its read token also carries the checks, Actions and statuses read
-permissions (`ws ci` uses it).
+permissions (`ws ci status` uses it).
 
 ### 6.2 Writes: the git gate
 
 Every write goes through the gate (`terracotta-general gate`, `ta-git-gate`). A repo is served when a `GitRepo` document names it and its resolved
 `grants.push.enabled` is true; nothing at GitHub is read to decide that, so public and private repos alike are served. The workspace holds **no** write
-credential: `ws clone` sets `remote.origin.pushurl` to `http://terracotta-gate:8081/git/<owner>/<repo>`, fetches still go to GitHub with the read
+credential: `ws repo clone` sets `remote.origin.pushurl` to `http://terracotta-gate:8081/git/<owner>/<repo>`, fetches still go to GitHub with the read
 token, and the workspace's identity token (through the credential helper) is its only credential at the gate.
 
 A push is a normal `git push`. The gate checks the caller (TokenReview), the membership above and the push limits (`grants.push.limits`, counted in
@@ -179,10 +179,10 @@ command is written to the gate's own hash-chained audit log (`gate-push`, `gate-
 the broker's format. The cache is an LRU of bare repos under `TG_GATE_CACHE_MAX` (default 20 GiB, evicted to 90%, a repo over `TG_GATE_REPO_MAX` refused);
 nothing in it is authoritative.
 
-`ws pr` opens the pull request through the gate (`POST /v1/pr`; the head must be a branch the gate pushed in the last 24 hours, the base is the default
+`ws pr open` opens the pull request through the gate (`POST /v1/pr`; the head must be a branch the gate pushed in the last 24 hours, the base is the default
 branch) and then calls `POST /v1/notify {kind, repo, number}`: the broker reads the PR from GitHub and the controller posts the link to the repo's channel. What is
 announced follows `notify.events` (`pr_open` the "ready for review" notice, `pr_merged` the outcome of a PR a CI merger handles, `pr_stalled` a watched PR with no
-outcome); `ws pr --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`. There is no merge call. `ws ci` reads the
+outcome); `ws pr status --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`. There is no merge call. `ws ci` reads the
 HEAD commit's check runs and statuses with the repo's read token (needs `grants.push.ci_read`), prints annotations and a bounded, sanitised log tail for failures.
 
 **The gate is the only barrier** (R3): the policy-coverage check (`tests/hygiene/test_policy_coverage.py`) keeps every rule and every policy key covered by a test.
@@ -235,9 +235,9 @@ The sandbox image (`workspace/`) is built to be useless to an attacker who owns 
 - **`git-credential-terracotta`**: for `github.com` it sends the pod's projected ServiceAccount token (audience
   bound to the broker, checked with TokenReview) and the contract version and gets a read token; for the gate it sends the pod token only. A denial is
   relayed as a line starting `terracotta:` that says why.
-- **System git config**: reads use the helper; pushes go to the gate through `remote.origin.pushurl` (`ws remote refresh`). There is no write
+- **System git config**: reads use the helper; pushes go to the gate through `remote.origin.pushurl` (`ws repo remote refresh`). There is no write
   credential and no `writer` identity. Commits get an `Agent-authored:` trailer from a hook.
-- **`ws`**: `ws clone`, `ws store clone`, `ws status`, `ws pr`, `ws ci`, `ws remote refresh`.
+- **`ws`**: `ws <resource> <verb>` for `repo`, `openspec`, `pr`, `ci`, `home`, `keys`, `tool`, plus `ws status`; the full reference is [ws.md](ws.md). The old spellings (`ws clone`, `ws store ...`, `ws pr`, `ws ci`, `ws remote refresh`) still work for one release and warn.
 - **Network**: public hosts are reachable; private ranges and the cluster are not (Flux Cilium policies; TA has no egress policy).
 - **Rules file** (`AGENTS.md`): tell the agent never to look for credentials, to relay `terracotta:` lines word for
   word and stop, and never to bypass the hooks. These are guidance, not a boundary: the boundary is that the

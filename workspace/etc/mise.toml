@@ -1,0 +1,12 @@
+# The vetted tool list (ta-workspace-pod 6.14, route a): read as mise's global config and by `ws tool list|install`.
+# Exact versions only; mise's aqua and npm backends verify their downloads. A tool that is not here is requested, not installed.
+# Versions are bumped by hand (or renovate) together with a note in docs/runbook.md.
+[tools]
+kubeseal = "0.41.2"   # matches the sealed-secrets controller in the homelab
+kubectl = "1.37.4"
+flux2 = "2.10.1"
+python = "3.14.10"
+node = "22.23.5"
+uv = "0.13.13"
+ruff = "0.17.6"
+"npm:pyright" = "1.1.414"
