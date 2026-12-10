@@ -5,6 +5,6 @@ set -eu
 out="${1:-docs/policy}"
 schema="${2:-$(cd "$(dirname "$0")/.." && pwd)/schema}"
 mkdir -p "$out"
-for k in git-broker git-repo; do
+for k in git-broker git-repo workspace-tool; do
   generate-schema-doc --config template_name=md --config with_footer=false "$schema/$k.schema.json" "$out/$k.md" >/dev/null
 done

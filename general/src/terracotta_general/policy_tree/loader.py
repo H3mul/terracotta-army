@@ -5,19 +5,27 @@ Every `*.yaml` under `<dir>/brokers/` holds broker documents (`GitBroker`: at mo
 which directory a kind lives in (T11, T12). Each document is checked on its own and all problems are reported together; the
 invariants that span documents (`broker-once`, `name-once`, `repo-once`, then the set's own) run only on a clean tree (2.3).
 A tree with no `GitBroker` loads: its family is off and `PolicySet` denies everything.
+Every `*.yaml` under `<dir>/workspace-tools/` holds `WorkspaceTool` documents: standalone data, not a family (T13).
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import yaml
 from pydantic import ValidationError
 
 from terracotta_general.policy import _UniqueKeys
-from terracotta_general.policy_tree.models import KINDS, Document, GitBroker, GitRepo, path
+from terracotta_general.policy_tree.models import (
+    KINDS,
+    Document,
+    GitBroker,
+    GitRepo,
+    WorkspaceTool,
+    path,
+)
 
 
 @dataclass(frozen=True)
@@ -40,6 +48,7 @@ class TreeError(ValueError):
 class Tree:
     broker: GitBroker | None  # None: no broker document, so the git family is off (T12)
     repos: dict[str, GitRepo]  # keyed by `owner/name` (lowercase), from the document's `repo`
+    tools: dict[str, WorkspaceTool] = field(default_factory=dict)  # keyed by `backend:tool`, from the document's `pin`
 
 
 def _read(path: Path, rel: str) -> tuple[list[object], list[Problem]]:
@@ -137,8 +146,22 @@ def load_tree(directory: str | Path) -> Tree:
             else:
                 names[d.metadata.name], repos[d.key] = shown, d
 
+    tools: dict[str, WorkspaceTool] = {}
+    tool_names: dict[str, str] = {}
+    for p, shown in _files(base, "workspace-tools", problems):
+        docs, errs = _documents(p, shown, ("WorkspaceTool",))
+        problems += errs
+        for d in docs:
+            assert isinstance(d, WorkspaceTool)
+            if (first := tool_names.get(d.metadata.name)) is not None:
+                problems.append(Problem(shown, path(WorkspaceTool, "metadata.name"), f"{d.metadata.name!r} is already a WorkspaceTool in {first} [name-once]"))
+            elif d.key in tools:
+                problems.append(Problem(shown, path(WorkspaceTool, "pin.tool"), f"{d.key!r} is already pinned by {tools[d.key].metadata.name!r}: one version of a tool [tool-once]"))
+            else:
+                tool_names[d.metadata.name], tools[d.key] = shown, d
+
     if problems:
         raise TreeError(problems)
     git = brokers["GitBroker"][1] if "GitBroker" in brokers else None
     assert git is None or isinstance(git, GitBroker)
-    return Tree(git, repos)
+    return Tree(git, repos, tools)

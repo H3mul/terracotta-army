@@ -127,7 +127,7 @@ Docker and other container runtimes are not available in this workspace:
 do not look for a socket or try to start a daemon. If a project needs containers to build or test,
 tell the user which step needs them.
 
-Check what applies with `ws tool detect`. The vetted tools (`kubeseal`, `kubectl`, `flux2`, `python`, `node`, `uv`, `ruff`, `pyright`) are listed by `ws tool list` and installed with `ws tool install`; anything else is not installed by you: say what you need and why. Installing tool versions may ask the user for approval;
+Check what applies with `ws tool detect`. The vetted tools (`kubeseal`, `kubectl`, `flux2`, `python`, `node`, `uv`, `ruff`, `pyright`) are listed by `ws tool list` and installed with `ws tool install`; anything else is not installed by you: ask for it with `ws tool request TOOL --version V --why TEXT` (a policy pull request; a human approves it by merging, then `ws tool sync` installs it), and carry on with what does not need it. Installing tool versions may ask the user for approval;
 wait for the answer.
 
 ## Working style

@@ -212,3 +212,11 @@ The deterministic `spec-merge` workflow merges guarded spec PRs with a fine-grai
 **CI-merged repos.** Give the spec repo a `GitRepo` document with push enabled and `notify: {events: [pr_merged, pr_stalled]}` (no `pr_open`). Then `ws pr open` posts no "ready for review" notice for it; the broker watches the PR every 60 s and posts one chat notice only if the outcome is `needs-human`, `failed` or closed unmerged, or when the PR has no outcome after the watch window (`pr_stalled`). `ws pr status --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`.
 
 **A PR that waits.** The newest `spec-merge:` comment names the rule (`needs-human: path-outside`, `size`, ...; the list is `RULES` in `tools/spec_guard.py`) and the PR has the `needs-human` label. Review it as any PR; merge it yourself or close it.
+
+## Workspace tools (WorkspaceTool documents)
+
+The image ships a vetted tool list (`workspace/etc/mise.toml`). Anything else is requested by the agent with `ws tool request` (a pull request to the policy repo that adds `policy/workspace-tools/<name>.yaml`) and approved by merging it. The policy release carries it; the broker serves the list at `GET /v1/workspace-tools`; `ws tool sync` (the supervisor runs it every 6 hours) pins and installs each tool with its checksums, without npm lifecycle scripts or pipx source builds. A removed document removes the pin; installed files stay until `mise prune`.
+
+- Set `WS_POLICY_REPO=<owner>/<policy repo>` in the Sandbox env so `ws tool request` knows where to file the request, and make that repo a member with push enabled (a `GitRepo` document) so the gate opens the pull request.
+- Backends are `aqua`, `github` (needs `sha256` per platform), `npm` and `pipx`; versions are exact. Review a request as you would a dependency bump: who publishes the tool, what it runs, whether the version exists. The policy CI installs the tool once on a runner to prove the pin resolves.
+

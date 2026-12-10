@@ -887,7 +887,7 @@ def keys_list(args: list[str]) -> int:
 # ---- tool: the vetted seed list (route a of ta-workspace-pod 6.14); detect, run and bootstrap are ws-tool's ----
 
 SEED = pathlib.Path(os.environ.get("WS_TOOL_SEED", "/etc/mise/config.toml"))
-HINT = "ws: that tool is not on the vetted list (`ws tool list`). A tool outside it needs the operator: say what you need and why (`ws tool request` will file the policy request once it exists)."
+HINT = "ws: that tool is on no list (`ws tool list`). Ask for it with `ws tool request TOOL --version V --why TEXT`; a human approves it by merging the policy pull request."
 
 
 def seed_tools() -> dict[str, str]:
@@ -896,6 +896,77 @@ def seed_tools() -> dict[str, str]:
         return {str(k): str(v) for k, v in tomllib.loads(SEED.read_text()).get("tools", {}).items()}
     except (OSError, ValueError):
         return {}
+
+
+POLICY_CONF = pathlib.Path(os.environ.get("WS_TOOL_POLICY_CONF", pathlib.Path.home() / ".config/mise/conf.d/policy-workspace-tools.toml"))
+_TOOL_NAME = {"aqua": r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*", "github": r"[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*",
+              "npm": r"(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*", "pipx": r"[A-Za-z0-9][A-Za-z0-9._-]*"}
+_VERSION = re.compile(r"[0-9][0-9A-Za-z._+-]{0,63}")
+_PLATFORM, _SHA256 = re.compile(r"(?:linux|macos|windows)-(?:x64|arm64)"), re.compile(r"[0-9a-f]{64}")
+
+
+def tool_ok(t: object) -> bool:
+    """The broker's answer is checked again here before it becomes a config file: same grammar as the policy's WorkspaceTool (ta-policy-tree T13)."""
+    try:
+        backend, name = str(t["spec"]).split(":", 1)  # type: ignore[index]
+        sums = t["sha256"]  # type: ignore[index]
+        return (backend in _TOOL_NAME and re.fullmatch(_TOOL_NAME[backend], name) is not None and _VERSION.fullmatch(str(t["version"])) is not None  # type: ignore[index]
+                and not re.search(r"(?:^|\.)[xX*](?:$|\.)", str(t["version"])) and isinstance(sums, dict)  # type: ignore[index]
+                and all(_PLATFORM.fullmatch(p) and isinstance(h, str) and _SHA256.fullmatch(h) for p, h in sums.items())
+                and bool(sums) == (backend == "github") and re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,62}", str(t["name"])) is not None)  # type: ignore[index]
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def render_tools(tools: list[dict]) -> str:
+    """The mise config for the approved tools. A copy of `terracotta_general.policy_tree.tools.mise_toml` (a test keeps them identical)."""
+    lines = ["# Generated from the policy's WorkspaceTool documents by `ws tool sync`; do not edit.", ""]
+    plain = [t for t in tools if not t["spec"].startswith("github:")]
+    gh = [t for t in tools if t["spec"].startswith("github:")]
+    if plain:
+        lines.append("[tools]")
+        lines += [f"{json.dumps(t['spec'])} = {json.dumps(t['version'])}" for t in sorted(plain, key=lambda t: t["spec"])]
+        lines.append("")
+    for t in sorted(gh, key=lambda t: t["spec"]):
+        sums = ", ".join(f"{p} = {{ checksum = {json.dumps('sha256:' + h)} }}" for p, h in sorted(t["sha256"].items()))
+        lines += [f"[tools.{json.dumps(t['spec'])}]", f"version = {json.dumps(t['version'])}", f"platforms = {{ {sums} }}", ""]
+    return "\n".join(lines)
+
+
+def policy_tools() -> list[dict] | None:
+    """The approved extra tools from the broker, checked; None when the broker cannot say (older broker, down, stopped)."""
+    code, out = broker_post("/v1/workspace-tools", None)
+    if code != 200 or not isinstance(out.get("tools"), list):
+        return None
+    good = [t for t in out["tools"] if tool_ok(t)]
+    if len(good) != len(out["tools"]):
+        print(f"ws: ignored {len(out['tools']) - len(good)} malformed entry(ies) in the broker's tool list", file=sys.stderr)
+    return good
+
+
+# npm lifecycle scripts and pipx source builds run code at install time: a policy-approved tool is a pinned artifact, not a build
+INSTALL_ENV = {"NPM_CONFIG_IGNORE_SCRIPTS": "true", "PIP_ONLY_BINARY": ":all:"}
+
+
+def tool_sync(args: list[str]) -> int:
+    f, rest = parse(args, {"--no-install": False})
+    if f is None or rest:
+        return usage_error("tool sync")
+    tools = policy_tools()
+    if tools is None:
+        print("ws: the broker did not give a tool list (older broker, unreachable or stopped); the previous tools stay as they are", file=sys.stderr)
+        return 1
+    if tools:
+        POLICY_CONF.parent.mkdir(parents=True, exist_ok=True)
+        tmp = POLICY_CONF.with_suffix(".tmp")
+        tmp.write_text(render_tools(tools))
+        os.replace(tmp, POLICY_CONF)
+    elif POLICY_CONF.exists():
+        POLICY_CONF.unlink()  # a removed document removes the pin; installed files stay until `mise prune`
+    print(f"ws: {len(tools)} approved tool(s): {', '.join(t['name'] for t in tools) or 'none'}")
+    if not tools or "--no-install" in f:
+        return 0
+    return subprocess.run(["mise", "install", *[t["spec"] for t in tools]], env={**os.environ, **INSTALL_ENV}, check=False).returncode
 
 
 def tool_delegate(verb: str):
@@ -909,7 +980,8 @@ def tool_list(args: list[str]) -> int:
     if args:
         return usage_error("tool list")
     tools = seed_tools()
-    if not tools:
+    extra = policy_tools() or []
+    if not tools and not extra:
         print(f"ws: no vetted tool list at {SEED}", file=sys.stderr)
         return 1
     try:
@@ -918,23 +990,77 @@ def tool_list(args: list[str]) -> int:
     except (OSError, ValueError, AttributeError):
         have = {}
     for name, ver in sorted(tools.items()):
-        print(f"{name:24} {ver:12} {'installed' if have.get(name) else 'not installed'}")
+        print(f"{name:32} {ver:12} {'installed' if have.get(name) else 'not installed':14} vetted")
+    for t in extra:
+        print(f"{t['spec']:32} {t['version']:12} {'installed' if have.get(t['spec']) else 'not installed':14} approved by policy ({t['name']})")
     return 0
 
 
 def tool_install(args: list[str]) -> int:
     tools = seed_tools()
+    extra = {t["name"]: t for t in policy_tools() or []}
     want = args or sorted(tools)
-    if any(t not in tools for t in want):
+    if any(t not in tools and t not in extra for t in want):
         print(HINT, file=sys.stderr)
         return 3
-    return subprocess.run(["mise", "install", *want], check=False).returncode
+    rc = 0
+    if any(t in extra for t in want):
+        rc = tool_sync(["--no-install"])  # the config for approved tools must be current before mise reads it
+    specs = [extra[t]["spec"] if t in extra else t for t in want]
+    return rc or subprocess.run(["mise", "install", *specs], env={**os.environ, **INSTALL_ENV}, check=False).returncode
 
 
 def tool_request(args: list[str]) -> int:
-    print("ws: `ws tool request` is not available yet (planned: a policy pull request for a WorkspaceTool). "
-          "For now tell the user which tool and version you need, and why.", file=sys.stderr)
-    return 3
+    """File a policy pull request for a tool the vetted list lacks: one WorkspaceTool document in the policy repo's checkout."""
+    f, rest = parse(args, {"--version": True, "--why": True, "--backend": True, "--name": True, "--project": True, "--sha256": True})
+    if f is None or len(rest) != 1 or "--version" not in f or "--why" not in f:
+        return usage_error("tool request")
+    backend, tool, version = f.get("--backend", "aqua"), rest[0], f["--version"]
+    sums: dict[str, str] = {}
+    for item in filter(None, f.get("--sha256", "").split(",")):
+        plat, _, h = item.partition("=")
+        sums[plat] = h
+    name = f.get("--name") or tool.rsplit("/", 1)[-1].lower().lstrip("@")
+    spec = {"spec": f"{backend}:{tool}", "version": version, "sha256": sums, "name": name}
+    if not tool_ok(spec):
+        print("ws: that is not a request the policy would accept: --backend aqua|github|npm|pipx; TOOL is owner/repo (aqua, github) or a package name "
+              "(npm, pipx); --version one exact version; --sha256 linux-x64=HEX[,...] (64 lowercase hex digits) for github and for no other backend; "
+              "--name lowercase letters, digits, . _ -", file=sys.stderr)
+        return 2
+    repo = os.environ.get("WS_POLICY_REPO", "")
+    if not REPO.fullmatch(repo):
+        print("ws: WS_POLICY_REPO (owner/name of the policy repo) is not set in this workspace; tell the user which tool you need and why", file=sys.stderr)
+        return 1
+    d = ROOT / "dev" / repo.split("/", 1)[1]
+    if not (d / ".git").exists() and clone(repo, None):
+        return 1
+    rc = start_branch(d, f"ta/workspace-tool-{name}")
+    if rc:
+        return rc
+    why = re.sub(r"\s+", " ", f["--why"]).strip()[:400]
+    try:
+        ref = (d / "ENGINE_REF").read_text().strip()
+    except OSError:
+        ref = "main"
+    ann = {"why": why, "requested-by": "workspace-agent", **({"project": f["--project"][:63]} if f.get("--project") else {})}
+    lines = [f"# yaml-language-server: $schema=https://raw.githubusercontent.com/H3mul/terracotta-army/{ref}/schema/workspace-tool.schema.json",
+             "schema: 1", "kind: WorkspaceTool", "metadata:", f"  name: {name}", "  annotations:",
+             *[f"    {k}: {json.dumps(v)}" for k, v in ann.items()],
+             "pin:", f"  backend: {backend}", f"  tool: {json.dumps(tool)}", f"  version: {json.dumps(version)}",  # json quoting keeps `1.2` a string
+             *(["  sha256:", *[f"    {p}: {json.dumps(h)}" for p, h in sorted(sums.items())]] if sums else [])]
+    text = "\n".join(lines) + "\n"
+    out = d / "policy" / "workspace-tools" / f"{name}.yaml"
+    if out.exists():
+        print(f"ws: {out.relative_to(d)} already exists in the policy checkout; if the tool is already approved, run `ws tool sync`", file=sys.stderr)
+        return 1
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(text)
+    git(str(d), "add", str(out.relative_to(d)))
+    if git(str(d), "commit", "-q", "-m", f"policy: workspace tool {name} {version}", check=False).returncode:
+        print("ws: could not commit the request", file=sys.stderr)
+        return 1
+    return pr_open(f"policy: workspace tool {name} {version}", f"Requested by a workspace agent.\n\n- tool: `{backend}:{tool}` at `{version}`\n- why: {why}\n\n"
+                   "The policy CI validates the document and installs the pinned tool. A human reviews and merges; the workspace picks it up with `ws tool sync`.", None, str(d))
 
 
 # ---- the table: resource -> verb -> (handler, usage, what it does, example, what it changes, exit codes) ----
@@ -977,13 +1103,14 @@ RESOURCES: dict[str, tuple[str, str, str, dict]] = {
         "refresh": V(keys_refresh, "ws keys refresh", "Fetch the SSH keys of WS_GITHUB_USERS from GitHub now (the supervisor does it every 6 hours). A failure keeps the previous keys.", "ws keys refresh", "the GitHub keys file sshd reads"),
         "list": V(keys_list, "ws keys list", "Fingerprints of the keys sshd accepts.", "ws keys list", "nothing"),
     }),
-    "tool": ("Project toolchains and the vetted tool list (mise).", "WS_TOOL_SEED", "repo", {
+    "tool": ("Project toolchains, the vetted tool list and policy-approved tools (mise).", "WS_TOOL_SEED, WS_TOOL_POLICY_CONF, WS_POLICY_REPO, TG_BROKER", "repo", {
         "detect": V(tool_delegate("detect"), "ws tool detect [-C DIR]", "Which toolchain the project declares and the command prefix.", "ws tool detect", "nothing", "0 ok, 3 declared toolchain not available"),
         "run": V(tool_delegate("run"), "ws tool run [-C DIR] -- CMD...", "Run CMD inside the project's toolchain, no TTY or shell activation needed.", "ws tool run -- pytest -q", "whatever CMD does", "CMD's own, 3 toolchain not available"),
         "bootstrap": V(tool_delegate("bootstrap"), "ws tool bootstrap [-C DIR]", "Write a minimal mise.toml from the project's manifests (only when none is declared), kept out of git.", "ws tool bootstrap", "one untracked mise.toml"),
-        "list": V(tool_list, "ws tool list", "The vetted tools with their pinned version and whether they are installed.", "ws tool list", "nothing"),
-        "install": V(tool_install, "ws tool install [TOOL...]", "Install vetted tools (all of them without arguments) at their pinned versions into the home volume. A tool not on the list is refused.", "ws tool install kubeseal", "files under the home volume's mise data", "0 ok, 1 install failed, 3 not on the vetted list"),
-        "request": V(tool_request, "ws tool request TOOL --version V --why TEXT", "Reserved: will file a policy pull request for a tool that is not on the vetted list. Not available yet.", "ws tool request shellcheck --version 0.10.0 --why 'lint scripts'", "nothing", "3 not available yet"),
+        "list": V(tool_list, "ws tool list", "The vetted tools and the policy-approved ones, with their pinned version and whether they are installed.", "ws tool list", "nothing"),
+        "install": V(tool_install, "ws tool install [NAME...]", "Install vetted tools (all of them without arguments) or policy-approved ones by name, at their pinned versions, into the home volume. A tool on neither list is refused.", "ws tool install kubeseal", "files under the home volume's mise data", "0 ok, 1 install failed, 3 on no list"),
+        "sync": V(tool_sync, "ws tool sync [--no-install]", "Fetch the tools the policy approved (WorkspaceTool documents) from the broker, write their pins to the mise config and install them. Verified checksums and no install scripts; a removed approval removes the pin. The supervisor runs it every 6 hours.", "ws tool sync", "~/.config/mise/conf.d/policy-workspace-tools.toml and the mise data under the home volume", "0 ok, 1 the broker gave no list or an install failed"),
+        "request": V(tool_request, "ws tool request TOOL --version V --why TEXT [--backend aqua|github|npm|pipx] [--name N] [--project P] [--sha256 linux-x64=HEX,...]", "Ask for a tool the vetted list lacks: writes a WorkspaceTool document in the policy repo's checkout (WS_POLICY_REPO) on a ta/ branch and opens the pull request through the gate. A human merges it; then `ws tool sync` installs it. Exact versions only; the github backend needs checksums.", "ws tool request koalaman/shellcheck --version 0.10.0 --why 'lint the supervisor scripts'", "one branch, one new file and one pull request in the policy repo; never merges", "0 opened, 1 failed, 2 not a request the policy accepts"),
     }),
 }
 ALIASES = {  # old spelling -> new, kept for one release

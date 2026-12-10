@@ -198,8 +198,7 @@ def test_tool_list_and_the_vetted_list_gate(rig, tmp_path):
     out = rig.ws("tool", "list").stdout
     assert "kubeseal" in out and "0.41.2" in out
     r = rig.ws("tool", "install", "shellcheck")
-    assert r.returncode == 3 and "not on the vetted list" in r.stderr
-    assert rig.ws("tool", "request", "x", "--version", "1", "--why", "y").returncode == 3
+    assert r.returncode == 3 and "on no list" in r.stderr
 
 
 def test_the_command_reference_is_generated_from_the_table():
@@ -213,3 +212,116 @@ def test_ws_tool_hands_over_to_ws_tool(rig, tmp_path):
     rig.env["PATH"] = f"{BIN}:{rig.env['PATH']}"
     r = rig.ws("tool", "detect", "-C", str(tmp_path / "proj"))
     assert r.returncode == 0 and "mise" in r.stdout
+
+
+# ---- WorkspaceTool: sync, install and request (ta-policy-tree 14.3) ----
+
+import http.server
+import threading
+
+import yaml
+
+GH = {"name": "shellcheck", "spec": "github:koalaman/shellcheck", "version": "0.10.0", "sha256": {"linux-x64": "a" * 64}}
+AQ = {"name": "kubeseal", "spec": "aqua:bitnami-labs/sealed-secrets", "version": "0.41.2", "sha256": {}}
+SERVED: dict = {"code": 200, "body": {"policy": "v1", "tools": [AQ, GH]}}
+
+
+class FakeBroker(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        data = json.dumps(SERVED["body"]).encode()
+        self.send_response(SERVED["code"])
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *_):
+        pass
+
+
+@pytest.fixture
+def broker(rig, tmp_path):
+    srv = http.server.HTTPServer(("127.0.0.1", 0), FakeBroker)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    (tmp_path / "token").write_text("t")
+    (tmp_path / "contract").write_text("1")
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "mise").write_text(f'#!/bin/sh\necho "$@" >> {tmp_path}/mise.calls\necho "$NPM_CONFIG_IGNORE_SCRIPTS $PIP_ONLY_BINARY" >> {tmp_path}/mise.env\n')
+    (bin_ / "mise").chmod(0o755)
+    rig.env.update(TG_BROKER=f"http://127.0.0.1:{srv.server_port}", TG_TOKEN_FILE=str(tmp_path / "token"), TG_CONTRACT_FILE=str(tmp_path / "contract"),
+                   WS_TOOL_POLICY_CONF=str(tmp_path / "conf.toml"), PATH=f"{bin_}:{BIN}:{rig.env['PATH']}", WS_TOOL_SEED=str(tmp_path / "none.toml"))
+    SERVED.update(code=200, body={"policy": "v1", "tools": [AQ, GH]})
+    yield rig
+    srv.shutdown()
+
+
+def test_sync_writes_pins_with_checksums_and_installs_without_scripts(broker, tmp_path):
+    r = broker.ws("tool", "sync")
+    assert r.returncode == 0, r.stderr
+    conf = (tmp_path / "conf.toml").read_text()
+    assert '"aqua:bitnami-labs/sealed-secrets" = "0.41.2"' in conf and 'checksum = "sha256:' + "a" * 64 in conf
+    assert "aqua:bitnami-labs/sealed-secrets github:koalaman/shellcheck" in (tmp_path / "mise.calls").read_text()
+    assert (tmp_path / "mise.env").read_text().strip() == "true :all:"  # no npm lifecycle scripts, no pipx source builds
+
+
+def test_sync_removes_the_pin_when_the_approval_goes_and_keeps_it_when_the_broker_is_silent(broker, tmp_path):
+    broker.ws("tool", "sync", "--no-install")
+    SERVED["code"] = 503
+    assert broker.ws("tool", "sync").returncode == 1
+    assert (tmp_path / "conf.toml").exists()                      # an outage never drops tools
+    SERVED.update(code=200, body={"policy": "v2", "tools": []})
+    assert broker.ws("tool", "sync").returncode == 0
+    assert not (tmp_path / "conf.toml").exists()
+
+
+def test_sync_ignores_a_malformed_entry(broker, tmp_path):
+    SERVED["body"] = {"policy": "v", "tools": [GH, {**AQ, "spec": "asdf:x/y"}, {**AQ, "version": "latest"}, {**AQ, "spec": "npm:$(id)"}]}
+    r = broker.ws("tool", "sync", "--no-install")
+    assert r.returncode == 0 and "ignored 3 malformed" in r.stderr
+    assert "asdf" not in (tmp_path / "conf.toml").read_text() and "$(id)" not in (tmp_path / "conf.toml").read_text()
+
+
+def test_the_renderer_is_the_engines(tmp_path):
+    from terracotta_general.policy_tree.tools import mise_toml
+    ws = load()
+    for tools in ([], [AQ], [GH], [AQ, GH, {**AQ, "spec": "npm:pyright", "version": "1.1.414"}]):
+        assert ws.render_tools(tools) == mise_toml(tools)
+
+
+def test_install_takes_a_policy_name_and_refuses_an_unknown_one(broker, tmp_path):
+    r = broker.ws("tool", "install", "shellcheck")
+    assert r.returncode == 0, r.stderr
+    assert "github:koalaman/shellcheck" in (tmp_path / "mise.calls").read_text() and (tmp_path / "conf.toml").exists()
+    r = broker.ws("tool", "install", "nonsense")
+    assert r.returncode == 3 and "ws tool request" in r.stderr
+
+
+def policy_checkout(rig):
+    bare, _ = rig.upstream("ta-policy", {"ENGINE_REF": "v0.2.5\n", "policy/repos/.gitkeep": ""})
+    sh("git", "clone", "-q", str(bare), str(rig.root / "dev" / "ta-policy"), env=rig.env)
+    rig.env["WS_POLICY_REPO"] = "octo/ta-policy"
+    return rig.root / "dev" / "ta-policy"
+
+
+def test_request_writes_a_valid_workspace_tool_document_on_a_branch(broker):
+    from terracotta_general.policy_tree.models import WorkspaceTool
+    d = policy_checkout(broker)
+    r = broker.ws("tool", "request", "koalaman/shellcheck", "--version", "0.10", "--why", "lint\nthe supervisor scripts", "--project", "terracotta-army")
+    assert broker.git(d, "symbolic-ref", "--short", "HEAD").strip() == "ta/workspace-tool-shellcheck", r.stderr
+    text = (d / "policy/workspace-tools/shellcheck.yaml").read_text()
+    assert text.startswith("# yaml-language-server: $schema=https://raw.githubusercontent.com/H3mul/terracotta-army/v0.2.5/schema/workspace-tool.schema.json")
+    doc = yaml.safe_load(text)
+    assert doc["pin"]["version"] == "0.10" and doc["metadata"]["annotations"]["why"] == "lint the supervisor scripts"  # a string, not the float 0.1
+    WorkspaceTool.model_validate(doc)
+    assert broker.git(d, "log", "-1", "--format=%s").strip() == "policy: workspace tool shellcheck 0.10"
+
+
+def test_request_refuses_what_the_policy_would_refuse_and_asks_for_the_repo(broker):
+    policy_checkout(broker)
+    for bad in (["koalaman/shellcheck", "--version", "latest", "--why", "x"], ["shellcheck", "--version", "1", "--why", "x"],
+                ["a/b", "--backend", "github", "--version", "1", "--why", "x"], ["a/b", "--backend", "asdf", "--version", "1", "--why", "x"]):
+        r = broker.ws("tool", "request", *bad)
+        assert r.returncode == 2 and "not a request the policy would accept" in r.stderr, bad
+    broker.env.pop("WS_POLICY_REPO")
+    r = broker.ws("tool", "request", "koalaman/shellcheck", "--version", "0.10.0", "--why", "x")
+    assert r.returncode == 1 and "WS_POLICY_REPO" in r.stderr

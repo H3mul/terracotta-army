@@ -186,6 +186,17 @@ def sandbox_app(b: Broker) -> Starlette:
             return JSONResponse({"eligible": False, "reason": Eligibility.NOT_LISTED if d.code is Code.NOT_LISTED else Eligibility.DENIED})
         return handler
 
+    async def workspace_tools(request: Request) -> JSONResponse:
+        """Read-only: the extra tools the workspace may install, from the active policy (WorkspaceTool documents): mise spec, exact
+        version and checksums. The workspace pins exactly these; there is nothing to ask for here (ta-policy-tree T13)."""
+        who = await authenticate(b, request)
+        if isinstance(who, JSONResponse):
+            return who
+        if b.life and b.life.stopped:
+            return JSONResponse({"hint": "the broker is stopped"}, status_code=403)
+        pol = b.policy()
+        return JSONResponse({"policy": pol.version(), "tools": pol.workspace_tools()})
+
     async def notify(request: Request) -> JSONResponse:
         """The agent says a pull request is ready; the broker checks it and has the controller post the link."""
         who = await authenticate(b, request)
@@ -223,6 +234,7 @@ def sandbox_app(b: Broker) -> Starlette:
     return Starlette(routes=[
         Route("/healthz", healthz),
         Route("/v1/pr-status", pr_status),
+        Route("/v1/workspace-tools", workspace_tools),
         Route("/v1/credential", credential, methods=["POST"]),
         Route("/v1/notify", notify, methods=["POST"]),
         Route("/v1/status", status),

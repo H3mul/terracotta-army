@@ -196,9 +196,20 @@ def pull_spec() -> None:
         log(f"spec checkout not pulled ({e.__class__.__name__})")
 
 
+def sync_tools() -> None:
+    """Apply the policy's approved extra tools (WorkspaceTool documents) beside the home sync. Non-fatal: an older broker or an outage leaves the tools as they are."""
+    try:
+        r = subprocess.run(["ws", "tool", "sync"], capture_output=True, text=True, timeout=900, check=False)
+        if r.returncode:
+            log(f"workspace tools not synced: {(r.stderr or r.stdout).strip()[-200:]}")
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"workspace tools not synced ({e.__class__.__name__})")
+
+
 def keep_home_fresh() -> None:
     while True:
         pull_spec()
+        sync_tools()
         try:
             home_sync()
             home_status.update(ok=True, ts=time.time(), error=None)

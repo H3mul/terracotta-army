@@ -196,7 +196,7 @@ Fingerprints of the keys sshd accepts.
 
 ## ws tool
 
-Project toolchains and the vetted tool list (mise). Reads: WS_TOOL_SEED.
+Project toolchains, the vetted tool list and policy-approved tools (mise). Reads: WS_TOOL_SEED, WS_TOOL_POLICY_CONF, WS_POLICY_REPO, TG_BROKER.
 
 ### `ws tool detect [-C DIR]`
 
@@ -224,27 +224,35 @@ Write a minimal mise.toml from the project's manifests (only when none is declar
 
 ### `ws tool list`
 
-The vetted tools with their pinned version and whether they are installed.
+The vetted tools and the policy-approved ones, with their pinned version and whether they are installed.
 
 - example: `ws tool list`
 - changes: nothing
 - exit: 0 ok, 1 failed, 2 bad usage
 
-### `ws tool install [TOOL...]`
+### `ws tool install [NAME...]`
 
-Install vetted tools (all of them without arguments) at their pinned versions into the home volume. A tool not on the list is refused.
+Install vetted tools (all of them without arguments) or policy-approved ones by name, at their pinned versions, into the home volume. A tool on neither list is refused.
 
 - example: `ws tool install kubeseal`
 - changes: files under the home volume's mise data
-- exit: 0 ok, 1 install failed, 3 not on the vetted list
+- exit: 0 ok, 1 install failed, 3 on no list
 
-### `ws tool request TOOL --version V --why TEXT`
+### `ws tool sync [--no-install]`
 
-Reserved: will file a policy pull request for a tool that is not on the vetted list. Not available yet.
+Fetch the tools the policy approved (WorkspaceTool documents) from the broker, write their pins to the mise config and install them. Verified checksums and no install scripts; a removed approval removes the pin. The supervisor runs it every 6 hours.
 
-- example: `ws tool request shellcheck --version 0.10.0 --why 'lint scripts'`
-- changes: nothing
-- exit: 3 not available yet
+- example: `ws tool sync`
+- changes: ~/.config/mise/conf.d/policy-workspace-tools.toml and the mise data under the home volume
+- exit: 0 ok, 1 the broker gave no list or an install failed
+
+### `ws tool request TOOL --version V --why TEXT [--backend aqua|github|npm|pipx] [--name N] [--project P] [--sha256 linux-x64=HEX,...]`
+
+Ask for a tool the vetted list lacks: writes a WorkspaceTool document in the policy repo's checkout (WS_POLICY_REPO) on a ta/ branch and opens the pull request through the gate. A human merges it; then `ws tool sync` installs it. Exact versions only; the github backend needs checksums.
+
+- example: `ws tool request koalaman/shellcheck --version 0.10.0 --why 'lint the supervisor scripts'`
+- changes: one branch, one new file and one pull request in the policy repo; never merges
+- exit: 0 opened, 1 failed, 2 not a request the policy accepts
 
 ## ws status
 

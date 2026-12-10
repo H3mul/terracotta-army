@@ -91,6 +91,30 @@ paths:
                   rule: { type: string }
         "400": { description: Bad repo or number }
         "403": { description: Not a ta/** pull request on an eligible repo, or the broker is stopped }
+  /v1/workspace-tools:
+    get:
+      summary: Sandbox, read-only. The extra tools the workspace may install (WorkspaceTool policy documents), each as a mise spec with an exact version and checksums (ta-policy-tree T13)
+      responses:
+        "200":
+          description: "`tools` is empty when no WorkspaceTool document exists; `policy` is the active policy version or null"
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [policy, tools]
+                properties:
+                  policy: { type: [string, "null"] }
+                  tools:
+                    type: array
+                    items:
+                      type: object
+                      required: [name, spec, version, sha256]
+                      properties:
+                        name: { type: string }
+                        spec: { type: string, example: "aqua:koalaman/shellcheck" }
+                        version: { type: string }
+                        sha256: { type: object, additionalProperties: { type: string } }
+        "403": { description: Caller is not a sandbox identity, or the broker is stopped }
   /v1/status:
     get:
       summary: Grants visible to this caller

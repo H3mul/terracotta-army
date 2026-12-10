@@ -10,6 +10,7 @@ from terracotta_general.policy_tree.models import (
     KINDS,
     GitBroker,
     GitRepo,
+    WorkspaceTool,
     key_paths,
     overlay,
     vocabulary,
@@ -31,14 +32,16 @@ REPO_FULL = {
                         "limits": {"per_repo_per_day": 3}}},
     "notify": {"channel": "c", "events": []},
 }
-MODELS = {"GitBroker": (GitBroker, BROKER_FULL), "GitRepo": (GitRepo, REPO_FULL)}
+TOOL_FULL = {"schema": 1, "kind": "WorkspaceTool", "metadata": META,
+             "pin": {"backend": "github", "tool": "koalaman/shellcheck", "version": "0.10.0", "sha256": {"linux-x64": "a" * 64}}}
+MODELS = {"GitBroker": (GitBroker, BROKER_FULL), "GitRepo": (GitRepo, REPO_FULL), "WorkspaceTool": (WorkspaceTool, TOOL_FULL)}
 
 
 def flatten(d: dict, prefix: str = "") -> set[str]:
     out: set[str] = set()
     for k, v in d.items():
         out.add(prefix + k)
-        if isinstance(v, dict) and k != "annotations":  # annotation keys are data, not schema
+        if isinstance(v, dict) and k not in ("annotations", "sha256"):  # annotation and platform keys are data, not schema
             out |= flatten(v, prefix + k + ".")
     return out
 
