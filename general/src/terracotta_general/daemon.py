@@ -26,8 +26,6 @@ from terracotta_general.ledger import Ledger
 from terracotta_general.lifecycle import Lifecycle
 from terracotta_general.notices import Notices
 from terracotta_general.policy_tree.fetch import release_getter
-from terracotta_general.policy_tree.models import GitBroker as BrokerDoc
-from terracotta_general.policy_tree.models import path
 from terracotta_general.policy_tree.policyset import PolicySet
 from terracotta_general.policy_tree.source import GitHubReleaseApi, PolicySource
 from terracotta_general.reads import ReadTokens

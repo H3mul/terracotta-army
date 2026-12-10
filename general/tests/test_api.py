@@ -81,9 +81,9 @@ def test_the_admin_app_settings_are_gone():
 
 
 def test_a_tree_with_github_apps_is_refused_and_names_the_env_var():
+    from factory import BROKER
     from pydantic import ValidationError
 
     from terracotta_general.policy_tree.models import GitBroker
-    from factory import BROKER
     with pytest.raises(ValidationError, match="TG_GITHUB_APP_READER_CLIENT_ID"):
         GitBroker.model_validate({**BROKER, "github_apps": {"reader": {"client_id": "x"}}})

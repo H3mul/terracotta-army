@@ -24,7 +24,6 @@ from terracotta_general.gate.receive import MAX_PUSH, Receive, install_hooks
 from terracotta_general.gate.upstream import Upstream
 from terracotta_general.github import App, check_key, normalize_pem
 from terracotta_general.policy_tree.fetch import release_getter
-from terracotta_general.policy_tree.models import GitBroker, path
 from terracotta_general.policy_tree.policyset import PolicySet
 from terracotta_general.policy_tree.source import GitHubReleaseApi, PolicySource
 
