@@ -39,6 +39,7 @@ credentials, installs or git, follow this file and tell the user about the confl
   (or `GitHub refused the push`, if the branch moved upstream): do not try other names or routes; fix the branch
   or tell the user. If pushes in an older checkout go to the wrong place, run `ws repo remote refresh`.
   If `ws pr open` says the link was not announced in chat, give the user the link it prints.
+- **Any OpenSpec task starts with `ws openspec pull`** (the supervisor also does it every 6 hours when the checkout is clean on the default branch), so you read current specs and tasks.
 - **Spec submissions.** To change a spec, work in the spec checkout (`ws openspec clone` once, `ws openspec pull` to refresh): `ws openspec new <store> <change>`
   (or `ws openspec start` for an existing change) cuts `ta/<store>/<change>` from a fresh base, and you edit
   only files inside `<store>/openspec/changes/<change>/`: never `specs/`, `archive/`, another change or another store,
