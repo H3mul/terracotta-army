@@ -12,7 +12,7 @@ ARG CHEZMOI_VERSION=2.74.2
 ARG CHEZMOI_SHA256=5f2024119a1860f18f2243b892dd43a79f0fefe2ebef9786ee143f4d5fd69ccb
 # amd64 only for now (the homelab nodes); add the arm64 checksums to build for arm.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        git ca-certificates python3 curl openssh-server openssh-client tini xz-utils jq \
+        git ca-certificates python3 curl openssh-server openssh-client tini tmux xz-utils jq \
     && rm -rf /var/lib/apt/lists/* \
     && curl -fsSL -o /tmp/node.tar.xz https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz \
     && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
@@ -55,6 +55,7 @@ RUN mkdir -p /usr/local/lib/ws-guard \
     && for n in apt apt-get dpkg sudo pip pip3 npm; do ln -s /usr/local/bin/ws-guard /usr/local/lib/ws-guard/$n; done
 ENV PATH=/usr/local/lib/ws-guard:/home/agent/.local/share/mise/shims:$PATH
 COPY workspace/etc/gitconfig /etc/gitconfig
+COPY workspace/etc/mise.toml /etc/mise/config.toml
 COPY workspace/etc/hooks/ /etc/terracotta-workspace/hooks/
 COPY workspace/ssh/sshd_config /etc/terracotta-workspace/sshd_config
 COPY contract/VERSION /usr/local/share/terracotta/CONTRACT_VERSION

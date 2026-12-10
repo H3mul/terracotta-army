@@ -83,14 +83,14 @@ Install the Pusher App on the repo by hand, in GitHub (Settings > Applications >
 
 **App setup feedback.** The broker compares the Reader's and the Pusher's real permissions (`GET /app`) and what each installation has accepted with what it will ask for, at start, hourly, and at once (once a minute at most) after a refused token mint. A mismatch shows as `APP SETUP:` lines in `status`, an `app-warning` audit record, and a chat notice, each saying what to change by hand and where: a missing permission (for example Checks, Actions or Commit statuses on the Reader when a repo's `grants.push.ci_read` is on), a permission the Pusher must never hold (Administration, Workflows, Secrets) or the Reader holding write, an installation owner who has not accepted new permissions, or a key GitHub rejects. The sandbox only ever sees the generic refusal.
 
-With `grants.push.ci_read` on for a repo, the agent runs `ws ci` to see its branch's checks and the log tail of failed ones, and fixes them on the same branch (exit codes: 0 passing, 1 failing, 3 running, 4 not readable). After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, an allowed branch) and the controller posts its link to the repo's `notify.channel`, or the default one, if `notify.events` has `pr_open`. Titles are posted as plain text only.
+With `grants.push.ci_read` on for a repo, the agent runs `ws ci status` to see its branch's checks and the log tail of failed ones, and fixes them on the same branch (exit codes: 0 passing, 1 failing, 3 running, 4 not readable). After a pull request, the agent runs `ws pr`; the broker reads that PR from GitHub (it must be open, same repo, an allowed branch) and the controller posts its link to the repo's `notify.channel`, or the default one, if `notify.events` has `pr_open`. Titles are posted as plain text only.
 
 ### The git gate (deployment)
 
 1. Run it: the `terracotta-gate` HelmRelease (homelab repo) runs `terracotta-general gate` with the Pusher key and the same policy source as the broker (`TG_POLICY_SOURCE=release` with `TG_POLICY_REPO`, or a mounted `TG_POLICY_PATH`).
    Settings: `TG_GIT_GATE_PORT` (8081), `TG_GATE_CACHE_DIR`, `TG_GATE_CACHE_MAX` (bytes, 20 GiB), `TG_GATE_REPO_MAX` (5 GiB), `TG_GATE_MAX_PUSH` (256 MiB), `TG_AUDIT_FILE`. The workspace needs `TG_GIT_GATE`, the gate base URL (default `http://terracotta-gate:8081`; the dotfiles `pushInsteadOf` rule and `ws` read it) and egress to it.
-2. Existing checkouts: `ws remote refresh` points their pushes at the gate (new `ws clone`s do it themselves).
-3. Check it: `check OWNER/REPO` over SSH shows membership; push a `ta/<topic>` branch from the workspace and open the PR with `ws pr`; a push to the default branch must come back `remote: gate: push refused by rule denied-ref`.
+2. Existing checkouts: `ws repo remote refresh` points their pushes at the gate (new `ws repo clone`s do it themselves).
+3. Check it: `check OWNER/REPO` over SSH shows membership; push a `ta/<topic>` branch from the workspace and open the PR with `ws pr open`; a push to the default branch must come back `remote: gate: push refused by rule denied-ref`.
 
 Cache: nothing to back up. Eviction is automatic (`gate-evict` in the audit log); deleting the volume costs a re-fetch per repo. The gate's audit log is its own hash chain; read it like the broker's.
 
@@ -152,7 +152,7 @@ There is no approve step: review happens in the `ta-policy` PR.
 ## 6. Day to day
 
 ```
-setup owner/repo            # checks the repo is a member, then prints the `ws clone` line for the sandbox
+setup owner/repo            # checks the repo is a member, then prints the `ws repo clone` line for the sandbox
 revoke owner/repo           # take its read token back now (the token is revoked at GitHub too; the next request mints another)
 log --since 1h              # recent events (needs the audit file)
 log --verify                # check the audit hash chain
@@ -209,6 +209,6 @@ The deterministic `spec-merge` workflow merges guarded spec PRs with a fine-grai
 
 **Dry-run first.** `spec-merge` only comments `spec-merge: dry-run: would merge (squash)` until you set the repository variable `SPEC_MERGE_LIVE` to `1` (Settings > Secrets and variables > Actions > Variables). Watch a week of dry-run comments, then flip it; set it back to anything else to stop merging at once.
 
-**CI-merged repos.** Give the spec repo a `GitRepo` document with push enabled and `notify: {events: [pr_merged, pr_stalled]}` (no `pr_open`). Then `ws pr` posts no "ready for review" notice for it; the broker watches the PR every 60 s and posts one chat notice only if the outcome is `needs-human`, `failed` or closed unmerged, or when the PR has no outcome after the watch window (`pr_stalled`). `ws pr --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`.
+**CI-merged repos.** Give the spec repo a `GitRepo` document with push enabled and `notify: {events: [pr_merged, pr_stalled]}` (no `pr_open`). Then `ws pr open` posts no "ready for review" notice for it; the broker watches the PR every 60 s and posts one chat notice only if the outcome is `needs-human`, `failed` or closed unmerged, or when the PR has no outcome after the watch window (`pr_stalled`). `ws pr status --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`.
 
 **A PR that waits.** The newest `spec-merge:` comment names the rule (`needs-human: path-outside`, `size`, ...; the list is `RULES` in `tools/spec_guard.py`) and the PR has the `needs-human` label. Review it as any PR; merge it yourself or close it.

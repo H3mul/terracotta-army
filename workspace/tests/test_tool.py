@@ -87,7 +87,7 @@ def guard(name, *args, env=None, tmp_path):
 @pytest.mark.parametrize("name", ["apt", "apt-get", "dpkg", "sudo"])
 def test_system_package_managers_are_refused_with_guidance(tmp_path, name):
     r = guard(name, "install", "x", tmp_path=tmp_path)
-    assert r.returncode == 126 and "ws-tool bootstrap" in r.stderr
+    assert r.returncode == 126 and "ws tool bootstrap" in r.stderr
 
 
 def test_pip_needs_a_virtualenv(tmp_path):

@@ -175,14 +175,14 @@ def test_07_check_reports_membership(h):
 
 
 def test_07a_real_git_clone_uses_the_helper_and_a_per_request_read_token(h):
-    r = h.sh("ws clone octo/mine && cat /workspace/dev/mine/README.md")
+    r = h.sh("ws repo clone octo/mine && cat /workspace/dev/mine/README.md")
     assert r.returncode == 0 and "octo/mine" in r.stdout, r.stderr
     r = h.sh("cd /workspace/dev/mine && git fetch origin && git ls-remote origin main")
     assert r.returncode == 0, r.stderr
 
 
 def test_07b_a_non_member_cannot_be_cloned_and_no_token_is_shown(h):
-    r = h.sh("ws clone octo/other")
+    r = h.sh("ws repo clone octo/other")
     assert r.returncode != 0 and "not readable" in r.stderr, r.stderr
     assert "ghs_" not in r.stderr and "Password" not in r.stderr  # no prompt, no token
 
@@ -222,7 +222,7 @@ def test_11_emergency_stop_and_resume(h):
              "&& git push -f http://terracotta-gate:8081/git/gate/spec HEAD:refs/heads/ta/stopped 2>&1")
     assert r.returncode != 0 and "cannot verify" in r.stdout, r.stdout  # the gate stops with the Pusher
     assert h.cred("octo/mine")[0] == 503
-    r = h.sh("ws clone octo/mine during-stop")
+    r = h.sh("ws repo clone octo/mine during-stop")
     assert r.returncode != 0 and "emergency stop" in r.stderr
     assert "EMERGENCY STOP" in h.op("status")[1]
     rc, out = h.op("resume")
@@ -267,9 +267,9 @@ def wait_for(fn, what, tries=40):
 
 def test_14_ssh_session_has_git_helper_and_broker_settings(h):
     wait_for(lambda: h.ws_ssh("true")[0] == 0, "workspace sshd")
-    rc, out = h.ws_ssh("ws clone octo/mine via-ssh && cat /workspace/dev/via-ssh/README.md")
+    rc, out = h.ws_ssh("ws repo clone octo/mine via-ssh && cat /workspace/dev/via-ssh/README.md")
     assert rc == 0 and "octo/mine" in out, out  # TG_BROKER etc. reached the SSH session
-    rc, out = h.ws_ssh("ws clone octo/secret nope")
+    rc, out = h.ws_ssh("ws repo clone octo/secret nope")
     assert rc != 0 and "not readable" in out
 
 
@@ -324,7 +324,7 @@ def test_20_agent_rules_are_in_place_and_global_installs_are_refused(h):
     assert h.ws_ssh("sh -c 'echo x >> /workspace/AGENTS.md'")[0] != 0  # the rules are not agent-editable
     for cmd in ("apt-get install -y cowsay", "sudo id", "npm install -g left-pad", "pip install requests"):
         rc, out = h.ws_ssh(cmd)
-        assert rc == 126 and "ws-tool bootstrap" in out, (cmd, out)
+        assert rc == 126 and "ws tool bootstrap" in out, (cmd, out)
 
 
 def test_21_toolchain_step_in(h):
@@ -342,18 +342,18 @@ def test_21_toolchain_step_in(h):
 
 
 def test_22_spec_store_is_cloned_registered_and_linked_to_projects(h):
-    rc, out = h.ws_ssh("ws clone octo/mine proj-before-store")
+    rc, out = h.ws_ssh("ws repo clone octo/mine proj-before-store")
     assert rc == 0 and "which is not in /workspace/openspec" in out, out  # tells the agent what to do
-    rc, out = h.ws_ssh("ws store clone octo/specs")
+    rc, out = h.ws_ssh("ws openspec clone octo/specs")
     assert rc == 0 and "registered store terracotta-army" in out, out
     rc, out = h.ws_ssh("openspec store list")
     assert "terracotta-army" in out and "/workspace/openspec/terracotta-army" in out, out
-    rc, out = h.ws_ssh("ws clone octo/mine proj-after-store")
+    rc, out = h.ws_ssh("ws repo clone octo/mine proj-after-store")
     assert rc == 0 and "spec store 'terracotta-army' linked" in out, out
-    assert h.ws_ssh("ws store sync")[1].strip() == ""  # idempotent: nothing new to register
+    assert h.ws_ssh("ws openspec sync")[1].strip() == ""  # idempotent: nothing new to register
     rc, out = h.ws_ssh("ls /home/agent/.local/share/openspec/stores/registry.yaml")  # on the home volume
     assert rc == 0
-    assert h.ws_ssh("ws store clone octo/specs")[0] != 0  # will not overwrite an existing checkout
+    assert h.ws_ssh("ws openspec clone octo/specs")[0] != 0  # will not overwrite an existing checkout
 
 
 def test_23_product_containers_run_hardened(h, env):
@@ -424,8 +424,8 @@ def test_31_ws_ci_reads_failed_checks_with_annotations_and_a_log_tail(h):
           {"id": 8, "name": "lint", "status": "completed", "conclusion": "success"}],
          [{"context": "ci/extra", "state": "success"}],
          {"7": "2026-01-01T00:00:00.1Z step one\n2026-01-01T00:00:01.2Z \x1b[31mFAILED test_x\x1b[0m\n"})
-    assert h.sh("ws clone octo/work wk").returncode == 0
-    r = h.sh("cd /workspace/dev/wk && ws ci")
+    assert h.sh("ws repo clone octo/work wk").returncode == 0
+    r = h.sh("cd /workspace/dev/wk && ws ci status")
     assert r.returncode == 1, r.stdout + r.stderr
     out = r.stdout
     assert ": failing (2 check run(s), 1 status(es))" in out and "failure: unit" in out and "success: lint" in out
@@ -435,7 +435,7 @@ def test_31_ws_ci_reads_failed_checks_with_annotations_and_a_log_tail(h):
                for t in h.state()["tokens"])  # `grants.push.ci_read` puts the three read permissions on the repo's read token
     assert all(v == "read" for t in h.state()["tokens"] for k, v in t["perms"].items() if k in ("checks", "actions", "statuses"))
     seed([{"id": 7, "name": "unit", "status": "in_progress", "conclusion": None}])
-    r = h.sh("cd /workspace/dev/wk && ws ci")
+    r = h.sh("cd /workspace/dev/wk && ws ci status")
     assert r.returncode == 3 and "running" in r.stdout, r.stdout + r.stderr
     seed([{"id": 7, "name": "unit", "status": "completed", "conclusion": "success"}])
     r = h.sh("cd /workspace/dev/wk && ws ci")

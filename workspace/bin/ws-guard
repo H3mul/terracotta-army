@@ -13,8 +13,8 @@ import shutil
 import sys
 
 GUARD_DIR = os.environ.get("WS_GUARD_DIR", "/usr/local/lib/ws-guard")
-HOW = ("Project tools come from the project's toolchain: `ws-tool bootstrap` once, then "
-       "`ws-tool run -- <command>`. A missing system package is the operator's call: say what you need.")
+HOW = ("Project tools come from the project's toolchain: `ws tool bootstrap` once, then "
+       "`ws tool run -- <command>`. A missing system package is the operator's call: say what you need.")
 
 
 def refuse(why: str) -> int:

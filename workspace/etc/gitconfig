@@ -1,5 +1,5 @@
 # System gitconfig for the workspace. Reads use the broker's read token; pushes go to the git gate
-# through `remote.origin.pushurl` (ws remote refresh): there is no write credential in the sandbox.
+# through `remote.origin.pushurl` (ws repo remote refresh): there is no write credential in the sandbox.
 [credential "https://github.com"]
 	helper = terracotta
 	useHttpPath = true
