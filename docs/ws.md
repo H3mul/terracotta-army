@@ -40,7 +40,7 @@ Fetch, then fast-forward the default branch. Refuses a dirty tree or another bra
 
 ### `ws repo start NAME ta/TOPIC`
 
-Begin a task: fetch, cut ta/TOPIC from origin/<default> and print the base commit and its age. Refuses a dirty tree or an existing branch.
+Begin a task: fetch, cut ta/TOPIC from origin/<default> and print the base commit and its age. Refuses a dirty tree or an existing branch. A branch whose pull request `ws pr --wait` saw merged is reusable: its stale local and remote tips are cleared.
 
 - example: `ws repo start api ta/fix-login`
 - changes: creates and switches to one branch; never touches uncommitted work
@@ -128,10 +128,10 @@ Push the current ta/ branch, open (or find) its pull request and announce it in 
 
 ### `ws pr status [--wait] [--timeout S]`
 
-The state of the last pull request opened from this workspace.
+The state of the last pull request opened from this workspace. On merged, switches the checkout back to the fast-forwarded default branch and deletes the merged local branch (skipped if dirty or unpushed).
 
 - example: `ws pr status --wait --timeout 900`
-- changes: nothing
+- changes: after a merge: switches the opening checkout to the default branch, fast-forwards it, deletes the merged branch locally
 - exit: 0 merged, 1 needs the user or closed, 3 pending, 4 unavailable
 
 ## ws ci

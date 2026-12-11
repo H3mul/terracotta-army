@@ -139,6 +139,41 @@ def test_start_refuses_a_non_ta_branch_and_an_existing_one(rig):
     assert "already exists" in rig.ws("repo", "start", "api", "ta/x").stderr
 
 
+def test_settle_after_merge_returns_to_main_and_frees_the_branch_name(rig):
+    bare, work = rig.upstream("api", {"a.txt": "1\n"})
+    d = rig.root / "dev" / "api"
+    sh("git", "clone", "-q", str(bare), str(d), env=rig.env)
+    mod = load()
+    mod.MERGED_FILE = pathlib.Path(rig.env["WS_STATE"]) / "merged-branches.json"
+    assert rig.ws("repo", "start", "api", "ta/x").returncode == 0
+    (d / "b.txt").write_text("b\n")
+    rig.git(d, "add", "-A")
+    rig.git(d, "commit", "-q", "-m", "work")
+    rig.git(d, "push", "-q", "origin", "HEAD:refs/heads/ta/x")
+    rig.commit(work, {"b.txt": "b\n"}, "squash of ta/x")  # the merge: same content, a different commit
+    mod.note_merged("", "ta/x")
+    mod.settle(d, "ta/x")
+    assert rig.git(d, "symbolic-ref", "--short", "HEAD").strip() == "main"
+    assert "ta/x" not in rig.git(d, "branch", "--list") and (d / "b.txt").exists()
+    # the name is reusable: the stale remote tip is absorbed so the next push fast-forwards
+    assert rig.ws("repo", "start", "api", "ta/x").returncode == 0
+    assert rig.git(d, "push", "origin", "HEAD:refs/heads/ta/x") is not None
+
+
+def test_settle_keeps_unpushed_work(rig):
+    bare, _ = rig.upstream("api", {"a.txt": "1\n"})
+    d = rig.root / "dev" / "api"
+    sh("git", "clone", "-q", str(bare), str(d), env=rig.env)
+    mod = load()
+    assert rig.ws("repo", "start", "api", "ta/y").returncode == 0
+    rig.git(d, "push", "-q", "origin", "HEAD:refs/heads/ta/y")
+    (d / "c.txt").write_text("c\n")
+    rig.git(d, "add", "-A")
+    rig.git(d, "commit", "-q", "-m", "unpushed")
+    mod.settle(d, "ta/y")
+    assert rig.git(d, "symbolic-ref", "--short", "HEAD").strip() == "ta/y"
+
+
 def spec_repo(rig):
     bare, work = rig.upstream("spec", {
         "stores.yaml": "stores:\n  terracotta-army: {}\n", "tools/spec_guard.py": GUARD,
