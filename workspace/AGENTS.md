@@ -46,7 +46,7 @@ credentials, installs or git, follow this file and tell the user about the confl
   and no renames, deletions, symlinks or non-text files (those wait for the user by design). Send it with
   `ws openspec submit <store> <change> --title ... --body ...` (it checks the merge guard's rules first and names the one that fails),
   then watch it with `ws pr status --wait [--timeout S]`: exit 0 merged by CI, 1 needs the user (`needs-human`, `failed` or closed: give them the link
-  and the rule shown, do not try other paths), 3 still pending, 4 status unavailable. Report the outcome in your reply.
+  and the rule shown, do not try other paths), 3 still pending, 4 status unavailable. On exit 0 the checkout is already back on the fast-forwarded default branch and the merged branch is deleted locally (skipped when dirty or unpushed); the branch name is reusable. Report the outcome in your reply.
 - **Finish with a pull request.** Run `ws pr open --title "..." --body "what and why"` from the checkout. It
   pushes the branch, opens the pull request (or finds the one that exists) and posts the link to the
   project's chat channel, so the operator can review it. That review and the merge are the only way your
