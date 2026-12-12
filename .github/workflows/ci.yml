@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   general:
+    if: github.ref_type != 'tag'  # a tag does not re-run CI: the gate below reads the run on main (ta-release-speed D2)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,6 +20,7 @@ jobs:
           PATH="$RUNNER_TEMP/jsfh/bin:$PATH" sh tools/gen_docs.sh "$RUNNER_TEMP/docs" schema
           diff -r "$RUNNER_TEMP/docs" docs/policy
   secrets:
+    if: github.ref_type != 'tag'  # a tag does not re-run CI: the gate below reads the run on main (ta-release-speed D2)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -26,6 +28,7 @@ jobs:
       - uses: gitleaks/gitleaks-action@v2
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
   integration:
+    if: github.ref_type != 'tag'  # a tag does not re-run CI: the gate below reads the run on main (ta-release-speed D2)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -42,9 +45,18 @@ jobs:
         with: {context: ., file: workspace/Dockerfile, load: true, tags: tg-it-workspace, cache-from: "type=gha,scope=it-workspace", cache-to: "type=gha,scope=it-workspace,mode=max"}
       - run: uv run --project general pytest tests/integration -v
         env: { TG_IT_PREBUILT: "1" }
+  # A `v*` tag releases only a commit that is on main and green there. Fails closed (missing, red, skipped, not on main).
+  gate:
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions: { contents: read, checks: read }
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 tools/release_gate.py "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
   images:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [general, secrets, integration]
+    needs: [gate]
     runs-on: ubuntu-latest
     # a human presses "Review deployments": the agent's token can push a tag but cannot approve this
     environment: release
