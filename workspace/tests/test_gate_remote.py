@@ -146,7 +146,7 @@ def test_gate_pr_announces_the_pr_to_the_broker_and_remembers_it(rig, monkeypatc
     mod = load_ws(env, monkeypatch)
     mod.LAST_PR.clear()
     assert mod.gate_pr("octo/spec", "ta/x", "t", None, "main") == 0
-    assert mod.LAST_PR == ["octo/spec", 7]
+    assert mod.LAST_PR == ["octo/spec", 7, "", "ta/x"]  # repo, number, checkout, branch (the checkout is empty when none is given)
     assert ("POST", "/v1/notify", {"kind": "pr", "repo": "octo/spec", "number": 7}) == SEEN[-1][:3]
 
 
