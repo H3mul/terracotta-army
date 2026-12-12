@@ -107,4 +107,10 @@ jobs:
             echo
             echo "Contract version: $(cat contract/VERSION)"
           } > notes.md
-          gh release create "${{ github.ref_name }}" --generate-notes --notes-file notes.md
+          # A deleted and re-pushed tag leaves its release behind as a draft (`untagged-...`), and a second `gh release create`
+          # then collides: remove every release and draft for this tag first (the tag itself is not touched).
+          tag="${{ github.ref_name }}"
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" \
+            | jq -r --arg t "$tag" '.[] | select(.tag_name == $t or (.draft and .name == $t)) | .id' \
+            | while read -r id; do gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/${id}"; done
+          gh release create "$tag" --generate-notes --notes-file notes.md
