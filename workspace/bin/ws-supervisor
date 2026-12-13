@@ -14,6 +14,7 @@ import re
 import signal
 import base64
 import binascii
+import collections
 import hashlib
 import socket
 import subprocess
@@ -43,7 +44,7 @@ PASS_TO_SESSIONS = ("PATH", "TG_BROKER", "TG_GIT_GATE", "TG_TOKEN_FILE", "TG_CON
 # More names, set by the pod manifest (WS_SESSION_ENV="A B,C"): no release to add a variable.
 # Names that look like secrets are refused, so a typo there cannot leak a key into every shell.
 SECRET_NAME = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL", re.I)
-CRASH_WINDOW, CRASH_LIMIT = 60.0, 5
+CRASH_WINDOW, CRASH_LIMIT, CRASH_REPORT = 60.0, 5, 3
 DOTFILES_URL = "https://github.com/h3mul/dotfiles"
 DOTFILES_DIR = HOME / ".local/share/chezmoi"
 HOME_EVERY, HOME_RETRY, HOME_TIMEOUT = 6 * 3600, 600, 300
@@ -295,15 +296,79 @@ def paseo_env() -> dict:
     return env
 
 
+def pid_of(path: pathlib.Path) -> int | None:
+    """The pid a daemon state, pid or lock file names: JSON with a `pid`, or a bare number."""
+    try:
+        text = path.read_text()
+        return int(json.loads(text)["pid"] if text.lstrip().startswith("{") else text.strip())
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def clear_stale_daemon_state(home: pathlib.Path = HOME, proc: pathlib.Path = pathlib.Path("/proc")) -> list[str]:
+    """The supervisor is the only starter, so at boot nothing legitimate runs: a state file whose pid is not a live
+    process of that daemon (compared by /proc/<pid>/cmdline, so a reused pid is not mistaken for it) is removed with its lock."""
+    removed = []
+    for word, files in (("happier", home.glob(".happier/servers/*/daemon.state.json")), ("paseo", [home / ".paseo/paseo.pid"])):
+        for f in files:
+            if not f.exists():
+                continue
+            pid = pid_of(f)
+            try:
+                alive = pid is not None and word in (proc / str(pid) / "cmdline").read_bytes().decode(errors="replace")
+            except OSError:
+                alive = False
+            if not alive:
+                for g in (f, f.with_name(f.name + ".lock")):
+                    if g.exists():
+                        g.unlink()
+                        removed.append(str(g))
+    return removed
+
+
+def latest_log(*patterns: str) -> str:
+    logs = [p for pat in patterns for p in HOME.glob(pat)]
+    return str(max(logs, key=lambda p: p.stat().st_mtime)) if logs else ""
+
+
+READY_AFTER = 60.0  # a daemon alive but not answering its status probe this long after start is restarted
+
+
+def status_probe(argv: list[str], ok: str):
+    """Readiness probe: the daemon's own status command prints `ok` once it is serving (spike 2026-12-13: both print a plain line)."""
+    def probe() -> bool:
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return ok in r.stdout
+    return probe
+
+
 class Service:
-    def __init__(self, name: str, argv: list[str], required: bool, env=None):
-        self.name, self.argv, self.required, self.env = name, argv, required, env
+    def __init__(self, name: str, argv: list[str], required: bool, env=None, logs: tuple[str, ...] = (), probe=None):
+        self.name, self.argv, self.required, self.env, self.logs, self.probe = name, argv, required, env, logs, probe
+        self.started = 0.0
+        self.ready = False
+        self.probing = False
+        self.tail: collections.deque = collections.deque(maxlen=5)  # last lines of output, for the crash report
         self.proc: subprocess.Popen | None = None
         self.exits: list[float] = []
         self.next_start = 0.0
 
     def up(self) -> bool:
         return bool(self.proc and self.proc.poll() is None)
+
+    def crash_looping(self) -> dict | None:
+        """Three exits inside the window: the cause (last output lines, latest log) instead of a bare `down`."""
+        if len(self.exits) < CRASH_REPORT or self.up():
+            return None
+        return {"tail": list(self.tail), "log": latest_log(*self.logs)}
+
+    def pump(self, proc: subprocess.Popen) -> None:
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+            self.tail.append(line.rstrip())
 
     def tick(self, now: float) -> None:
         if self.proc and self.proc.poll() is not None:
@@ -314,9 +379,28 @@ class Service:
                 log(f"{self.name} is crash-looping; giving up so the pod restarts")
                 raise SystemExit(1)
             self.next_start = now + min(30.0, 2.0 ** len(self.exits))
+            if not self.required and len(self.exits) == CRASH_REPORT:  # once per loop, not every retry
+                log(f"{self.name} is crash-looping: {' | '.join(self.tail) or 'no output'}")
+        if self.proc and self.probe and not self.ready and not self.probing and now - self.started >= READY_AFTER:
+            self.probing = True
+            threading.Thread(target=self.check_ready, args=(self.proc,), daemon=True).start()
         if not self.proc and now >= self.next_start:
-            self.proc = subprocess.Popen(self.argv, env=self.env() if self.env else None)
+            self.started, self.ready = now, False
+            self.proc = subprocess.Popen(self.argv, env=self.env() if self.env else None, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True, errors="replace")
+            threading.Thread(target=self.pump, args=(self.proc,), daemon=True).start()
             log(f"started {self.name} (pid {self.proc.pid})")
+
+    def check_ready(self, proc: subprocess.Popen) -> None:
+        try:
+            if self.probe():
+                self.ready = True
+            elif proc is self.proc and proc.poll() is None:
+                self.tail.append("never became ready; restarted")
+                log(f"{self.name} is alive but not ready {READY_AFTER:.0f}s after start; restarting it")
+                proc.terminate()  # tick sees the exit and restarts it with the usual backoff
+        finally:
+            self.probing = False
 
     def stop(self) -> None:
         if self.up():
@@ -380,13 +464,17 @@ def main() -> int:
     if os.environ.get("TA_MEM_SYNC") == "1":  # off until the gate entry for the store is live
         threading.Thread(target=keep_mem_synced, daemon=True).start()
     link_instructions()
+    for f in clear_stale_daemon_state():
+        log(f"removed stale daemon state {f}")
     key = host_key()
     cfg = render_sshd_config(key)
     fp = subprocess.run(["ssh-keygen", "-lf", f"{key}.pub"], capture_output=True, text=True, check=False)
     log("host key " + fp.stdout.strip())
     sshd = Service("sshd", ["/usr/sbin/sshd", "-D", "-e", "-f", str(cfg)], required=True)
-    happier = Service("happier", ["happier", "daemon", "start-sync"], required=False)
-    paseo = Service("paseo", ["paseo", "daemon", "run", "--home", str(PASEO_HOME)], required=False, env=paseo_env)
+    happier = Service("happier", ["happier", "daemon", "start-sync"], required=False, logs=(".happier/logs/*",),
+                       probe=status_probe(["happier", "daemon", "status"], "Daemon is running"))
+    paseo = Service("paseo", ["paseo", "daemon", "run", "--home", str(PASEO_HOME)], required=False, env=paseo_env, logs=(".paseo/daemon.log",),
+                    probe=status_probe(["paseo", "daemon", "status", "--home", str(PASEO_HOME)], "localDaemon: running"))
     paseo_retry = 0.0
     services = [sshd]
     stopping: list[int] = []
@@ -404,7 +492,8 @@ def main() -> int:
                     paseo_retry = now + 300  # `paseo daemon config set` is a node start: not once a second
             for s in services:
                 s.tick(now)
-            STATUS.write_text(json.dumps({"ts": now, "sshd": sshd.up(), "happier": happier.up(), "paseo": paseo.up(), "home_sync": home_status, "mem_sync": mem_status}))
+            STATUS.write_text(json.dumps({"ts": now, "sshd": sshd.up(), "happier": happier.up(), "paseo": paseo.up(), "home_sync": home_status, "mem_sync": mem_status,
+                                      "crash_looping": {s.name: c for s in services if (c := s.crash_looping())}}))
             time.sleep(1)
     finally:
         for s in services:

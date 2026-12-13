@@ -659,6 +659,8 @@ def print_overview(o: dict) -> None:
         print("  no supervisor status yet")
         return
     print(f"  sshd {'up' if sup.get('sshd') else 'DOWN'}, happier {'up' if sup.get('happier') else 'down'}, paseo {'up' if sup.get('paseo') else 'down'} (status {age(sup.get('ts'))})")
+    for name, c in (sup.get("crash_looping") or {}).items():
+        print(f"  {name} crash-looping: {' | '.join(c.get('tail') or ['no output'])} (log {c.get('log') or 'unknown'})")
     for k, label in (("home_sync", "home sync"), ("mem_sync", "mem-sync")):
         v = sup.get(k) or {}
         print(f"  {label}: {'ok' if v.get('ok') else ('failed: ' + str(v.get('error'))) if v else 'not run yet'} ({age(v.get('ts'))})")
@@ -687,6 +689,8 @@ def checks(o: dict) -> list[tuple[str, str, str]]:
     home = (sup or {}).get("home_sync") or {}
     add(bool(home.get("ok")) and time.time() - home.get("ts", 0) < 12 * 3600, "home sync succeeded in the last 12 hours",
         "run `ws home sync`; if it fails, TA_GIT_NAME/TA_GIT_EMAIL or TA_DOTFILES_REF are probably unset", "WARN")
+    for name, c in ((sup or {}).get("crash_looping") or {}).items():
+        add(False, f"{name} is not crash-looping", f"{name} keeps exiting: {' | '.join(c.get('tail') or ['no output'])}; log {c.get('log') or 'unknown'}", "WARN")
     if os.environ.get("TA_MEM_SYNC") == "1":
         mem = (sup or {}).get("mem_sync") or {}
         add(bool(mem.get("ok")), "mem-sync ran without error", f"see the log named in the status ({mem.get('error')})", "WARN")
