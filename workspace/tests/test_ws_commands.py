@@ -408,3 +408,17 @@ def test_repo_policy_exit_codes(tmp_path):
     assert rig.ws("repo", "policy", "--path", "x").returncode == 2        # --path needs --ref
     assert rig.ws("repo", "policy", "--all").returncode == 2              # --all needs --brief
     assert rig.ws("repo", "policy", "nope").returncode == 2               # not a checkout, not OWNER/REPO
+
+def test_push_direct_refuses_without_an_agent_and_without_a_branch(tmp_path):
+    rig = Rig(tmp_path)
+    rig.env.pop("SSH_AUTH_SOCK", None)
+    d = rig.root / "dev" / "app"
+    d.mkdir()
+    rig.git(d, "init", "-q")
+    rig.git(d, "remote", "add", "origin", "https://github.com/o/app.git")
+    rig.git(d, "commit", "--allow-empty", "-qm", "x")
+    r = rig.ws("repo", "push", "--direct", cwd=d)  # on main, no branch named
+    assert r.returncode == 2 and "name the branch" in r.stderr
+    r = rig.ws("repo", "push", "--direct", "ta/x", cwd=d)
+    assert r.returncode == 1 and "ssh -A" in r.stderr
+    assert rig.ws("repo", "push", "ta/x", cwd=d).returncode == 2  # --direct is required

@@ -54,6 +54,14 @@ Begin a task: fetch, cut ta/TOPIC from origin/<default> and print the base commi
 - changes: creates and switches to one branch; never touches uncommitted work
 - exit: 0 ok, 1 failed, 2 bad usage
 
+### `ws repo push --direct [BRANCH]`
+
+Operator only: push over SSH with your forwarded agent (`ssh -A`), ignoring the gate rewrite. Refuses when no agent answers. Without BRANCH only the current ta/ branch is pushed. Agents never use this: they hold no key.
+
+- example: `ws repo push --direct ta/fix-login`
+- changes: pushes one branch to GitHub; never touches the gate
+- exit: 0 pushed, 1 no agent or push failed, 2 bad usage
+
 ### `ws repo remote refresh`
 
 Ask the broker whether this checkout's repo takes agent pushes and point its pushurl at the git gate (or remove it).
