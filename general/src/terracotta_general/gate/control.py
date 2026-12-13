@@ -16,7 +16,7 @@ from typing import Any
 from terracotta_general.audit import AuditLog
 from terracotta_general.gate.app import Budget
 
-DEFAULT_SOCKET = "/run/terracotta-gate/control.sock"
+DEFAULT_SOCKET = "/var/lib/terracotta-gate/control.sock"  # in the cache directory, the one place the gate can always write
 
 
 async def serve(path: str, budget: Budget, audit: AuditLog) -> asyncio.Server:
