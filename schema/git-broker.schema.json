@@ -77,6 +77,21 @@
           },
           "title": "Events",
           "type": "array"
+        },
+        "hold_minutes": {
+          "anyOf": [
+            {
+              "maximum": 1440,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "How long a `pr_open` notice is held so CI can have its say first (a pull request that is merged meanwhile posts nothing). Default: 10 for a repo that notifies `pr_merged` (a CI merger handles its pull requests), 30 for any other.",
+          "title": "Hold Minutes"
         }
       },
       "required": [

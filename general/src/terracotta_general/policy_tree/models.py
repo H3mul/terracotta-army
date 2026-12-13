@@ -135,6 +135,9 @@ class Notify(_Strict):
     events: list[NotifyEvent] = Field(description=(
         "The events that post a notice: `pr_open` (a pull request is ready for review), `pr_merged` (the outcome of a pull request a CI merger handles), "
         "`pr_stalled` (a watched pull request had no outcome in the watch window). A list replaces the inherited one; `[]` is silence. Required at the root."))
+    hold_minutes: int | None = Field(default=None, ge=0, le=1440, description=(
+        "How long a `pr_open` notice is held so CI can have its say first (a pull request that is merged meanwhile posts nothing). "
+        "Default: 10 for a repo that notifies `pr_merged` (a CI merger handles its pull requests), 30 for any other."))
 
     @field_validator("events")
     @classmethod
@@ -147,6 +150,7 @@ class NotifyOverride(_Strict):
 
     channel: str | None = Field(default=None, pattern=r"^[a-z0-9][a-z0-9_-]{0,63}$", description="Overrides the root channel for this repo. Default: inherit the root value.")
     events: list[NotifyEvent] | None = Field(default=None, description="Overrides the root event list for this repo (it replaces it; `[]` is silence). Default: inherit the root value.")
+    hold_minutes: int | None = Field(default=None, ge=0, le=1440, description="Overrides how long a `pr_open` notice is held for CI. Default: inherit the root value, else 10 (a `pr_merged` repo) or 30.")
 
     @field_validator("events")
     @classmethod

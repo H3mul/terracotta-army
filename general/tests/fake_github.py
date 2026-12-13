@@ -41,7 +41,7 @@ class FakeGitHub:
         self.client_id = "Iv-test"
         # operator user tokens (D21); the same client id serves both Apps here
         self.writer_secret = "writer-secret"
-        self.writer_perms = {"contents": "write", "pull_requests": "write", "administration": "write"}  # the Admin App's ceiling
+        self.writer_perms = {"contents": "write", "pull_requests": "write", "administration": "write", "checks": "read"}  # the Admin App's ceiling
         self.users: dict[str, dict] = {}  # parent user tokens
         self.app_perms: dict[str, str] | None = None  # served by GET /app; None: that route answers 404
         self.inst_perms: dict[int, dict[str, str]] = {}  # what each installation accepted (default: the App's)
@@ -260,7 +260,7 @@ class FakeGitHub:
                 return httpx.Response(404)
             p = self.pulls[n - 1]
             return httpx.Response(200, json={"number": n, "state": p.get("state", "open"), "title": p["title"],
-                                             "head": {"ref": p["head"], "repo": {"full_name": p["repo"]}},
+                                             "head": {"ref": p["head"], "sha": f"{n:040x}", "repo": {"full_name": p["repo"]}},
                                              "base": {"ref": p["base"], "repo": {"full_name": p["repo"], "default_branch": "main"}},
                                              "merged": p.get("merged", False), "labels": [{"name": x} for x in p.get("labels", [])]})
         m = re.fullmatch(r"/repos/([^/]+)/([^/]+)/issues/(\d+)/comments", path)

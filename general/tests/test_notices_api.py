@@ -1,3 +1,4 @@
+import asyncio
 """The sandbox and controller routes that remain after the token route went (ta-policy-tree 10.4): notify, pr-status, push-eligible."""
 
 import pytest
@@ -40,6 +41,8 @@ def test_notify_posts_a_verified_pr_and_refuses_the_rest(rig):
     pr(r)
     resp = notify(sb)
     assert resp.status_code == 200 and resp.json() == {"posted": True}
+    assert not r.broker.notices.feed()  # held until CI has had its say
+    asyncio.run(r.broker.notices.sweep())
     assert any(n["id"] == "pr-octo/a-1" for n in r.broker.notices.feed())
     assert notify(sb, repo="octo/mine").status_code == 403  # a member the gate does not serve
     assert notify(sb, repo="octo/zzz").status_code == 403  # not a member

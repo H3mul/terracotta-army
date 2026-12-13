@@ -23,14 +23,14 @@ PUSH = {"enabled": True, "ci_read": True, "allowed_refs": ["ta/**", "main"], "de
 BROKER_FULL = {
     "schema": 1, "kind": "GitBroker", "metadata": META,
     "grants": {"read": {"enabled": True, "ttl": "30m"}, "push": PUSH},
-    "notify": {"channel": "c", "events": ["pr_open", "pr_merged", "pr_stalled"]},
+    "notify": {"channel": "c", "events": ["pr_open", "pr_merged", "pr_stalled"], "hold_minutes": 10},
 }
 REPO_FULL = {
     "schema": 1, "kind": "GitRepo", "metadata": META, "repo": "github.com/o/r", "project": "p",
     "grants": {"read": {"enabled": False, "ttl": "5m"},
                "push": {"enabled": True, "ci_read": False, "allowed_refs": ["ta/**"], "denied_refs": [], "paths": ["x/"], "allow_force": True, "allow_delete": True,
                         "limits": {"per_repo_per_day": 3}}},
-    "notify": {"channel": "c", "events": []},
+    "notify": {"channel": "c", "events": [], "hold_minutes": 0},
 }
 TOOL_FULL = {"schema": 1, "kind": "WorkspaceTool", "metadata": META,
              "pin": {"backend": "github", "tool": "koalaman/shellcheck", "version": "0.10.0", "sha256": {"linux-x64": "a" * 64}}}
