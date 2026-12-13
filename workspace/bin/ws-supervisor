@@ -246,7 +246,10 @@ def session_env_names() -> list[str]:
 
 def render_sshd_config(key: pathlib.Path, out: pathlib.Path = pathlib.Path("/tmp/sshd_config")) -> pathlib.Path:
     env = " ".join(f"{k}={os.environ[k]}" for k in session_env_names() if k in os.environ)
-    out.write_text(SSHD_TEMPLATE.read_text() + f"HostKey {key}\n" + (f"SetEnv {env}\n" if env else ""))
+    tpl = SSHD_TEMPLATE.read_text()
+    if os.environ.get("WS_ALLOW_AGENT_FORWARDING") == "1":  # opt-in, operator only: see docs/runbook.md
+        tpl = tpl.replace("AllowAgentForwarding no", "AllowAgentForwarding yes")
+    out.write_text(tpl + f"HostKey {key}\n" + (f"SetEnv {env}\n" if env else ""))
     return out
 
 

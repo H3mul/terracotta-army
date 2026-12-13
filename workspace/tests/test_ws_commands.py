@@ -360,3 +360,18 @@ def test_request_refuses_what_the_policy_would_refuse_and_asks_for_the_repo(brok
     broker.env.pop("WS_POLICY_REPO")
     r = broker.ws("tool", "request", "koalaman/shellcheck", "--version", "0.10.0", "--why", "x")
     assert r.returncode == 1 and "WS_POLICY_REPO" in r.stderr
+
+
+def test_push_direct_refuses_without_an_agent_and_without_a_branch(tmp_path):
+    rig = Rig(tmp_path)
+    rig.env.pop("SSH_AUTH_SOCK", None)
+    d = rig.root / "dev" / "app"
+    d.mkdir()
+    rig.git(d, "init", "-q")
+    rig.git(d, "remote", "add", "origin", "https://github.com/o/app.git")
+    rig.git(d, "commit", "--allow-empty", "-qm", "x")
+    r = rig.ws("repo", "push", "--direct", cwd=d)  # on main, no branch named
+    assert r.returncode == 2 and "name the branch" in r.stderr
+    r = rig.ws("repo", "push", "--direct", "ta/x", cwd=d)
+    assert r.returncode == 1 and "ssh -A" in r.stderr
+    assert rig.ws("repo", "push", "ta/x", cwd=d).returncode == 2  # --direct is required
