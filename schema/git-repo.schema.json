@@ -107,6 +107,21 @@
           "default": null,
           "description": "Overrides the root event list for this repo (it replaces it; `[]` is silence). Default: inherit the root value.",
           "title": "Events"
+        },
+        "hold_minutes": {
+          "anyOf": [
+            {
+              "maximum": 1440,
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Overrides how long a `pr_open` notice is held for CI. Default: inherit the root value, else 10 (a `pr_merged` repo) or 30.",
+          "title": "Hold Minutes"
         }
       },
       "title": "NotifyOverride",

@@ -87,7 +87,7 @@ def build(settings: Settings, auth=None, sinks=None, http: httpx.AsyncClient | N
             raise SystemExit(str(e)) from None
         pusher = App(settings.pusher_client_id, pkey, http or httpx.AsyncClient(timeout=10.0),
                      base=settings.github_api, audit=audit)
-        notices = Notices(pusher, active, audit)
+        notices = Notices(pusher, active, audit, state_path=str(pathlib.Path(settings.state_path).with_name("notice-holds.json")))
         later.append(notices)
     apps = {"reader": app, **({"pusher": pusher} if pusher else {})}
 

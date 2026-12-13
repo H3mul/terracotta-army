@@ -14,6 +14,7 @@ from terracotta_general.github import App
 from terracotta_general.notices import WATCH_FOR, Notices
 
 PRIV, PUB = new_keypair()
+CIO = {"notify": {"events": ["pr_open", "pr_merged"]}}
 CI = {"notify": {"events": ["pr_merged", "pr_stalled"], "channel": "work-prs"}}
 
 
@@ -55,14 +56,16 @@ def cm(body, user="User", assoc="OWNER"):
 
 
 @sync
-async def test_pr_open_posts_one_notice_read_from_github_and_routed_by_channel():
+async def test_pr_open_is_held_then_posted_as_one_line_with_the_link_wrapped():
     rig = Rig(**{"octo/a": {"notify": {"channel": "work-prs"}}})
     n = rig.pr(title="Fix <b>@channel</b> [click](http://evil)")
     assert await rig.p.pr_notice("octo/a", n) == ""
-    item = next(x for x in rig.p.feed() if x["id"] == f"pr-octo/a-{n}")
-    assert item["channel"] == "work-prs" and f"https://github.com/octo/a/pull/{n}" in item["text"]
-    assert not any(c in item["text"].replace(f"https://github.com/octo/a/pull/{n}", "") for c in "@<>[]*`")  # no markup, no mentions
-    assert await rig.p.pr_notice("octo/a", n) == "" and len(rig.items()) == 1
+    assert not rig.items() and ("octo/a", n) in rig.p._held     # held: nothing posted yet
+    await rig.p.sweep()                                          # no CI at all: released after one cycle
+    (item,) = rig.items()
+    assert item["text"] == f"Ready for review: [a #{n}](https://github.com/octo/a/pull/{n}) Fix bchannel/b clickhttp://evil"  # exact, no markup of the title's own
+    assert item["channel"] == "work-prs" and not rig.p._held
+    assert await rig.p.pr_notice("octo/a", n) == "" and len(rig.items()) == 1   # asked again: still one
     assert next(e for e in rig.events() if e["event"] == "notify")["reason"] == f"pr {n}"
 
 
@@ -70,7 +73,64 @@ async def test_pr_open_posts_one_notice_read_from_github_and_routed_by_channel()
 async def test_a_repo_without_a_channel_goes_to_the_default_channel():
     rig = Rig()
     assert await rig.p.pr_notice("octo/a", rig.pr()) == ""
+    await rig.p.sweep()
     assert "channel" not in rig.p.feed()[-1]
+
+
+GREEN = [{"status": "completed", "conclusion": "success"}]
+CIREAD = {"grants": {"push": {"ci_read": True}}}
+
+
+@sync
+@pytest.mark.parametrize("checks,minutes,lead", [
+    (GREEN, 0, "Ready for review: "),
+    ([{"status": "completed", "conclusion": "failure"}], 0, "CI failed: "),
+    ([{"status": "in_progress", "conclusion": None}], 0, None),                 # still running: keep holding
+    ([{"status": "in_progress", "conclusion": None}], 31, "CI still running: "),  # window ends (30 minutes for a repo with no merger)
+])
+async def test_a_repo_without_a_merger_is_released_by_its_check_runs(checks, minutes, lead):
+    rig = Rig(**{"octo/a": CIREAD})
+    n = rig.pr()
+    rig.fake.check_runs["octo/a"] = checks
+    await rig.p.pr_notice("octo/a", n)
+    rig.clk.t += minutes * 60
+    await rig.p.sweep()
+    if lead is None:
+        assert not rig.items() and ("octo/a", n) in rig.p._held
+    else:
+        (item,) = rig.items()
+        assert item["text"].startswith(lead)
+
+
+@sync
+async def test_a_pr_merged_inside_the_window_posts_nothing_and_a_merger_repo_says_waiting_at_the_end():
+    rig = Rig(**{"octo/a": CIO, "octo/b": CIO})
+    n, m = rig.pr(), rig.pr(repo="octo/b")
+    await rig.p.pr_notice("octo/a", n)
+    await rig.p.pr_notice("octo/b", m)
+    await rig.p.sweep()
+    assert not rig.items()                                            # CI merger has not answered: still held
+    rig.fake.pulls[n - 1].update(merged=True, state="closed", comments=[cm("spec-merge: merged")])
+    rig.clk.t += 11 * 60                                              # the 10 minute window of a merger repo ends
+    await rig.p.sweep()
+    (item,) = rig.items()                                             # octo/a merged in time: nothing; octo/b still pending: say so
+    assert item["text"].startswith("Waiting on CI: [b #2]") and not rig.p._held and ("octo/a", n) not in rig.p._watch
+
+
+@sync
+async def test_a_hold_survives_a_restart_and_posts_exactly_once(tmp_path):
+    rig = Rig()
+    state = str(tmp_path / "holds.json")
+    audit = AuditLog(io.StringIO())
+    mk = lambda: Notices(App(rig.fake.client_id, PRIV, rig.fake.client(), audit=audit), lambda: rig.policy, audit, clock=rig.clk, state_path=state)  # noqa: E731
+    first = mk()
+    n = rig.pr()
+    await first.pr_notice("octo/a", n)
+    again = mk()                                                      # the broker restarted mid-hold
+    assert ("octo/a", n) in again._held
+    await again.sweep()
+    await again.sweep()
+    assert len([x for x in again.feed() if x["id"] == f"pr-octo/a-{n}"]) == 1 and not again._held
 
 
 @sync
@@ -98,16 +158,19 @@ async def test_a_repo_override_of_allowed_refs_changes_which_branches_are_announ
 
 
 @sync
-async def test_pr_merged_posts_no_ready_notice_and_reports_the_outcome():
-    rig = Rig(**{"octo/a": CI})
-    n = rig.pr()
-    assert await rig.p.pr_notice("octo/a", n) == "" and not rig.items()
+async def test_a_human_merge_edits_the_posted_notice_and_a_ci_merge_deletes_it():
+    rig = Rig(**{"octo/a": {"notify": {"events": ["pr_open", "pr_merged"], "hold_minutes": 0}}})
+    h, c = rig.pr(), rig.pr()
+    for n in (h, c):
+        await rig.p.pr_notice("octo/a", n)
+    await rig.p.sweep()                                               # zero hold, nothing pending in the merger: both posted
+    assert len(rig.items()) == 2
+    rig.fake.pulls[h - 1].update(merged=True, state="closed")         # merged by a person
+    rig.fake.pulls[c - 1].update(merged=True, state="closed", comments=[cm("spec-merge: merged")])
     await rig.p.sweep()
-    assert not rig.items() and ("octo/a", n) in rig.p._watch          # pending: keep watching, say nothing
-    rig.fake.pulls[n - 1].update(merged=True, state="closed")
-    await rig.p.sweep()
-    (item,) = rig.items()
-    assert "merged in octo/a" in item["text"] and item["channel"] == "work-prs" and not rig.p._watch
+    by = {x["id"]: x for x in rig.items()}
+    assert by[f"pr-octo/a-{h}"]["text"].startswith("Merged: ") and "gone" not in by[f"pr-octo/a-{h}"]   # edited
+    assert by[f"pr-octo/a-{c}"]["gone"] is True                       # deleted
 
 
 @sync
@@ -115,7 +178,6 @@ async def test_pr_merged_posts_no_ready_notice_and_reports_the_outcome():
     ({"comments": [cm("spec-merge: needs-human: path-outside\n\nx")]}, "needs-human", "path-outside"),
     ({"comments": [cm("spec-merge: needs-human: size"), cm("spec-merge: failed: HTTP 409")]}, "failed", "HTTP 409"),  # newest wins
     ({"labels": ["needs-human"]}, "needs-human", ""),
-    ({"state": "closed"}, "closed", ""),
 ])
 async def test_the_merger_outcome_becomes_one_notice(pulls, state, rule):
     rig = Rig(**{"octo/a": CI})
@@ -125,8 +187,8 @@ async def test_the_merger_outcome_becomes_one_notice(pulls, state, rule):
     assert await rig.p.pr_status("octo/a", n) == {"state": state, "rule": rule}
     await rig.p.sweep()
     await rig.p.sweep()
-    (item,) = rig.items()
-    assert state in item["text"] and item["channel"] == "work-prs" and not rig.p._watch
+    (item,) = rig.items()  # once, whether the PR was held or not
+    assert ("CI failed" if state == "failed" else "Needs a human") in item["text"] and item["channel"] == "work-prs" and not rig.p._watch and not rig.p._held
 
 
 @sync
