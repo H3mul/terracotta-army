@@ -360,3 +360,33 @@ def test_request_refuses_what_the_policy_would_refuse_and_asks_for_the_repo(brok
     broker.env.pop("WS_POLICY_REPO")
     r = broker.ws("tool", "request", "koalaman/shellcheck", "--version", "0.10.0", "--why", "x")
     assert r.returncode == 1 and "WS_POLICY_REPO" in r.stderr
+
+
+def test_a_429_from_the_gate_shows_the_reason_and_when_it_ages_out(tmp_path):
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(429)
+            self.send_header("Retry-After", "5400")
+            self.end_headers()
+            self.wfile.write(b"push refused: daily push limit for this repo reached")
+
+        do_GET = do_POST
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    ws = load()
+    tok = tmp_path / "tok"
+    tok.write_text("t")
+    os.environ["TG_TOKEN_FILE"] = str(tok)
+    try:
+        ws.GATE = f"http://127.0.0.1:{srv.server_port}"
+        out = ws.gate_refusal("o/r")
+    finally:
+        os.environ.pop("TG_TOKEN_FILE")
+        srv.shutdown()
+    assert "daily push limit for this repo reached" in out and "1 h 30 min" in out

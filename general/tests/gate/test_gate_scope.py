@@ -372,3 +372,30 @@ def test_a_scoped_repos_cache_has_full_history_and_an_unscoped_one_stays_shallow
     put(gate, "export/a")
     assert gate.push("HEAD:refs/heads/ta/x").returncode == 0
     assert not list(gate.root.rglob("shallow"))
+
+
+@pytest.mark.covers("gate-push")
+def test_gate_push_records_say_whether_the_repos_own_entry_widened_the_profile(gate):
+    put(gate, "export/a")
+    assert gate.push("HEAD:refs/heads/ta/x").returncode == 0
+    assert gate.push("HEAD:refs/heads/main").returncode == 0  # only STORE's `main` entry allows it
+    ta, main = gate.events("gate-push")
+    assert (ta["ref"], ta["widened"]) == ("refs/heads/ta/x", 0) and (main["ref"], main["widened"]) == ("refs/heads/main", 1)
+
+
+def test_a_refused_push_costs_nothing_and_the_429_names_the_reason_and_when_it_ages_out(gate):
+    import httpx
+    from factory import policy_set
+
+    from .conftest import TOKEN
+    put(gate, "export/a")
+    assert gate.push("HEAD:refs/heads/ta/x").returncode == 0
+    assert gate.budget.show()["counted"] == 1
+    gate.push("HEAD:refs/heads/nope")  # refused by the validator: not counted
+    assert gate.budget.show()["counted"] == 1
+    pol = policy_set(**{"octo/spec": {}})
+    for _ in range(pol.per_repo_per_day("octo/spec") - 1):
+        gate.budget.admit("octo/spec", pol)
+        gate.budget.done("octo/spec", True)  # the repo is at its daily limit
+    r = httpx.post(gate.url + "/git-receive-pack", content=b"", headers={"Authorization": f"Bearer {TOKEN}"})
+    assert r.status_code == 429 and "daily push limit for this repo reached" in r.text and 86000 < int(r.headers["Retry-After"]) <= 86401

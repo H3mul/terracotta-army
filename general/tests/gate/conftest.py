@@ -176,6 +176,7 @@ def gate(tmp_path, request):
     git("config", "http.extraheader", f"Authorization: Bearer {TOKEN}", cwd=ws)
     git("config", "http.postBuffer", "1048576", cwd=ws)
     g = Gate(tmp_path, up, seed, ws, url, app, buf, cache, up=upstream, gone=gone)
+    g.budget = asgi.state.budget  # type: ignore[attr-defined]
     yield g
     server.should_exit = True
     t.join(5)

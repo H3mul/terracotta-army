@@ -20,6 +20,7 @@ from terracotta_general.auth import Authenticator, TokenReview
 from terracotta_general.daemon import open_audit
 from terracotta_general.gate.app import make_app
 from terracotta_general.gate.cache import GB, Cache
+from terracotta_general.gate.control import DEFAULT_SOCKET, serve
 from terracotta_general.gate.receive import MAX_PUSH, Receive, install_hooks
 from terracotta_general.gate.upstream import Upstream
 from terracotta_general.github import App, check_key, normalize_pem
@@ -46,6 +47,7 @@ class GateSettings:
     cache_max: int = 20 * GB
     repo_max: int = 5 * GB
     max_push: int = MAX_PUSH
+    control_socket: str = DEFAULT_SOCKET
     github_api: str = "https://api.github.com"
     remote_base: str = "https://github.com"
     kube_api: str = "https://kubernetes.default.svc"
@@ -69,7 +71,7 @@ class GateSettings:
             listen_port=int(env.get("TG_GIT_GATE_PORT", cls.listen_port)), audit_file=env.get("TG_AUDIT_FILE") or None,
             cache_dir=env.get("TG_GATE_CACHE_DIR", cls.cache_dir),
             cache_max=int(env.get("TG_GATE_CACHE_MAX", cls.cache_max)), repo_max=int(env.get("TG_GATE_REPO_MAX", cls.repo_max)),
-            max_push=int(env.get("TG_GATE_MAX_PUSH", cls.max_push)),
+            max_push=int(env.get("TG_GATE_MAX_PUSH", cls.max_push)), control_socket=env.get("TG_GATE_CONTROL_SOCKET", cls.control_socket),
             github_api=env.get("TG_GITHUB_API", cls.github_api), remote_base=env.get("TG_GATE_REMOTE_BASE", cls.remote_base),
             kube_api=env.get("TG_KUBE_API", cls.kube_api), kube_token_path=env.get("TG_KUBE_TOKEN_PATH", cls.kube_token_path),
             kube_ca_path=env.get("TG_KUBE_CA_PATH", cls.kube_ca_path),
@@ -156,6 +158,8 @@ async def run(settings: GateSettings) -> None:
     if source:
         asyncio.get_running_loop().create_task(source.run())
     cache.evict()  # a volume that outgrew a lowered cap is trimmed before serving
+    os.makedirs(os.path.dirname(settings.control_socket), mode=0o700, exist_ok=True)
+    await serve(settings.control_socket, asgi.state.budget, audit)
     await uvicorn.Server(uvicorn.Config(asgi, host=settings.listen_host, port=settings.listen_port,
                                         log_level="warning")).serve()
 

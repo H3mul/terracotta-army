@@ -192,6 +192,7 @@ Your SSH key can `stop`, `resume`, `revoke` and read the audit log (it cannot wi
 
 ## 10. Things to know
 
+- **Push budget.** Only accepted pushes count. In the gate pod (`kubectl exec`): `terracotta-general gate budget show` and `terracotta-general gate budget reset [--repo OWNER/NAME]` talk to the running gate over a 0600 unix socket (`TG_GATE_CONTROL_SOCKET`, default `/run/terracotta-gate/control.sock`; no port, no route from the workspace); a reset is audited as `gate-budget-reset` with your uid.
 - The policy repo (`ta-policy`) holds the live policy, so protect its `main` on GitHub yourself (pull request required, the status check, administrators included); the broker never reads that protection. Agents can push `ta/**` there only if its own `GitRepo` document enables push (with `paths` limiting them to the kinds you let agents edit); the default is to give it no push at all (`grants.push.enabled: false`) and make policy changes yourself.
 - Network scope is owned by the Flux Cilium policies for the workspace and fetcher pods (public hosts reachable; LAN, cluster ranges, link-local, metadata and the API server not). TA keeps no egress policy, request route or approval environment.
 - Tokens cannot be limited to a branch: the gate's validator is the control, and it is the only barrier (R3). Protect the default branch of every repository the sandbox can write to on GitHub as well; that is your choice and the broker does not check it.
