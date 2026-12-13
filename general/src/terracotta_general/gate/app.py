@@ -9,6 +9,7 @@ import time
 import zlib
 from collections import deque
 from collections.abc import Callable
+from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -93,7 +94,7 @@ class Budget:
         oldest = next((t for t, r in self._at if why == "daily push limit reached" or r == repo), self._clock())
         return max(1, int(oldest + 86400 - self._clock()) + 1)
 
-    def show(self) -> dict:
+    def show(self) -> dict[str, Any]:
         self._expire()
         repos: dict[str, int] = {}
         for _, r in self._at:

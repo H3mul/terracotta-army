@@ -252,7 +252,7 @@ class Notices:
             nid, existing = f"pr-{repo}-{n}", self._notices.get(f"pr-{repo}-{n}")
             if st["state"] in ("merged", "closed"):
                 if existing:  # resolve the open post: the CI merger's merge (or a closed PR) deletes it, a human's merge edits it to the new state (12.1)
-                    gone = st["state"] == "closed" or self._ci_merged(pr)
+                    gone = st["state"] == "closed" or bool(pr and self._ci_merged(pr))
                     self.notice(nid, self._line(repo, n, title, "Merged: " if st["state"] == "merged" else "Closed: "), channel, gone=gone)
                     self._audit.write("notify", repo=repo, level="push", state="posted", reason=f"pr {n} {st['state']}")
                 continue
