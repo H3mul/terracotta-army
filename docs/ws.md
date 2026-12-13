@@ -62,6 +62,14 @@ Operator only: push over SSH with your forwarded agent (`ssh -A`), ignoring the 
 - changes: pushes one branch to GitHub; never touches the gate
 - exit: 0 pushed, 1 no agent or push failed, 2 bad usage
 
+### `ws repo prune [NAME] [--delete]`
+
+List local ta/* branches that are finished: merged into the default branch, their pull request seen merged, or their remote branch gone. Dry run unless --delete. Never touches the current branch or one with unpushed commits that are not merged.
+
+- example: `ws repo prune api --delete`
+- changes: with --delete, local ta/* branches only
+- exit: 0 ok, 1 failed, 2 bad usage
+
 ### `ws repo remote refresh`
 
 Ask the broker whether this checkout's repo takes agent pushes and point its pushurl at the git gate (or remove it).
@@ -97,6 +105,14 @@ Fast-forward the spec checkout like `ws repo pull`.
 - example: `ws openspec pull`
 - changes: the spec checkout's default branch (fast-forward only)
 - exit: 0 ok, 1 refused or behind, 2 bad usage
+
+### `ws openspec prune [--delete]`
+
+Like `ws repo prune`, for the spec checkout.
+
+- example: `ws openspec prune`
+- changes: with --delete, local ta/* branches of the spec checkout only
+- exit: 0 ok, 1 failed, 2 bad usage
 
 ### `ws openspec start STORE CHANGE`
 

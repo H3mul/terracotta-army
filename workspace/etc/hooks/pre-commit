@@ -1,0 +1,19 @@
+#!/bin/sh
+# System-wide pre-commit hook: a base clone stays pristine. No commit on the default branch of a checkout under
+# <root>/dev or the spec checkout; topics start with `ws repo start`. Other repos are not ours to police.
+# core.hooksPath replaces a repo's own hooks dir, so run the repo's pre-commit afterwards.
+root="${WS_ROOT:-/workspace}"
+top="$(git rev-parse --show-toplevel)"
+case "$top" in
+  "$root"/dev/*|"$root"/openspec)
+    branch="$(git symbolic-ref --short -q HEAD)"
+    default="$(git symbolic-ref --short -q refs/remotes/origin/HEAD)"
+    default="${default#origin/}"
+    if [ -n "$branch" ] && [ "$branch" = "${default:-main}" ]; then
+      echo "ws: $branch is the default branch of this base clone and takes no commits. Start a topic: ws repo start $(basename "$top") ta/TOPIC (spec checkout: ws openspec start STORE CHANGE)" >&2
+      exit 1
+    fi ;;
+esac
+repo_hook="$(git rev-parse --git-dir)/hooks/pre-commit"
+[ -x "$repo_hook" ] && exec "$repo_hook" "$@"
+exit 0

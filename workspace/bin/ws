@@ -330,6 +330,58 @@ def repo_slug(cwd: str) -> str:
     return m[1] if m else ""
 
 
+def local_topics(cwd: str) -> list[str]:
+    return git(cwd, "for-each-ref", "--format=%(refname:short)", "refs/heads/ta/", check=False).stdout.split()
+
+
+def unpushed(cwd: str, branch: str, default: str) -> int:
+    """Commits on the branch that exist nowhere on the remote: against its own remote-tracking ref when it has one, else the default branch."""
+    base = f"origin/{branch}" if git(cwd, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}", check=False).returncode == 0 else f"origin/{default}"
+    return int(git(cwd, "rev-list", "--count", f"{base}..{branch}", check=False).stdout.strip() or 0)
+
+
+def stale_reason(cwd: str, branch: str, default: str, remote: bool = True) -> str:
+    """Why a local topic branch is finished, derived from git rather than from what `ws` happened to see; '' when it is not.
+    `remote` asks the remote whether the branch is gone (network); status passes False. Never says yes for a branch that
+    was not merged and has unpushed commits (the callers check `unpushed` for the weaker reasons)."""
+    if git(cwd, "merge-base", "--is-ancestor", branch, f"origin/{default}", check=False).returncode == 0:
+        return f"merged into origin/{default}"
+    if f"{repo_slug(cwd)}:{branch}" in merged_set():
+        return "its pull request was merged"
+    # pushed once (the tracking ref exists, ws fetches without --prune) and now absent from the remote: "delete head branches"
+    if remote and git(cwd, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{branch}", check=False).returncode == 0 \
+            and git(cwd, "ls-remote", "--exit-code", "--heads", "origin", f"refs/heads/{branch}", check=False).returncode == 2:
+        return "its remote branch is gone"
+    return ""
+
+
+def prune_branches(d: pathlib.Path, delete: bool) -> int:
+    """Delete (or with the default dry run, list) local ta/* topic branches that are finished. Never the current branch,
+    never one with unpushed commits unless it is merged into the default branch."""
+    cwd = str(d)
+    if not fetch(d):
+        return 1
+    default, current = default_branch(cwd), git(cwd, "symbolic-ref", "--short", "HEAD", check=False).stdout.strip()
+    n = 0
+    for b in local_topics(cwd):
+        why = stale_reason(cwd, b, default)
+        if not why or b == current:
+            continue
+        lost = 0 if why.startswith("merged into") else unpushed(cwd, b, default)
+        if lost:
+            print(f"{d.name}: keep {b}: {why}, but {lost} commit(s) were never pushed")
+        elif delete:
+            git(cwd, "branch", "-D", "-q", b, check=False)
+            print(f"{d.name}: deleted {b} ({why})")
+            n += 1
+        else:
+            print(f"{d.name}: would delete {b} ({why})")
+            n += 1
+    if not delete and n:
+        print(f"{d.name}: {n} stale branch(es); run again with --delete to remove them")
+    return 0
+
+
 def settle(d: pathlib.Path, branch: str) -> None:
     """After a merge: move the checkout from the merged branch to the fast-forwarded default branch and drop the branch.
     Leaves everything alone when the tree is dirty or the branch holds commits that were never pushed."""
@@ -452,7 +504,8 @@ def checkout_info(d: pathlib.Path) -> dict:
     c = counts(str(d))
     return {"name": d.name, "path": str(d), "branch": git(str(d), "symbolic-ref", "--short", "HEAD", check=False).stdout.strip() or "(detached)",
             "ahead": c[0] if c else None, "behind": c[1] if c else None,
-            "dirty": bool(git(str(d), "status", "--porcelain", check=False).stdout.strip())}
+            "dirty": bool(git(str(d), "status", "--porcelain", check=False).stdout.strip()),
+            "stale": [b for b in local_topics(str(d)) if stale_reason(str(d), b, default_branch(str(d)), remote=False)]}
 
 
 def info_line(i: dict) -> str:
@@ -512,7 +565,9 @@ def pull_checkout(d: pathlib.Path, check: int | None) -> int:
 def start_branch(d: pathlib.Path, branch: str) -> int:
     """The one entry for a new task: a fresh branch cut from origin/<default>, with the base printed."""
     cwd = str(d)
-    merged = f"{repo_slug(cwd)}:{branch}" in merged_set()
+    merged = f"{repo_slug(cwd)}:{branch}" in merged_set() or (
+        git(cwd, "rev-parse", "--verify", "-q", f"refs/heads/{branch}", check=False).returncode == 0 and fetch(d)
+        and bool(stale_reason(cwd, branch, default_branch(cwd))) and not unpushed(cwd, branch, default_branch(cwd)))
     if git(cwd, "symbolic-ref", "--short", "HEAD", check=False).stdout.strip() == branch:
         if not merged:
             print(f"ws: already on {branch}")
@@ -732,6 +787,12 @@ def checks(o: dict) -> list[tuple[str, str, str]]:
     for i in o["repos"] + ([o["openspec"]["checkout"]] if o["openspec"] else []):
         if i["behind"]:
             add(i["behind"] <= 20, f"{i['name']} not far behind its upstream", f"{i['behind']} commits behind: `ws repo pull {i['name']}`" if i["name"] != "openspec" else f"{i['behind']} commits behind: `ws openspec pull`", "WARN")
+    for i in o["repos"] + ([o["openspec"]["checkout"]] if o["openspec"] else []):
+        cmd = "ws openspec prune" if i["name"] == "openspec" else f"ws repo prune {i['name']}"
+        if i["stale"]:
+            add(False, f"{i['name']} has no finished topic branches", f"{len(i['stale'])} stale ({', '.join(i['stale'][:3])}): `{cmd}`", "WARN")
+        if i["dirty"] and i["branch"] in ("main", "master"):
+            add(False, f"{i['name']} has no edits on its default branch", "edits belong on a topic branch: `ws repo start NAME ta/TOPIC`", "WARN")
     try:
         u = shutil.disk_usage(ROOT)
         add(u.free / u.total > 0.1, "workspace volume has free space", f"{u.free // 2**20} MiB free of {u.total // 2**20} MiB", "WARN")
@@ -953,6 +1014,25 @@ def repo_push(args: list[str]) -> int:
     cmd = ["git", "-C", cwd, "push", f"git@github.com:{slug}.git", branch]
     print("ws: " + "GIT_CONFIG_GLOBAL=/dev/null " + " ".join(cmd) + " (direct to GitHub, no gate)")
     return subprocess.run(cmd, env={**os.environ, "GIT_CONFIG_GLOBAL": "/dev/null"}, check=False).returncode
+
+
+def repo_prune(args: list[str]) -> int:
+    f, rest = parse(args, {"--delete": False})
+    if f is None or len(rest) > 1:
+        return usage_error("repo prune")
+    d = resolve_checkout(rest[0] if rest else None)
+    if d is None:
+        print("ws: no such checkout (name one from `ws repo list`, or run this inside one)", file=sys.stderr)
+        return 2
+    return prune_branches(d, "--delete" in f)
+
+
+def openspec_prune(args: list[str]) -> int:
+    f, rest = parse(args, {"--delete": False})
+    if f is None or rest:
+        return usage_error("openspec prune")
+    root = need_openspec()
+    return 2 if root is None else prune_branches(root, "--delete" in f)
 
 
 def repo_remote(args: list[str]) -> int:
@@ -1288,12 +1368,14 @@ RESOURCES: dict[str, tuple[str, str, str, dict]] = {
         "pull": V(repo_pull, "ws repo pull [NAME] [--check N]", "Fetch, then fast-forward the default branch. Refuses a dirty tree or another branch and never discards work. --check only reports and exits 1 when more than N commits behind.", "ws repo pull api --check 0", "the checkout's default branch (fast-forward only)", "0 ok or not behind, 1 refused, behind or fetch failed, 2 bad usage"),
         "start": V(repo_start, "ws repo start NAME ta/TOPIC", "Begin a task: fetch, cut ta/TOPIC from origin/<default> and print the base commit and its age. Refuses a dirty tree or an existing branch. A branch whose pull request `ws pr --wait` saw merged is reusable: its stale local and remote tips are cleared.", "ws repo start api ta/fix-login", "creates and switches to one branch; never touches uncommitted work"),
         "push": V(repo_push, "ws repo push --direct [BRANCH]", "Operator only: push over SSH with your forwarded agent (`ssh -A`), ignoring the gate rewrite. Refuses when no agent answers. Without BRANCH only the current ta/ branch is pushed. Agents never use this: they hold no key.", "ws repo push --direct ta/fix-login", "pushes one branch to GitHub; never touches the gate", "0 pushed, 1 no agent or push failed, 2 bad usage"),
+        "prune": V(repo_prune, "ws repo prune [NAME] [--delete]", "List local ta/* branches that are finished: merged into the default branch, their pull request seen merged, or their remote branch gone. Dry run unless --delete. Never touches the current branch or one with unpushed commits that are not merged.", "ws repo prune api --delete", "with --delete, local ta/* branches only"),
         "remote": V(repo_remote, "ws repo remote refresh", "Ask the broker whether this checkout's repo takes agent pushes and point its pushurl at the git gate (or remove it).", "ws repo remote refresh", "remote.origin.pushurl of this checkout"),
     }),
     "openspec": ("The central OpenSpec repo under <root>/openspec and its stores.", "WS_ROOT, OPENSPEC_REGISTRY, TG_GIT_GATE", "repo, pr", {
         "clone": V(openspec_clone, "ws openspec clone OWNER/REPO", "Clone the central spec repo into <root>/openspec and register its stores.", "ws openspec clone octo/openspec", "creates <root>/openspec; registers stores"),
         "sync": V(openspec_sync, "ws openspec sync", "Register every store under <root>/openspec with the openspec CLI.", "ws openspec sync", "the openspec registry"),
         "pull": V(openspec_pull, "ws openspec pull [--check N]", "Fast-forward the spec checkout like `ws repo pull`.", "ws openspec pull", "the spec checkout's default branch (fast-forward only)", "0 ok, 1 refused or behind, 2 bad usage"),
+        "prune": V(openspec_prune, "ws openspec prune [--delete]", "Like `ws repo prune`, for the spec checkout.", "ws openspec prune", "with --delete, local ta/* branches of the spec checkout only"),
         "start": V(openspec_start, "ws openspec start STORE CHANGE", "Cut ta/STORE/CHANGE from a fresh origin/<default> in the spec checkout.", "ws openspec start terracotta-army my-change", "creates and switches to one branch"),
         "new": V(openspec_new, "ws openspec new STORE CHANGE", "Start the branch and create <STORE>/openspec/changes/CHANGE/proposal.md. No .openspec.yaml: the merge guard refuses dot paths.", "ws openspec new homelab redis-upgrade", "creates one folder and file under the change"),
         "submit": V(openspec_submit, "ws openspec submit STORE CHANGE [--title T] [--body B]", "Check the branch against the merge guard (the checkout's own tools/spec_guard.py), commit the change folder and open the pull request through the gate. A refused pre-check says which rule.", "ws openspec submit homelab redis-upgrade --title 'redis upgrade'", "commits inside the change folder only; pushes ta/STORE/CHANGE; never merges", "0 opened, 1 refused or failed, 2 bad usage"),

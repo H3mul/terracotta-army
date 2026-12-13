@@ -214,6 +214,15 @@ def write_policy_digest() -> None:
         log(f"POLICY.md not refreshed ({e.__class__.__name__})")
 
 
+def pull_bases() -> None:
+    """Base clones stay pristine and catch up without a command (ta-workspace-pod 8.4): `ws repo pull` refuses a dirty tree or a topic branch."""
+    for d in sorted((pathlib.Path(os.environ.get("WS_ROOT", "/workspace")) / "dev").glob("*/.git")):
+        try:
+            subprocess.run(["ws", "repo", "pull", d.parent.name], capture_output=True, text=True, timeout=120, check=False)
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"{d.parent.name} not pulled ({e.__class__.__name__})")
+
+
 def sync_tools() -> None:
     """Apply the policy's approved extra tools (WorkspaceTool documents) beside the home sync. Non-fatal: an older broker or an outage leaves the tools as they are."""
     try:
@@ -228,6 +237,7 @@ def keep_home_fresh() -> None:
     while True:
         pull_spec()
         write_policy_digest()
+        pull_bases()
         sync_tools()
         try:
             home_sync()
