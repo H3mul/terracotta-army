@@ -31,6 +31,16 @@ def _files(root: Path, top: str) -> list[Path]:
     return out
 
 
+STAMP = ".engine-validated"  # beside policy/ and schema/, never inside the asset
+
+
+def stamp_engine(root: Path) -> str:
+    """`policy validate` records the engine version it ran on; `pack` writes that as `min_engine` (ta-policy-tree 15.1)."""
+    v = engine_version()
+    (root / STAMP).write_text(v + "\n")
+    return v
+
+
 def pack(root: Path, out: Path, version: str, commit: str) -> Path:
     """Validate `<root>/policy`, then write `<out>/policy-<version>.tar.gz` (policy/ and schema/) and `<out>/manifest.json`. Returns the asset.
 
@@ -47,7 +57,12 @@ def pack(root: Path, out: Path, version: str, commit: str) -> Path:
             info.size, info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = len(data), 0, 0o644, 0, 0, "", ""
             tar.addfile(info, io.BytesIO(data))
             sums[rel] = hashlib.sha256(data).hexdigest()
-    engine = engine_version()
+    try:
+        engine = (root / STAMP).read_text().strip()
+    except OSError:
+        raise ValueError(f"no {STAMP} in {root}: run `policy validate {root / 'policy'}` first; its engine version becomes min_engine") from None
+    if not engine:
+        raise ValueError(f"{root / STAMP} is empty: run `policy validate` again")
     out.mkdir(parents=True, exist_ok=True)
     asset = out / f"policy-{version}.tar.gz"
     asset.write_bytes(buf.getvalue())
