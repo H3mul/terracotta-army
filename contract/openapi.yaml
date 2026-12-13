@@ -91,6 +91,22 @@ paths:
                   rule: { type: string }
         "400": { description: Bad repo or number }
         "403": { description: Not a ta/** pull request on an eligible repo, or the broker is stopped }
+  /v1/repo-policy:
+    get:
+      summary: Sandbox, read-only. What the sandbox may do with a repo (ta-git-gate 7.11), audited. With `ref` it dry-runs the gate's policy rules (7.13).
+      parameters:
+        - { name: repo, in: query, required: true, schema: { type: string, example: "owner/name" } }
+        - { name: ref, in: query, required: false, schema: { type: string }, description: "A branch to ask about; adds `dry_run` to the answer" }
+        - { name: path, in: query, required: false, schema: { type: array, items: { type: string } }, style: form, explode: true }
+        - { name: force, in: query, required: false, schema: { type: string, enum: ["1"] } }
+        - { name: delete, in: query, required: false, schema: { type: string, enum: ["1"] } }
+        - { name: default, in: query, required: false, schema: { type: string }, description: "The repo's default branch as the caller knows it (default main)" }
+      responses:
+        "200":
+          description: "`member`, `policy` (version), `read`, `push` (resolved gate grants and `per_repo_per_day`), `notify`; with `ref`, `dry_run` {verdict allowed|refused, rule, text, note}. A policy check only: the gate inspects commit contents and stays the enforcer."
+        "400": { description: Bad repo }
+        "403": { description: The broker is stopped }
+        "404": { description: "Same body for a non-member and an absent repo: {member: false, reason: not_listed}" }
   /v1/workspace-tools:
     get:
       summary: Sandbox, read-only. The extra tools the workspace may install (WorkspaceTool policy documents), each as a mise spec with an exact version and checksums (ta-policy-tree T13)

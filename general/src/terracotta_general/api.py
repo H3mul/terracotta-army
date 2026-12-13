@@ -15,6 +15,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from terracotta_general import CONTRACT_VERSION
+from terracotta_general.gate.dryrun import dry_run
 from terracotta_general.broker import Broker
 from terracotta_general.credential import serve_credential
 from terracotta_general.github import GitHubError
@@ -186,6 +187,42 @@ def sandbox_app(b: Broker) -> Starlette:
             return JSONResponse({"eligible": False, "reason": Eligibility.NOT_LISTED if d.code is Code.NOT_LISTED else Eligibility.DENIED})
         return handler
 
+    async def repo_policy(request: Request) -> JSONResponse:
+        """Read-only: what the sandbox may do with a repo, from the active policy (ta-git-gate 7.11), and with `ref` (and `path`,
+        `force`, `delete`, `default`) the gate's own policy rules as a dry run (7.13). A non-member and a repo no document names
+        get the same answer, so it never says whether a private repo exists. Nothing here is a credential."""
+        who = await authenticate(b, request)
+        if isinstance(who, JSONResponse):
+            return who
+        repo = _valid_repo(request.query_params.get("repo"))
+        if repo is None:
+            return _refuse(b, 400, "query must carry repo=owner/name", caller=who)
+        if b.life and b.life.stopped:
+            return JSONResponse({"hint": "the broker is stopped"}, status_code=403)
+        pol = b.policy()
+        b.audit.write("repo-policy", repo=repo, caller=who)
+        g = pol.grants(repo)
+        if g is None:
+            return JSONResponse({"member": False, "reason": Eligibility.NOT_LISTED}, status_code=404)
+        gate, n = pol.gate(repo), pol.notify(repo)
+        out: dict[str, Any] = {
+            "member": True, "policy": pol.version(), "read": {"enabled": g.read.enabled},
+            "push": {"enabled": g.push.enabled, "allowed_refs": list(gate.allowed_refs), "denied_refs": list(gate.denied_refs),
+                     "paths": None if gate.paths is None else list(gate.paths), "allow_force": gate.allow_force,
+                     "allow_delete": gate.allow_delete, "per_repo_per_day": pol.per_repo_per_day(repo)},
+            "notify": {"channel": n.channel or "", "events": sorted(str(e) for e in n.events)}}
+        ref = request.query_params.get("ref")
+        if ref is not None:
+            default = request.query_params.get("default") or "main"
+            if not g.push.enabled:
+                out["dry_run"] = {"verdict": "refused", "rule": "not-eligible", "text": "its GitRepo document switches `push` off"}
+            else:
+                v = dry_run(gate, ref, default, request.query_params.getlist("path"), request.query_params.get("force") == "1",
+                            request.query_params.get("delete") == "1")
+                out["dry_run"] = {"verdict": "allowed" if v.ok else "refused", "rule": v.rule, "text": v.reason, "default_branch": default,
+                                  "note": "a policy check: the gate also inspects commit contents and stays the enforcer"}
+        return JSONResponse(out)
+
     async def workspace_tools(request: Request) -> JSONResponse:
         """Read-only: the extra tools the workspace may install, from the active policy (WorkspaceTool documents): mise spec, exact
         version and checksums. The workspace pins exactly these; there is nothing to ask for here (ta-policy-tree T13)."""
@@ -234,6 +271,7 @@ def sandbox_app(b: Broker) -> Starlette:
     return Starlette(routes=[
         Route("/healthz", healthz),
         Route("/v1/pr-status", pr_status),
+        Route("/v1/repo-policy", repo_policy),
         Route("/v1/workspace-tools", workspace_tools),
         Route("/v1/credential", credential, methods=["POST"]),
         Route("/v1/notify", notify, methods=["POST"]),

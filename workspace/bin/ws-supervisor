@@ -196,6 +196,24 @@ def pull_spec() -> None:
         log(f"spec checkout not pulled ({e.__class__.__name__})")
 
 
+def write_policy_digest() -> None:
+    """/workspace/POLICY.md: one generated line per checkout (`ws repo policy --all --brief`), so a session knows its limits up front.
+    Rewritten only when the body changes, i.e. when a policy release changes what it says (7.14b)."""
+    path = pathlib.Path(os.environ.get("WS_ROOT", "/workspace")) / "POLICY.md"
+    try:
+        r = subprocess.run(["ws", "repo", "policy", "--all", "--brief"], capture_output=True, text=True, timeout=120, check=False)
+        body = lambda t: t.split("\n", 1)[1] if "\n" in t else t  # noqa: E731 - the first line carries the time
+        if r.returncode == 0 and (not path.is_file() or body(path.read_text()) != body(r.stdout)):
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(r.stdout)
+            tmp.replace(path)
+            log("POLICY.md refreshed")
+        elif r.returncode:
+            log(f"POLICY.md not refreshed: {(r.stderr or r.stdout).strip()[-200:]}")
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"POLICY.md not refreshed ({e.__class__.__name__})")
+
+
 def sync_tools() -> None:
     """Apply the policy's approved extra tools (WorkspaceTool documents) beside the home sync. Non-fatal: an older broker or an outage leaves the tools as they are."""
     try:
@@ -209,6 +227,7 @@ def sync_tools() -> None:
 def keep_home_fresh() -> None:
     while True:
         pull_spec()
+        write_policy_digest()
         sync_tools()
         try:
             home_sync()

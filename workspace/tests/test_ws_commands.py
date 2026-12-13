@@ -390,3 +390,21 @@ def test_a_429_from_the_gate_shows_the_reason_and_when_it_ages_out(tmp_path):
         os.environ.pop("TG_TOKEN_FILE")
         srv.shutdown()
     assert "daily push limit for this repo reached" in out and "1 h 30 min" in out
+
+def test_repo_policy_words_and_the_digest_line():
+    ws = load()
+    o = {"member": True, "policy": "20261212.6", "read": {"enabled": True}, "notify": {"channel": "mem", "events": ["pr_open"]},
+         "push": {"enabled": True, "allowed_refs": ["main", "ta/**"], "denied_refs": [], "paths": ["contributions/"], "allow_force": False,
+                  "allow_delete": False, "per_repo_per_day": 24}}
+    text = "\n".join(ws.policy_words("h3mul/claude-mem-store", o))
+    assert "main, ta/**" in text and "contributions/" in text and "force-push: no" in text and "to mem" in text
+    assert ws.policy_brief("h3mul/claude-mem-store", o) == "- h3mul/claude-mem-store: push main, ta/**; paths contributions/; force no, delete no; 24/day"
+    o["push"].update(enabled=False)
+    assert ws.policy_brief("o/r", o) == "- o/r: no push"
+
+
+def test_repo_policy_exit_codes(tmp_path):
+    rig = Rig(tmp_path)
+    assert rig.ws("repo", "policy", "--path", "x").returncode == 2        # --path needs --ref
+    assert rig.ws("repo", "policy", "--all").returncode == 2              # --all needs --brief
+    assert rig.ws("repo", "policy", "nope").returncode == 2               # not a checkout, not OWNER/REPO
