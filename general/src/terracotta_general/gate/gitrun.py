@@ -16,6 +16,7 @@ class Result:
     rc: int
     out: bytes
     err: str
+    accepted: bool = False  # set by Receive.receive: the gate let the push through and GitHub took it
 
 
 def base_env(extra: Mapping[str, str] | None = None) -> dict[str, str]:

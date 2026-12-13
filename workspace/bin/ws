@@ -186,6 +186,22 @@ def remote_refresh() -> int:
     return 0
 
 
+def gate_refusal(repo: str) -> str:
+    """git shows only `HTTP 429` for a push over the gate's budget. An empty push to the gate gets the same 429 with the reason in
+    the body and `Retry-After` (ta-git-gate 7.16); it is refused before anything is read and spends nothing. '' if the gate does not say."""
+    try:
+        bearer = pathlib.Path(os.environ.get("TG_TOKEN_FILE", "/var/run/secrets/terracotta/token")).read_text().strip()
+        urllib.request.urlopen(urllib.request.Request(gate_url(repo) + "/git-receive-pack", data=b"", headers={"Authorization": f"Bearer {bearer}"}), timeout=15)
+    except urllib.error.HTTPError as e:
+        if e.code == 429 and (wait := e.headers.get("Retry-After", "")).isdigit():
+            n = int(wait)
+            when = f"{n // 3600} h {n % 3600 // 60} min" if n >= 3600 else f"{max(1, n // 60)} min" if n >= 60 else f"{n} s"
+            return f"{e.read().decode(errors='replace').strip()} (the oldest counted push ages out in about {when}; the operator can reset the count)"
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
 def pr_open(title: str | None, body: str | None, base: str | None, cwd: str | None = None) -> int:
     """Push the current ta/* branch, open (or find) its pull request, and have the broker announce it in chat."""
     cwd = cwd or os.getcwd()
@@ -200,7 +216,11 @@ def pr_open(title: str | None, body: str | None, base: str | None, cwd: str | No
         print(f"ws: the branch is {branch!r}; agents push only branches named ta/<topic> (git switch -c ta/<topic>) "
               "and the default branch is never pushed", file=sys.stderr)
         return 2
-    if subprocess.run(["git", "-C", cwd, "push", "-q", "origin", f"HEAD:refs/heads/{branch}"], check=False).returncode:
+    pushed = subprocess.run(["git", "-C", cwd, "push", "-q", "origin", f"HEAD:refs/heads/{branch}"], stderr=subprocess.PIPE, text=True, check=False)
+    sys.stderr.write(pushed.stderr)
+    if pushed.returncode:
+        if "429" in pushed.stderr and uses_gate(cwd) and (why := gate_refusal(repo)):
+            print(f"ws: {why}", file=sys.stderr)
         print(f"ws: could not push {branch}; the line above says why. Show it to the user and stop", file=sys.stderr)
         return 1
     base = base or git(cwd, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", check=False).stdout.strip().removeprefix("origin/") or "main"
