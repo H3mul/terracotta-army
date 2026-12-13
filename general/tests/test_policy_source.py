@@ -15,7 +15,7 @@ import pytest
 import yaml
 from factory import BROKER, repo_doc
 
-from terracotta_general.policy_tree.pack import pack
+from terracotta_general.policy_tree.pack import pack, stamp_engine
 from terracotta_general.policy_tree.source import (
     Asset,
     GitHubReleaseApi,
@@ -90,6 +90,7 @@ def build(tmp: Path, tag: str, repos: dict[str, str] | None = None, commit: str 
     (src / "schema").mkdir(exist_ok=True)
     (src / "schema/broker.schema.json").write_text("{}\n")
     out = tmp / f"out-{tag}"
+    stamp_engine(src)
     pack(src, out, tag, commit)
     return {f"policy-{tag}.tar.gz": (out / f"policy-{tag}.tar.gz").read_bytes(), "manifest.json": (out / "manifest.json").read_bytes()}
 

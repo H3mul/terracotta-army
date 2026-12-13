@@ -196,7 +196,7 @@ HEAD commit's check runs and statuses with the repo's read token (needs `grants.
    valid change: swap in memory, revoke read tokens it forbids, save to state, audit old→new version
 ```
 
-There is no `policy approve`: review happens in the policy repo. `policy show` is read-only, and `policy validate DIR` checks a tree offline with the same loader
+There is no `policy approve`: review happens in the policy repo. `policy show` is read-only, and `policy validate DIR` checks a tree offline (and stamps the engine version it ran on in `.engine-validated` beside `DIR`; `policy pack` writes that as `min_engine` and refuses without it) with the same loader
 that CI and the broker use. The broker and gate follow `ta-policy`'s latest release (`TG_POLICY_SOURCE=release`, `TG_POLICY_REPO`, optional `TG_POLICY_PIN`): a release
 counts only if `github-actions[bot]` published it, its manifest commit is on the remote's `main`, and the hashes and engine range check out. A mounted
 directory (`TG_POLICY_PATH`, for Compose and development) is re-read when anything in it changes. A broker with no saved release and no valid tree denies everything.

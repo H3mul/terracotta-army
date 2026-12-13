@@ -190,7 +190,9 @@ def policy_validate(directory: Path) -> None:
         raise typer.Exit(1) from None
     if tree.broker is None:
         typer.echo("warning: no GitBroker document under brokers/: the git broker and gate deny every request", err=True)
-    typer.echo(f"ok: {len(pol.repos)} member repos")
+    from terracotta_general.policy_tree.pack import stamp_engine
+    stamp = stamp_engine(directory.resolve().parent)  # the engine that just validated it: `pack` writes it as min_engine
+    typer.echo(f"ok: {len(pol.repos)} member repos (validated with engine {stamp})")
 
 
 @policy.command("outcome")

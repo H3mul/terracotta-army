@@ -14,7 +14,7 @@ from typer.testing import CliRunner
 
 from terracotta_general.cli import app
 from terracotta_general.policy_tree.models import KINDS
-from terracotta_general.policy_tree.pack import schemas
+from terracotta_general.policy_tree.pack import schemas, stamp_engine
 
 runner = CliRunner()
 
@@ -75,6 +75,7 @@ def _pack_root(tmp_path: Path) -> Path:
         f = tmp_path / "src" / rel
         f.parent.mkdir(parents=True, exist_ok=True)
         f.write_text(text)
+    stamp_engine(tmp_path / "src")  # what `policy validate` leaves behind
     return tmp_path / "src"
 
 
@@ -104,3 +105,16 @@ def test_pack_refuses_an_invalid_tree_and_an_unsafe_member(tmp_path):
     (src / "policy/repos/a.yaml").write_text("schema: 1\nkind: Nope\n")
     r = runner.invoke(app, ["policy", "pack", str(src), str(tmp_path / "o"), "v", "c"])
     assert r.exit_code == 1 and "repos/a.yaml" in r.output and not (tmp_path / "o/policy-v.tar.gz").exists()
+
+
+def test_validate_stamps_the_engine_and_pack_writes_it_as_min_engine(tmp_path):
+    from terracotta_general.policy_tree.source import engine_version
+    src = _pack_root(tmp_path)
+    (src / ".engine-validated").unlink()
+    r = runner.invoke(app, ["policy", "pack", str(src), str(tmp_path / "o"), "v", "c"])
+    assert r.exit_code == 1 and "run `policy validate" in r.output and not (tmp_path / "o").exists()   # no stamp, no release
+    assert runner.invoke(app, ["policy", "validate", str(src / "policy")]).exit_code == 0
+    assert (src / ".engine-validated").read_text().strip() == engine_version()
+    (src / ".engine-validated").write_text("9.9.9\n")                                              # what a different validating engine would leave
+    assert runner.invoke(app, ["policy", "pack", str(src), str(tmp_path / "o"), "v", "c"]).exit_code == 0
+    assert json.loads((tmp_path / "o/manifest.json").read_text())["min_engine"] == "9.9.9"           # the stamp, not the packing engine
