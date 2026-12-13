@@ -30,6 +30,14 @@ The same line for one checkout (NAME, or the one you are in).
 - changes: nothing
 - exit: 0 ok, 1 failed, 2 bad usage
 
+### `ws repo policy [NAME|OWNER/REPO] [--json] [--ref REF [--path P]... [--force] [--delete]] | --all --brief`
+
+What the policy lets you do with a repo: pushes to which refs and paths, force and delete, who is told. With --ref it dry-runs the gate's policy rules (same rule ids; it does not inspect commit contents). --all --brief prints the one-line digest the supervisor keeps in /workspace/POLICY.md. Run it before a push that is not to ta/**, and after any gate refusal.
+
+- example: `ws repo policy claude-mem-store --ref main --path contributions/a.md`
+- changes: nothing
+- exit: 0 served with push on, 1 not served or push off, 2 bad usage
+
 ### `ws repo pull [NAME] [--check N]`
 
 Fetch, then fast-forward the default branch. Refuses a dirty tree or another branch and never discards work. --check only reports and exits 1 when more than N commits behind.

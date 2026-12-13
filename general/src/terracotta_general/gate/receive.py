@@ -94,7 +94,7 @@ class Receive:
         if not verdict.ok:
             for u in updates:  # every ref command is recorded, the one that broke a rule and its siblings alike
                 self._log("gate-refused", repo, caller, u, verdict.rule)
-            return {"ok": False, "messages": [f"gate: push refused by rule {verdict.rule}: {verdict.reason}"]}
+            return {"ok": False, "messages": [f"gate: push refused by rule {verdict.rule}: {verdict.reason} (run `ws repo policy` to see what this repo allows)"]}
         # The quarantine must be inside this repo's own object store: a hook peer may not point the push elsewhere.
         objs = (cache_dir / "objects").resolve()
         env = msg["env"]  # empty for a push with no pack (a delete): there is no quarantine
@@ -109,7 +109,7 @@ class Receive:
         if not scoped.ok:
             for u in updates:
                 self._log("gate-refused", repo, caller, u, scoped.rule)
-            return {"ok": False, "messages": [f"gate: push refused by rule {scoped.rule}: {scoped.reason}"]}
+            return {"ok": False, "messages": [f"gate: push refused by rule {scoped.rule}: {scoped.reason} (run `ws repo policy` to see what this repo allows)"]}
         entries = dict(verdict.entries)
         r = await self._up.push(repo, cache_dir, updates, {k: str(v) for k, v in msg["env"].items()})
         if r.rc != 0:

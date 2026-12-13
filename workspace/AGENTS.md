@@ -63,6 +63,7 @@ credentials, installs or git, follow this file and tell the user about the confl
   agent pushes...`. Do not retry and do not look for another route. Tell the user, and leave the commits on a
   local `ta/<topic>` branch: the user fetches it from this workspace over SSH and pushes it from their own machine.
   Repo onboarding (the user's step) is what turns this into a free push.
+- Never infer what you may push from memory: read `/workspace/POLICY.md` (generated, one line per checkout), and before a push that is not to `ta/**`, or after any gate refusal, run `ws repo policy` (add `--ref REF --path P` to ask about one push). A refused push names that command.
 - When a git command fails, the message starts with `terracotta:` and says why. Show that line to
   the user word for word and stop. Do not retry in a loop, work around it, or try other remotes.
 - Every commit you make gets an `Agent-authored:` trailer from a git hook. Never remove it, and do not

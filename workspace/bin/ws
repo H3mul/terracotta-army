@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(os.environ.get("WS_ROOT", "/workspace"))
@@ -198,7 +199,7 @@ def pr_open(title: str | None, body: str | None, base: str | None, cwd: str | No
     repo = m[1]
     if not branch.startswith("ta/"):
         print(f"ws: the branch is {branch!r}; agents push only branches named ta/<topic> (git switch -c ta/<topic>) "
-              "and the default branch is never pushed", file=sys.stderr)
+              "and the default branch is never pushed. `ws repo policy` shows what this repo allows", file=sys.stderr)
         return 2
     if subprocess.run(["git", "-C", cwd, "push", "-q", "origin", f"HEAD:refs/heads/{branch}"], check=False).returncode:
         print(f"ws: could not push {branch}; the line above says why. Show it to the user and stop", file=sys.stderr)
@@ -799,6 +800,116 @@ def repo_start(args: list[str]) -> int:
     return start_branch(d, args[1])
 
 
+def policy_query(slug: str, extra: str = "") -> tuple[int, dict]:
+    return broker_post(f"/v1/repo-policy?repo={slug.lower()}{extra}", None)  # a GET: no body
+
+
+def policy_words(slug: str, o: dict) -> list[str]:
+    """The broker's answer in plain words: what an agent may do with the repo and who is told."""
+    p, n = o["push"], o["notify"]
+    if not p["enabled"]:
+        return [f"{slug}: a member, but its policy switches push off (read: {'yes' if o['read']['enabled'] else 'no'})"]
+    refs = ", ".join(p["allowed_refs"]) + (f" (not {', '.join(p['denied_refs'])})" if p["denied_refs"] else "")
+    return [f"{slug}: served by the git gate (policy {o.get('policy') or 'unknown'})",
+            f"  pushes to: {refs}", f"  paths: {', '.join(p['paths']) if p['paths'] else 'the whole repo'}",
+            f"  force-push: {'yes' if p['allow_force'] else 'no'}, delete a branch: {'yes' if p['allow_delete'] else 'no'}, {p['per_repo_per_day']} pushes a day",
+            f"  read: {'yes' if o['read']['enabled'] else 'no'}; pull-request notices: {', '.join(n['events']) or 'none'} to {n['channel'] or 'the default channel'}"]
+
+
+def policy_brief(slug: str, o: dict) -> str:
+    p = o["push"]
+    if not p["enabled"]:
+        return f"- {slug}: no push"
+    return (f"- {slug}: push {', '.join(p['allowed_refs'])}; paths {', '.join(p['paths']) if p['paths'] else 'all'}; "
+            f"force {'yes' if p['allow_force'] else 'no'}, delete {'yes' if p['allow_delete'] else 'no'}; {p['per_repo_per_day']}/day")
+
+
+def policy_digest() -> tuple[int, str]:
+    """One line per checkout (the spec checkout included) for /workspace/POLICY.md, which the supervisor refreshes."""
+    lines, version = [], None
+    for d in checkouts() + ([openspec_root()] if openspec_root() else []):
+        slug = repo_slug(str(d))
+        if not slug:
+            continue
+        code, o = policy_query(slug)
+        if code == 0:
+            return 1, "ws: the broker did not answer\n"
+        version = version or o.get("policy")
+        if code not in (200, 404) or (code == 404 and o.get("member") is not False):
+            return 1, f"ws: the broker has no policy answer for {slug} (HTTP {code}; an older broker release?)\n"
+        lines.append(f"- {slug}: not served by the gate" if code == 404 else policy_brief(slug, o))
+    head = (f"# Policy digest, generated {time.strftime('%Y-%m-%d %H:%M', time.gmtime())} UTC from policy {version or 'unknown'}; do not edit\n"
+            "If a refusal disagrees with this, run `ws repo policy` (add `--ref REF --path P` to ask about one push).\n")
+    return 0, head + "\n".join(lines) + "\n"
+
+
+def repo_policy(args: list[str]) -> int:
+    """`ws repo policy [NAME|OWNER/REPO] [--json] [--ref REF [--path P ...] [--force] [--delete]] | --all --brief` (ta-git-gate 7.12-7.14b)."""
+    as_json, brief, every, ref, paths, force, delete, rest = False, False, False, None, [], False, False, []
+    it = iter(args)
+    for a in it:
+        if a == "--json":
+            as_json = True
+        elif a == "--brief":
+            brief = True
+        elif a == "--all":
+            every = True
+        elif a == "--force":
+            force = True
+        elif a == "--delete":
+            delete = True
+        elif a in ("--ref", "--path"):
+            v = next(it, None)
+            if v is None or v.startswith("--"):
+                return usage_error("repo policy")
+            if a == "--ref":
+                ref = v
+            else:
+                paths.append(v)
+        elif a.startswith("--"):
+            return usage_error("repo policy")
+        else:
+            rest.append(a)
+    if every or brief:
+        if not (every and brief) or rest or ref or paths:
+            return usage_error("repo policy")
+        rc, text = policy_digest()
+        print(text, end="", file=sys.stdout if rc == 0 else sys.stderr)
+        return rc
+    if len(rest) > 1 or (paths or force or delete) and ref is None:
+        return usage_error("repo policy")
+    d, slug = None, ""
+    if rest and REPO.fullmatch(rest[0]):
+        slug = rest[0]
+    else:
+        d = resolve_checkout(rest[0] if rest else None)
+        slug = repo_slug(str(d)) if d else ""
+    if not slug:
+        print("ws: name OWNER/REPO, a checkout from `ws repo list`, or run this inside a checkout of a GitHub repo", file=sys.stderr)
+        return 2
+    q = ""
+    if ref is not None:
+        q = f"&ref={urllib.parse.quote(ref)}&default={urllib.parse.quote(default_branch(str(d)) if d else 'main')}" \
+            + "".join(f"&path={urllib.parse.quote(p)}" for p in paths) + ("&force=1" if force else "") + ("&delete=1" if delete else "")
+    code, o = policy_query(slug, q)
+    if code == 0:
+        print("ws: could not ask the broker; tell the user", file=sys.stderr)
+        return 1
+    if code == 404 and o.get("member") is False:
+        print(f"terracotta: {slug} is not served by the git gate (no GitRepo document names it); the user adds it to the policy", file=sys.stderr)
+        return 1
+    if code != 200:
+        print(f"ws: the broker answered {code} ({o.get('hint') or o.get('error') or 'no reason'})", file=sys.stderr)
+        return 1
+    if as_json:
+        print(json.dumps(o, indent=2))
+    else:
+        print("\n".join(policy_words(slug, o)))
+        if (r := o.get("dry_run")):
+            print(f"  {ref}: " + ("allowed" if r["verdict"] == "allowed" else f"refused: {r['rule']}: {r['text']}") + f" ({r.get('note') or 'push policy not enabled'})")
+    return 0 if o["push"]["enabled"] else 1
+
+
 def repo_remote(args: list[str]) -> int:
     return remote_refresh() if args == ["refresh"] else usage_error("repo remote")
 
@@ -1128,6 +1239,7 @@ RESOURCES: dict[str, tuple[str, str, str, dict]] = {
         "clone": V(repo_clone, "ws repo clone OWNER/REPO [NAME]", "Clone a repo into <root>/dev/NAME, set its push route and link its spec store.", "ws repo clone octo/api", "creates <root>/dev/NAME; never pushes"),
         "list": V(repo_list, "ws repo list", "Every checkout with its branch, ahead and behind its upstream (local refs, no network) and a modified flag.", "ws repo list", "nothing"),
         "status": V(repo_status, "ws repo status [NAME]", "The same line for one checkout (NAME, or the one you are in).", "ws repo status api", "nothing"),
+        "policy": V(repo_policy, "ws repo policy [NAME|OWNER/REPO] [--json] [--ref REF [--path P]... [--force] [--delete]] | --all --brief", "What the policy lets you do with a repo: pushes to which refs and paths, force and delete, who is told. With --ref it dry-runs the gate's policy rules (same rule ids; it does not inspect commit contents). --all --brief prints the one-line digest the supervisor keeps in /workspace/POLICY.md. Run it before a push that is not to ta/**, and after any gate refusal.", "ws repo policy claude-mem-store --ref main --path contributions/a.md", "nothing", "0 served with push on, 1 not served or push off, 2 bad usage"),
         "pull": V(repo_pull, "ws repo pull [NAME] [--check N]", "Fetch, then fast-forward the default branch. Refuses a dirty tree or another branch and never discards work. --check only reports and exits 1 when more than N commits behind.", "ws repo pull api --check 0", "the checkout's default branch (fast-forward only)", "0 ok or not behind, 1 refused, behind or fetch failed, 2 bad usage"),
         "start": V(repo_start, "ws repo start NAME ta/TOPIC", "Begin a task: fetch, cut ta/TOPIC from origin/<default> and print the base commit and its age. Refuses a dirty tree or an existing branch. A branch whose pull request `ws pr --wait` saw merged is reusable: its stale local and remote tips are cleared.", "ws repo start api ta/fix-login", "creates and switches to one branch; never touches uncommitted work"),
         "remote": V(repo_remote, "ws repo remote refresh", "Ask the broker whether this checkout's repo takes agent pushes and point its pushurl at the git gate (or remove it).", "ws repo remote refresh", "remote.origin.pushurl of this checkout"),
