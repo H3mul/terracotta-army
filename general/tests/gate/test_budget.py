@@ -5,6 +5,7 @@ import io
 import os
 import tempfile
 
+import pytest
 from factory import policy_set
 
 from terracotta_general.audit import AuditLog
@@ -65,6 +66,7 @@ def test_show_and_reset():
     assert b.reset() == 2 and b.show()["counted"] == 0
 
 
+@pytest.mark.covers("gate-budget-reset")
 def test_control_socket_is_0600_shows_resets_and_audits_the_uid():
     async def go():
         buf = io.StringIO()
