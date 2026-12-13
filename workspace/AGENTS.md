@@ -67,6 +67,7 @@ credentials, installs or git, follow this file and tell the user about the confl
   the user word for word and stop. Do not retry in a loop, work around it, or try other remotes.
 - Every commit you make gets an `Agent-authored:` trailer from a git hook. Never remove it, and do not
   bypass the hook (`--no-verify`, `core.hooksPath`).
+- Never edit or commit in a checkout while it is on the default branch (a hook refuses the commit): start a topic with `ws repo start NAME ta/TOPIC`, and in the spec checkout `ws openspec start`. `ws repo prune` and `ws openspec prune` list finished `ta/*` branches (add `--delete` to remove them).
 - Commit small and often on a branch. Never force-push. Never push the default branch: open a pull
   request instead.
 
