@@ -166,7 +166,7 @@ def test_a_notice_resolved_before_it_was_posted_is_never_posted(tmp_path):
 
 def test_post_ids_survive_a_controller_restart(tmp_path):
     feed = {"now": {"pending": [], "resolved": [], "notices": [{"id": "n1", "text": "one"}]}}
-    ob, seen = rig(tmp_path, feed)
+    ob, _seen = rig(tmp_path, feed)
     ob.cfg = Config(**{**ob.cfg.__dict__, "state_path": str(tmp_path / "state.json")})
     asyncio.run(ob.once())
     ob2, seen2 = rig(tmp_path, feed)

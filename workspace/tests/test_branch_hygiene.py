@@ -2,7 +2,7 @@
 
 import json
 
-from test_provenance import HOOKS, git, repo_with_system_config
+from test_provenance import git, repo_with_system_config
 from test_ws_commands import Rig, sh
 
 
@@ -50,7 +50,7 @@ def test_prune_keeps_a_gone_branch_with_unpushed_commits(tmp_path):
 
 
 def test_status_lists_stale_branches(tmp_path):
-    rig, up, d = rig_with_checkout(tmp_path)
+    rig, _up, d = rig_with_checkout(tmp_path)
     rig.git(d, "branch", "ta/empty")  # nothing on it: contained in main
     out = json.loads(rig.ws("status", "--json", cwd=rig.root).stdout)
     assert out["repos"][0]["stale"] == ["ta/empty"]

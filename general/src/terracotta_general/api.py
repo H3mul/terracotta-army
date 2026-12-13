@@ -15,9 +15,9 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 
 from terracotta_general import CONTRACT_VERSION
-from terracotta_general.gate.dryrun import dry_run
 from terracotta_general.broker import Broker
 from terracotta_general.credential import serve_credential
+from terracotta_general.gate.dryrun import dry_run
 from terracotta_general.github import GitHubError
 from terracotta_general.keys import KeysError
 from terracotta_general.lifecycle import digest

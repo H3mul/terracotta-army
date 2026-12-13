@@ -33,7 +33,7 @@ async def serve(path: str, budget: Budget, audit: AuditLog) -> asyncio.Server:
                 reply = {"ok": True, "cleared": n}
             else:
                 reply = {"ok": False, "error": "op must be show or reset"}
-        except (ValueError, OSError, asyncio.TimeoutError) as e:
+        except (TimeoutError, ValueError, OSError) as e:
             reply = {"ok": False, "error": e.__class__.__name__}
         writer.write(json.dumps(reply).encode() + b"\n")
         await writer.drain()

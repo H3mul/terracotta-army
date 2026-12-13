@@ -1,6 +1,7 @@
 """ta-git-gate 7.13: the broker's dry run against the real gate."""
 
 import pytest
+
 from terracotta_general.gate.dryrun import dry_run
 
 from .conftest import git

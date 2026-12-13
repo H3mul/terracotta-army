@@ -122,7 +122,7 @@ async def test_a_hold_survives_a_restart_and_posts_exactly_once(tmp_path):
     rig = Rig()
     state = str(tmp_path / "holds.json")
     audit = AuditLog(io.StringIO())
-    mk = lambda: Notices(App(rig.fake.client_id, PRIV, rig.fake.client(), audit=audit), lambda: rig.policy, audit, clock=rig.clk, state_path=state)  # noqa: E731
+    mk = lambda: Notices(App(rig.fake.client_id, PRIV, rig.fake.client(), audit=audit), lambda: rig.policy, audit, clock=rig.clk, state_path=state)
     first = mk()
     n = rig.pr()
     await first.pr_notice("octo/a", n)
