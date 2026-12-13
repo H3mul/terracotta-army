@@ -686,7 +686,7 @@ def checks(o: dict) -> list[tuple[str, str, str]]:
     add(fresh and bool(sup and sup.get("sshd")), "supervisor running and sshd up", "ws-supervisor is not reporting; the pod is unhealthy, tell the operator")
     home = (sup or {}).get("home_sync") or {}
     add(bool(home.get("ok")) and time.time() - home.get("ts", 0) < 12 * 3600, "home sync succeeded in the last 12 hours",
-        "run `ws home sync`; if it fails, TA_GIT_NAME/TA_GIT_EMAIL or TA_DOTFILES_REF are probably unset", "WARN")
+        "run `ws home sync`; if it fails, TA_DOTFILES_REF is probably unset", "WARN")
     if os.environ.get("TA_MEM_SYNC") == "1":
         mem = (sup or {}).get("mem_sync") or {}
         add(bool(mem.get("ok")), "mem-sync ran without error", f"see the log named in the status ({mem.get('error')})", "WARN")
@@ -696,10 +696,6 @@ def checks(o: dict) -> list[tuple[str, str, str]]:
     add(tcp_up(os.environ.get("TG_BROKER", "http://terracotta-general:8080")), "broker reachable", "the broker does not answer; reads will fail, tell the operator")
     add(pathlib.Path(os.environ.get("TG_TOKEN_FILE", "/var/run/secrets/terracotta/token")).is_file(), "workspace identity token mounted", "the projected token is missing; tell the operator")
     add(pathlib.Path(os.environ.get("WS_LLM_FILE", "/run/secrets/llm/CLAUDE_OAUTH_TOKEN")).is_file(), "LLM token file mounted", "the claude token Secret is not mounted; tell the operator", "WARN")
-    name = git(os.getcwd(), "config", "--get", "user.name", check=False).stdout.strip()
-    email = git(os.getcwd(), "config", "--get", "user.email", check=False).stdout.strip()
-    add(bool(name and email), "git identity set", "TA_GIT_NAME and TA_GIT_EMAIL are unset in the Sandbox env; run `ws home sync` after the operator sets them")
-    add(name == "terracotta-agent" or not name, "git identity is terracotta-agent", f"it is {name!r}; the operator's ~/.gitconfig may still be on the home volume", "WARN")
     try:
         add(bool(os.stat("/tmp").st_mode & 0o1000), "/tmp has the sticky bit", "the tmp-sticky init container did not run; tmux and claude-mem messaging need it", "WARN")
     except OSError:

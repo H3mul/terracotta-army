@@ -111,7 +111,7 @@ def test_session_env_passes_extras_but_never_a_secret(tmp_path, monkeypatch):
     ws = load()
     for k, v in {"TG_GIT_GATE": "http://gate", "TA_GIT_NAME": "bot", "MY_FLAG": "1", "OPENAI_API_KEY": "sk-x", "BAD NAME": "x"}.items():
         monkeypatch.setenv(k, v)
-    monkeypatch.setenv("WS_SESSION_ENV", "MY_FLAG, OPENAI_API_KEY BAD-NAME")
+    monkeypatch.setenv("WS_SESSION_ENV", "MY_FLAG, TA_GIT_NAME OPENAI_API_KEY BAD-NAME")
     tpl = tmp_path / "tpl"
     tpl.write_text("Port 2222\n")
     monkeypatch.setattr(ws, "SSHD_TEMPLATE", tpl)
