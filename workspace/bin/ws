@@ -887,6 +887,14 @@ def policy_query(slug: str, extra: str = "") -> tuple[int, dict]:
     return broker_post(f"/v1/repo-policy?repo={slug.lower()}{extra}", None)  # a GET: no body
 
 
+def budget_words(b: object) -> str:
+    """The gate's own count, as the broker last heard it: what is left, and when the oldest counted push ages out."""
+    if not isinstance(b, dict):
+        return "unknown (the gate has not reported lately)"
+    wait = f", the oldest counted push ages out in {b['resets_in'] // 60} min" if b.get("resets_in") else ""
+    return f"{b['remaining']} of {b['limit']} pushes left{wait}"
+
+
 def policy_words(slug: str, o: dict) -> list[str]:
     """The broker's answer in plain words: what an agent may do with the repo and who is told."""
     p, n = o["push"], o["notify"]
@@ -896,7 +904,8 @@ def policy_words(slug: str, o: dict) -> list[str]:
     return [f"{slug}: served by the git gate (policy {o.get('policy') or 'unknown'})",
             f"  pushes to: {refs}", f"  paths: {', '.join(p['paths']) if p['paths'] else 'the whole repo'}",
             f"  force-push: {'yes' if p['allow_force'] else 'no'}, delete a branch: {'yes' if p['allow_delete'] else 'no'}, {p['per_repo_per_day']} pushes a day",
-            f"  read: {'yes' if o['read']['enabled'] else 'no'}; pull-request notices: {', '.join(n['events']) or 'none'} to {n['channel'] or 'the default channel'}"]
+            f"  read: {'yes' if o['read']['enabled'] else 'no'}; pull-request notices: {', '.join(n['events']) or 'none'} to {n['channel'] or 'the default channel'}",
+            f"  budget today: {budget_words(o.get('budget'))}"]
 
 
 def policy_brief(slug: str, o: dict) -> str:
@@ -904,7 +913,8 @@ def policy_brief(slug: str, o: dict) -> str:
     if not p["enabled"]:
         return f"- {slug}: no push"
     return (f"- {slug}: push {', '.join(p['allowed_refs'])}; paths {', '.join(p['paths']) if p['paths'] else 'all'}; "
-            f"force {'yes' if p['allow_force'] else 'no'}, delete {'yes' if p['allow_delete'] else 'no'}; {p['per_repo_per_day']}/day")
+            f"force {'yes' if p['allow_force'] else 'no'}, delete {'yes' if p['allow_delete'] else 'no'}; "
+            + (f"{o['budget']['remaining']}/{o['budget']['limit']} pushes left" if isinstance(o.get("budget"), dict) else f"{p['per_repo_per_day']}/day"))
 
 
 def policy_digest() -> tuple[int, str]:

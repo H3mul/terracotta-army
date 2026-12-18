@@ -11,7 +11,7 @@ from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from terracotta_general import CONTRACT_VERSION
@@ -99,7 +99,7 @@ async def authenticate(b: Broker, request: Request, role: str = "sandbox") -> JS
     who = await b.auth.identify(token)
     if who is None:
         return _refuse(b, 401, "token not valid", budgeted=True)
-    if who != (b.controller_identity if role == "controller" else b.sandbox_identity):
+    if who != {"controller": b.controller_identity, "gate": b.gate_identity}.get(role, b.sandbox_identity):
         return _refuse(b, 403, f"caller is not the {role} identity", caller=who, budgeted=True)
     return who
 
@@ -135,6 +135,19 @@ async def apply_policy(b: Broker) -> bool:
 
 async def _revoke(b: Broker, repo: str) -> int:
     return await b.reads.revoke(repo) if b.reads else 0
+
+
+BUDGET_FRESH = 300.0  # a gate report older than this is "unknown", not a number that may be wrong
+
+
+def _budget(b: Broker, pol: Any, repo: str) -> dict[str, Any] | str:
+    """The repo's push budget from the gate's last report: counted, limit, remaining, and seconds until the oldest counted push ages out."""
+    r = b.budget
+    if not r or time.time() - r["received"] > BUDGET_FRESH:
+        return "unknown"
+    limit, n, oldest = pol.per_repo_per_day(repo), int(r["repos"].get(repo, 0)), r["oldest"].get(repo)
+    now = r["at"] + (time.time() - r["received"])  # the gate's clock, advanced by the time since the report
+    return {"counted": n, "limit": limit, "remaining": max(0, limit - n), "resets_in": max(0, int(oldest + 86400 - now)) if oldest else 0}
 
 
 def sandbox_app(b: Broker) -> Starlette:
@@ -211,6 +224,7 @@ def sandbox_app(b: Broker) -> Starlette:
                      "paths": None if gate.paths is None else list(gate.paths), "allow_force": gate.allow_force,
                      "allow_delete": gate.allow_delete, "per_repo_per_day": pol.per_repo_per_day(repo)},
             "notify": {"channel": n.channel or "", "events": sorted(str(e) for e in n.events)}}
+        out["budget"] = _budget(b, pol, repo)
         ref = request.query_params.get("ref")
         if ref is not None:
             default = request.query_params.get("default") or "main"
@@ -222,6 +236,36 @@ def sandbox_app(b: Broker) -> Starlette:
                 out["dry_run"] = {"verdict": "allowed" if v.ok else "refused", "rule": v.rule, "text": v.reason, "default_branch": default,
                                   "note": "a policy check: the gate also inspects commit contents and stays the enforcer"}
         return JSONResponse(out)
+
+    async def service_policy(request: Request) -> Response:
+        """Gate only: the policy release the broker applied (its manifest and asset), so the gate has one source and one pin.
+        The ETag is the version; an unchanged one answers 304."""
+        who = await authenticate(b, request, "gate")
+        if isinstance(who, JSONResponse):
+            return who
+        bundle = b.policy_source.bundle() if b.policy_source else None
+        if bundle is None:
+            return JSONResponse({"hint": "the broker has no policy release to serve"}, status_code=503)
+        etag = f'"{bundle["version"]}"'
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=304, headers={"ETag": etag})
+        return JSONResponse(bundle, headers={"ETag": etag})
+
+    async def service_report(request: Request) -> JSONResponse:
+        """Gate only: its push counters, so `repo-policy` can show the remaining budget. Kept in memory, last report wins."""
+        who = await authenticate(b, request, "gate")
+        if isinstance(who, JSONResponse):
+            return who
+        d = await _body(request)
+        try:
+            assert d is not None and isinstance(d["at"], (int, float)) and not isinstance(d["at"], bool)
+            repos = {k: int(v) for k, v in d["repos"].items() if _valid_repo(k) == k and not isinstance(v, bool)}
+            oldest = {k: float(v) for k, v in d["oldest"].items() if _valid_repo(k) == k}
+            assert len(d["repos"]) <= 500 and len(d["oldest"]) <= 500
+        except (AssertionError, KeyError, TypeError, ValueError, AttributeError):
+            return _refuse(b, 400, "body must be JSON: at, repos {repo: count}, oldest {repo: time}", caller=who)
+        b.budget = {"at": float(d["at"]), "repos": repos, "oldest": oldest, "received": time.time()}
+        return JSONResponse({"ok": True})
 
     async def workspace_tools(request: Request) -> JSONResponse:
         """Read-only: the extra tools the workspace may install, from the active policy (WorkspaceTool documents): mise spec, exact
@@ -272,6 +316,8 @@ def sandbox_app(b: Broker) -> Starlette:
         Route("/healthz", healthz),
         Route("/v1/pr-status", pr_status),
         Route("/v1/repo-policy", repo_policy),
+        Route("/s/v1/policy", service_policy),
+        Route("/s/v1/report", service_report, methods=["POST"]),
         Route("/v1/workspace-tools", workspace_tools),
         Route("/v1/credential", credential, methods=["POST"]),
         Route("/v1/notify", notify, methods=["POST"]),

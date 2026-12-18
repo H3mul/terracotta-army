@@ -31,8 +31,8 @@ def rig(tmp_path):
 def test_I2_sandbox_api_has_no_way_to_start_approve_or_extend_a_grant(rig):
     b = rig[0]
     paths = {r.path for r in sandbox_app(b).routes}
-    # the sandbox may ask for a credential, announce a PR, read its status, its own repo policy or the approved tool list (read-only policy data), never approve anything (no approvals exist)
-    assert paths == {"/healthz", "/v1/credential", "/v1/notify", "/v1/pr-status", "/v1/repo-policy", "/v1/workspace-tools", "/v1/status", "/c/v1/pending", "/c/v1/push-eligible", "/v1/push-eligible"}
+    # the sandbox may ask for a credential, announce a PR, read its status, its own repo policy or the approved tool list (the /s/v1 routes answer only the gate identity) (read-only policy data), never approve anything (no approvals exist)
+    assert paths == {"/healthz", "/v1/credential", "/v1/notify", "/v1/pr-status", "/v1/repo-policy", "/s/v1/policy", "/s/v1/report", "/v1/workspace-tools", "/v1/status", "/c/v1/pending", "/c/v1/push-eligible", "/v1/push-eligible"}
     c = TestClient(sandbox_app(b))
     for p in ("/admin/grant", "/admin/stop", "/v1/grant", "/v1/approve"):
         assert c.post(p, headers=H, json={"repo": "octo/other", "hash": "x"}).status_code == 404

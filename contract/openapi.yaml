@@ -103,10 +103,38 @@ paths:
         - { name: default, in: query, required: false, schema: { type: string }, description: "The repo's default branch as the caller knows it (default main)" }
       responses:
         "200":
-          description: "`member`, `policy` (version), `read`, `push` (resolved gate grants and `per_repo_per_day`), `notify`; with `ref`, `dry_run` {verdict allowed|refused, rule, text, note}. A policy check only: the gate inspects commit contents and stays the enforcer."
+          description: "(`budget`: {counted, limit, remaining, resets_in} from the gate's last report, or the string `unknown`) `member`, `policy` (version), `read`, `push` (resolved gate grants and `per_repo_per_day`), `notify`; with `ref`, `dry_run` {verdict allowed|refused, rule, text, note}. A policy check only: the gate inspects commit contents and stays the enforcer."
         "400": { description: Bad repo }
         "403": { description: The broker is stopped }
         "404": { description: "Same body for a non-member and an absent repo: {member: false, reason: not_listed}" }
+  /s/v1/policy:
+    get:
+      summary: Gate only (TG_GATE_IDENTITY), read-only. The policy release the broker applied, so the gate has one source and one pin (ta-release-v0-2-6 12.2).
+      parameters:
+        - { name: If-None-Match, in: header, required: false, schema: { type: string }, description: "The version as last received, quoted; unchanged answers 304" }
+      responses:
+        "200": { description: "`version`, `manifest` (manifest.json text) and `asset` (the release tarball, base64); `ETag` is the quoted version" }
+        "304": { description: Unchanged }
+        "403": { description: Caller is not the gate identity }
+        "503": { description: The broker follows no release, or has none applied }
+  /s/v1/report:
+    post:
+      summary: Gate only. The gate's push counters, kept in memory, last report wins; `repo-policy` shows the remaining budget from it, `unknown` when older than five minutes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [at, repos, oldest]
+              properties:
+                at: { type: number, description: "The gate's clock, seconds" }
+                repos: { type: object, additionalProperties: { type: integer }, description: "Counted accepted pushes in the last day, per repo" }
+                oldest: { type: object, additionalProperties: { type: number }, description: "Time of the oldest counted push, per repo" }
+      responses:
+        "200": { description: Recorded }
+        "400": { description: Malformed body }
+        "403": { description: Caller is not the gate identity }
   /v1/workspace-tools:
     get:
       summary: Sandbox, read-only. The extra tools the workspace may install (WorkspaceTool policy documents), each as a mise spec with an exact version and checksums (ta-policy-tree T13)

@@ -87,7 +87,7 @@ With `grants.push.ci_read` on for a repo, the agent runs `ws ci status` to see i
 
 ### The git gate (deployment)
 
-1. Run it: the `terracotta-gate` HelmRelease (homelab repo) runs `terracotta-general gate` with the Pusher key and the same policy source as the broker (`TG_POLICY_SOURCE=release` with `TG_POLICY_REPO`, or a mounted `TG_POLICY_PATH`).
+1. Run it: the `terracotta-gate` HelmRelease (homelab repo) runs `terracotta-general gate` with the Pusher key and `TG_BROKER` (it takes its policy from the broker, which holds the one pin, and reports its push counters back; it needs a projected token with the broker's audience at `TG_BROKER_TOKEN_PATH`). A mounted `TG_POLICY_PATH` is for tests and a standalone gate.
    Settings: `TG_GIT_GATE_PORT` (8081), `TG_GATE_CACHE_DIR`, `TG_GATE_CACHE_MAX` (bytes, 20 GiB), `TG_GATE_REPO_MAX` (5 GiB), `TG_GATE_MAX_PUSH` (256 MiB), `TG_AUDIT_FILE`. The workspace needs `TG_GIT_GATE`, the gate base URL (default `http://terracotta-gate:8081`; the dotfiles `pushInsteadOf` rule and `ws` read it) and egress to it.
 2. Existing checkouts: `ws repo remote refresh` points their pushes at the gate (new `ws repo clone`s do it themselves).
 3. Check it: `check OWNER/REPO` over SSH shows membership; push a `ta/<topic>` branch from the workspace and open the PR with `ws pr open`; a push to the default branch must come back `remote: gate: push refused by rule denied-ref`.
@@ -100,7 +100,7 @@ One image, two containers in one pod (or two services in Compose): the daemon an
 
 | Setting | Meaning |
 |---|---|
-| `TG_POLICY_SOURCE`, `TG_POLICY_REPO`, `TG_POLICY_PIN` | `TG_POLICY_SOURCE=release` makes the broker and gate follow the latest release of the `owner/ta-policy` named by `TG_POLICY_REPO` (read through the Reader App, polled about every 60 s; a release counts only if `github-actions[bot]` published it from a commit on `main`); `TG_POLICY_PIN=<version>` freezes on a release |
+| `TG_POLICY_SOURCE`, `TG_POLICY_REPO`, `TG_POLICY_PIN` (broker only; the gate follows the broker) | `TG_POLICY_SOURCE=release` makes the broker follow the latest release of the `owner/ta-policy` named by `TG_POLICY_REPO` (read through the Reader App, polled about every 60 s; a release counts only if `github-actions[bot]` published it from a commit on `main`); `TG_POLICY_PIN=<version>` freezes on a release |
 | `TG_POLICY_PATH` | a mounted policy tree (a directory with `brokers/` and `repos/`), re-read when anything in it changes; for Compose and development, unused in release mode |
 | `TG_SANDBOX_IDENTITY` | the one ServiceAccount allowed to call the sandbox API, `system:serviceaccount:<ns>:<name>` |
 | `TG_GITHUB_APP_READER_CLIENT_ID`, `TG_GITHUB_APP_READER_KEY_PATH` | the Reader App's Client ID (required) and the path to its PEM. GitHub Apps are not policy: a tree with `github_apps` is refused |

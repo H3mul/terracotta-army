@@ -86,8 +86,11 @@ def test_settings_from_env_select_the_source():
         Settings.from_env({k: v for k, v in env.items() if k != "TG_POLICY_REPO"})
     with pytest.raises(SystemExit, match="TG_POLICY_PATH"):
         Settings.from_env({k: v for k, v in env.items() if k != "TG_POLICY_SOURCE"})
-    g = GateSettings.from_env({"TG_SANDBOX_IDENTITY": "x", "TG_GITHUB_APP_PUSHER_KEY_PATH": "/k", "TG_POLICY_SOURCE": "release", "TG_POLICY_REPO": "o/ta-policy"})
-    assert g.policy_source and g.policy_repo == "o/ta-policy"
+    gate = {"TG_SANDBOX_IDENTITY": "x", "TG_GITHUB_APP_PUSHER_KEY_PATH": "/k"}
+    g = GateSettings.from_env({**gate, "TG_BROKER": "http://broker:8080"})   # the gate follows the broker: no policy path, repo or pin of its own
+    assert g.broker == "http://broker:8080" and not hasattr(g, "policy_pin")
+    with pytest.raises(SystemExit, match="TG_POLICY_PATH"):
+        GateSettings.from_env(gate)
 
 
 def test_the_release_getter_sends_the_token_to_github_and_not_to_the_storage_redirect():

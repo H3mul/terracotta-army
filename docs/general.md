@@ -197,10 +197,24 @@ HEAD commit's check runs and statuses with the repo's read token (needs `grants.
 ```
 
 There is no `policy approve`: review happens in the policy repo. `policy show` is read-only, and `policy validate DIR` checks a tree offline (and stamps the engine version it ran on in `.engine-validated` beside `DIR`; `policy pack` writes that as `min_engine` and refuses without it) with the same loader
-that CI and the broker use. The broker and gate follow `ta-policy`'s latest release (`TG_POLICY_SOURCE=release`, `TG_POLICY_REPO`, optional `TG_POLICY_PIN`): a release
+that CI and the broker use. The broker follows `ta-policy`'s latest release (`TG_POLICY_SOURCE=release`, `TG_POLICY_REPO`, optional `TG_POLICY_PIN`), and the gate follows the broker (`TG_BROKER`; `GET /s/v1/policy` every minute, the last good policy kept on its volume, a cold gate with no broker refuses every push as "policy unavailable"): a release
 counts only if `github-actions[bot]` published it, its manifest commit is on the remote's `main`, and the hashes and engine range check out. A mounted
 directory (`TG_POLICY_PATH`, for Compose and development) is re-read when anything in it changes. A broker with no saved release and no valid tree denies everything.
 Every audit record names the policy version that decided it.
+
+### 6.3a Channels between the services (ta-release-v0-2-6 D5)
+
+| From to | Transport | Auth | Carries |
+|---|---|---|---|
+| workspace to general | HTTP `:8080` | ServiceAccount token (TokenReview), contract header | `/v1/*`: git credential, `push-eligible`, `repo-policy`, `pr-status`, `notify`, `workspace-tools`, `status` |
+| workspace to gate | HTTP `:8081` | same token | git smart-HTTP and `POST /v1/pr` |
+| controller to general | HTTP `:8080`, polled | controller's token | `/c/v1/pending` (approvals and notices), `/c/v1/push-eligible` |
+| gate to general | HTTP `:8080` | gate's token | `/s/v1/policy` (the applied release), `POST /s/v1/report` (push counters, shown as the remaining budget in `repo-policy`) |
+| operator to general | unix `admin.sock`, HTTP, mode 0660, group `tgadmin` | filesystem permission | `/admin/*` |
+| git `pre-receive` to gate | per-push unix socket in a temp directory | directory and file mode | ref commands and the quarantine location |
+| operator or agent to workspace | sshd `:2222` | GitHub-fetched keys | sessions (agent forwarding is opt-in) |
+
+General does not call the gate, and the controller calls neither the gate nor the workspace. The gate trusts the broker for the policy (it still checks the manifest and checksums); a compromised broker could therefore change what the gate allows. Rules: two services stay two processes (key separation); no new bespoke socket protocol: an operator channel is HTTP over a unix socket like `admin.sock`; sockets only where failing closed matters. There is no manual budget reset: restarting the gate pod clears the counters and the record of which branches the gate pushed.
 
 ### 6.4 Emergency stop
 

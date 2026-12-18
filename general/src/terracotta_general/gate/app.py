@@ -97,9 +97,11 @@ class Budget:
     def show(self) -> dict[str, Any]:
         self._expire()
         repos: dict[str, int] = {}
-        for _, r in self._at:
+        oldest: dict[str, float] = {}
+        for t, r in self._at:  # oldest first: the first time seen is the oldest
             repos[r] = repos.get(r, 0) + 1
-        return {"counted": len(self._at), "in_flight": self._active, "repos": repos}
+            oldest.setdefault(r, t)
+        return {"counted": len(self._at), "in_flight": self._active, "repos": repos, "oldest": oldest, "at": self._clock()}
 
 
 PR_WINDOW = 86400.0  # a PR may only name a branch the gate pushed in the last day (G7)
@@ -137,6 +139,9 @@ def make_app(policy: Callable[[], PolicySet], auth: Authenticator, sandbox_ident
             repo = parse_repo(name.removesuffix(".git"))
         except ValueError:
             return PlainTextResponse("not found", 404)
+        if getattr(policy, "unavailable", False):  # followed from the broker and none served yet: say that, not "not a member"
+            audit.write("gate-refused", repo=repo.lower(), caller=who, reason="policy-unavailable")
+            return err("policy unavailable: the gate has no policy from the broker yet; wait a minute and retry, then tell the user")
         if not policy().gate_eligible(repo).allowed:
             audit.write("gate-refused", repo=repo.lower(), caller=who, reason="not-eligible")
             return err(f"{repo} is not served by the gate (no GitRepo document with push enabled): push it yourself")
