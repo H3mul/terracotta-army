@@ -14,6 +14,7 @@ import re
 import signal
 import base64
 import binascii
+import collections
 import hashlib
 import socket
 import subprocess
@@ -38,12 +39,11 @@ PORT = 2222
 # Names only: an allowlist, so an API key in the pod environment stays out of agent shells by default.
 PASS_TO_SESSIONS = ("PATH", "TG_BROKER", "TG_GIT_GATE", "TG_TOKEN_FILE", "TG_CONTRACT_FILE", "GIT_TERMINAL_PROMPT",
                     "WS_ROOT", "GIT_SSL_CAINFO", "SSL_CERT_FILE", "WS_GITHUB_USERS", "WS_GITHUB_WEB",
-                    "WS_GITHUB_API", "OPENSPEC_REGISTRY", "TA_WORKSPACE", "TA_DOTFILES_REF", "TA_GIT_NAME",
-                    "TA_GIT_EMAIL")
+                    "WS_GITHUB_API", "OPENSPEC_REGISTRY", "TA_WORKSPACE", "TA_DOTFILES_REF")
 # More names, set by the pod manifest (WS_SESSION_ENV="A B,C"): no release to add a variable.
 # Names that look like secrets are refused, so a typo there cannot leak a key into every shell.
 SECRET_NAME = re.compile(r"TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL", re.I)
-CRASH_WINDOW, CRASH_LIMIT = 60.0, 5
+CRASH_WINDOW, CRASH_LIMIT, CRASH_REPORT = 60.0, 5, 3
 DOTFILES_URL = "https://github.com/h3mul/dotfiles"
 DOTFILES_DIR = HOME / ".local/share/chezmoi"
 HOME_EVERY, HOME_RETRY, HOME_TIMEOUT = 6 * 3600, 600, 300
@@ -196,6 +196,33 @@ def pull_spec() -> None:
         log(f"spec checkout not pulled ({e.__class__.__name__})")
 
 
+def write_policy_digest() -> None:
+    """/workspace/POLICY.md: one generated line per checkout (`ws repo policy --all --brief`), so a session knows its limits up front.
+    Rewritten only when the body changes, i.e. when a policy release changes what it says (7.14b)."""
+    path = pathlib.Path(os.environ.get("WS_ROOT", "/workspace")) / "POLICY.md"
+    try:
+        r = subprocess.run(["ws", "repo", "policy", "--all", "--brief"], capture_output=True, text=True, timeout=120, check=False)
+        body = lambda t: t.split("\n", 1)[1] if "\n" in t else t  # noqa: E731 - the first line carries the time
+        if r.returncode == 0 and (not path.is_file() or body(path.read_text()) != body(r.stdout)):
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(r.stdout)
+            tmp.replace(path)
+            log("POLICY.md refreshed")
+        elif r.returncode:
+            log(f"POLICY.md not refreshed: {(r.stderr or r.stdout).strip()[-200:]}")
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"POLICY.md not refreshed ({e.__class__.__name__})")
+
+
+def pull_bases() -> None:
+    """Base clones stay pristine and catch up without a command (ta-workspace-pod 8.4): `ws repo pull` refuses a dirty tree or a topic branch."""
+    for d in sorted((pathlib.Path(os.environ.get("WS_ROOT", "/workspace")) / "dev").glob("*/.git")):
+        try:
+            subprocess.run(["ws", "repo", "pull", d.parent.name], capture_output=True, text=True, timeout=120, check=False)
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"{d.parent.name} not pulled ({e.__class__.__name__})")
+
+
 def sync_tools() -> None:
     """Apply the policy's approved extra tools (WorkspaceTool documents) beside the home sync. Non-fatal: an older broker or an outage leaves the tools as they are."""
     try:
@@ -209,6 +236,8 @@ def sync_tools() -> None:
 def keep_home_fresh() -> None:
     while True:
         pull_spec()
+        write_policy_digest()
+        pull_bases()
         sync_tools()
         try:
             home_sync()
@@ -246,7 +275,10 @@ def session_env_names() -> list[str]:
 
 def render_sshd_config(key: pathlib.Path, out: pathlib.Path = pathlib.Path("/tmp/sshd_config")) -> pathlib.Path:
     env = " ".join(f"{k}={os.environ[k]}" for k in session_env_names() if k in os.environ)
-    out.write_text(SSHD_TEMPLATE.read_text() + f"HostKey {key}\n" + (f"SetEnv {env}\n" if env else ""))
+    tpl = SSHD_TEMPLATE.read_text()
+    if os.environ.get("WS_ALLOW_AGENT_FORWARDING") == "1":  # opt-in, operator only: see docs/runbook.md
+        tpl = tpl.replace("AllowAgentForwarding no", "AllowAgentForwarding yes")
+    out.write_text(tpl + f"HostKey {key}\n" + (f"SetEnv {env}\n" if env else ""))
     return out
 
 
@@ -295,15 +327,79 @@ def paseo_env() -> dict:
     return env
 
 
+def pid_of(path: pathlib.Path) -> int | None:
+    """The pid a daemon state, pid or lock file names: JSON with a `pid`, or a bare number."""
+    try:
+        text = path.read_text()
+        return int(json.loads(text)["pid"] if text.lstrip().startswith("{") else text.strip())
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def clear_stale_daemon_state(home: pathlib.Path = HOME, proc: pathlib.Path = pathlib.Path("/proc")) -> list[str]:
+    """The supervisor is the only starter, so at boot nothing legitimate runs: a state file whose pid is not a live
+    process of that daemon (compared by /proc/<pid>/cmdline, so a reused pid is not mistaken for it) is removed with its lock."""
+    removed = []
+    for word, files in (("happier", home.glob(".happier/servers/*/daemon.state.json")), ("paseo", [home / ".paseo/paseo.pid"])):
+        for f in files:
+            if not f.exists():
+                continue
+            pid = pid_of(f)
+            try:
+                alive = pid is not None and word in (proc / str(pid) / "cmdline").read_bytes().decode(errors="replace")
+            except OSError:
+                alive = False
+            if not alive:
+                for g in (f, f.with_name(f.name + ".lock")):
+                    if g.exists():
+                        g.unlink()
+                        removed.append(str(g))
+    return removed
+
+
+def latest_log(*patterns: str) -> str:
+    logs = [p for pat in patterns for p in HOME.glob(pat)]
+    return str(max(logs, key=lambda p: p.stat().st_mtime)) if logs else ""
+
+
+READY_AFTER = 60.0  # a daemon alive but not answering its status probe this long after start is restarted
+
+
+def status_probe(argv: list[str], ok: str):
+    """Readiness probe: the daemon's own status command prints `ok` once it is serving (spike 2026-12-13: both print a plain line)."""
+    def probe() -> bool:
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=30, check=False)
+        except (OSError, subprocess.SubprocessError):
+            return False
+        return ok in r.stdout
+    return probe
+
+
 class Service:
-    def __init__(self, name: str, argv: list[str], required: bool, env=None):
-        self.name, self.argv, self.required, self.env = name, argv, required, env
+    def __init__(self, name: str, argv: list[str], required: bool, env=None, logs: tuple[str, ...] = (), probe=None):
+        self.name, self.argv, self.required, self.env, self.logs, self.probe = name, argv, required, env, logs, probe
+        self.started = 0.0
+        self.ready = False
+        self.probing = False
+        self.tail: collections.deque = collections.deque(maxlen=5)  # last lines of output, for the crash report
         self.proc: subprocess.Popen | None = None
         self.exits: list[float] = []
         self.next_start = 0.0
 
     def up(self) -> bool:
         return bool(self.proc and self.proc.poll() is None)
+
+    def crash_looping(self) -> dict | None:
+        """Three exits inside the window: the cause (last output lines, latest log) instead of a bare `down`."""
+        if len(self.exits) < CRASH_REPORT or self.up():
+            return None
+        return {"tail": list(self.tail), "log": latest_log(*self.logs)}
+
+    def pump(self, proc: subprocess.Popen) -> None:
+        for line in proc.stdout:
+            print(line, end="", flush=True)
+            self.tail.append(line.rstrip())
 
     def tick(self, now: float) -> None:
         if self.proc and self.proc.poll() is not None:
@@ -314,9 +410,28 @@ class Service:
                 log(f"{self.name} is crash-looping; giving up so the pod restarts")
                 raise SystemExit(1)
             self.next_start = now + min(30.0, 2.0 ** len(self.exits))
+            if not self.required and len(self.exits) == CRASH_REPORT:  # once per loop, not every retry
+                log(f"{self.name} is crash-looping: {' | '.join(self.tail) or 'no output'}")
+        if self.proc and self.probe and not self.ready and not self.probing and now - self.started >= READY_AFTER:
+            self.probing = True
+            threading.Thread(target=self.check_ready, args=(self.proc,), daemon=True).start()
         if not self.proc and now >= self.next_start:
-            self.proc = subprocess.Popen(self.argv, env=self.env() if self.env else None)
+            self.started, self.ready = now, False
+            self.proc = subprocess.Popen(self.argv, env=self.env() if self.env else None, stdout=subprocess.PIPE,
+                                         stderr=subprocess.STDOUT, text=True, errors="replace")
+            threading.Thread(target=self.pump, args=(self.proc,), daemon=True).start()
             log(f"started {self.name} (pid {self.proc.pid})")
+
+    def check_ready(self, proc: subprocess.Popen) -> None:
+        try:
+            if self.probe():
+                self.ready = True
+            elif proc is self.proc and proc.poll() is None:
+                self.tail.append("never became ready; restarted")
+                log(f"{self.name} is alive but not ready {READY_AFTER:.0f}s after start; restarting it")
+                proc.terminate()  # tick sees the exit and restarts it with the usual backoff
+        finally:
+            self.probing = False
 
     def stop(self) -> None:
         if self.up():
@@ -380,13 +495,17 @@ def main() -> int:
     if os.environ.get("TA_MEM_SYNC") == "1":  # off until the gate entry for the store is live
         threading.Thread(target=keep_mem_synced, daemon=True).start()
     link_instructions()
+    for f in clear_stale_daemon_state():
+        log(f"removed stale daemon state {f}")
     key = host_key()
     cfg = render_sshd_config(key)
     fp = subprocess.run(["ssh-keygen", "-lf", f"{key}.pub"], capture_output=True, text=True, check=False)
     log("host key " + fp.stdout.strip())
     sshd = Service("sshd", ["/usr/sbin/sshd", "-D", "-e", "-f", str(cfg)], required=True)
-    happier = Service("happier", ["happier", "daemon", "start-sync"], required=False)
-    paseo = Service("paseo", ["paseo", "daemon", "run", "--home", str(PASEO_HOME)], required=False, env=paseo_env)
+    happier = Service("happier", ["happier", "daemon", "start-sync"], required=False, logs=(".happier/logs/*",),
+                       probe=status_probe(["happier", "daemon", "status"], "Daemon is running"))
+    paseo = Service("paseo", ["paseo", "daemon", "run", "--home", str(PASEO_HOME)], required=False, env=paseo_env, logs=(".paseo/daemon.log",),
+                    probe=status_probe(["paseo", "daemon", "status", "--home", str(PASEO_HOME)], "localDaemon: running"))
     paseo_retry = 0.0
     services = [sshd]
     stopping: list[int] = []
@@ -404,7 +523,8 @@ def main() -> int:
                     paseo_retry = now + 300  # `paseo daemon config set` is a node start: not once a second
             for s in services:
                 s.tick(now)
-            STATUS.write_text(json.dumps({"ts": now, "sshd": sshd.up(), "happier": happier.up(), "paseo": paseo.up(), "home_sync": home_status, "mem_sync": mem_status}))
+            STATUS.write_text(json.dumps({"ts": now, "sshd": sshd.up(), "happier": happier.up(), "paseo": paseo.up(), "home_sync": home_status, "mem_sync": mem_status,
+                                      "crash_looping": {s.name: c for s in services if (c := s.crash_looping())}}))
             time.sleep(1)
     finally:
         for s in services:

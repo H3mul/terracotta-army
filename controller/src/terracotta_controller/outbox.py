@@ -10,6 +10,7 @@ State is in memory: after a restart an open card is posted again, which only cos
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import pathlib
 import sys
@@ -29,6 +30,7 @@ class Config:
     mm_token_path: str
     channel: str  # the approvals channel's name (the bot must be a member), or `id:<channel id>`
     team: str = ""  # team name, only to tell apart same-named channels in several of the bot's teams
+    state_path: str = ""  # where the notice post ids are kept across a restart (TC_STATE_PATH); empty: memory only
 
     @classmethod
     def from_env(cls, env: os._Environ[str] | dict[str, str]) -> Config:
@@ -37,7 +39,7 @@ class Config:
         if missing:
             raise SystemExit(f"missing required environment: {', '.join(missing)}")
         return cls(env["TC_BROKER"].rstrip("/"), env["TC_TOKEN_PATH"], env["TC_MM_URL"].rstrip("/"),
-                   env["TC_MM_TOKEN_PATH"], env["TC_MM_CHANNEL"], env.get("TC_MM_TEAM", ""))
+                   env["TC_MM_TOKEN_PATH"], env["TC_MM_CHANNEL"], env.get("TC_MM_TEAM", ""), env.get("TC_STATE_PATH", ""))
 
 
 def render(card: dict) -> str:
@@ -60,7 +62,13 @@ class Outbox:
         self._posts: dict[str, list[str]] = {}
         self._channel_id = cfg.channel.removeprefix("id:") if cfg.channel.startswith("id:") else ""
         self._named: dict[str, str] = {}  # per-project channel name -> id, looked up once
-        self._noticed: set[str] = set()  # one-line notices (push grants, repos refused) are posted once each
+        # notice id -> [post id, text]: one post per notice, edited when the broker's text for the id changes, deleted when the broker says
+        # it is gone; "" as the post id once deleted. Kept in `cfg.state_path` so a restart neither repeats nor orphans a post.
+        self._noticed: dict[str, list[str]] = {}
+        try:
+            self._noticed = json.loads(pathlib.Path(cfg.state_path).read_text()) if cfg.state_path else {}
+        except (OSError, ValueError):
+            pass
 
     def _read(self, path: str) -> str:
         return pathlib.Path(path).read_text().strip()
@@ -121,11 +129,24 @@ class Outbox:
                                       json={"channel_id": await self._channel(), "message": card["user_code"]})
                 self._posts[rid][2] = code["id"]
         for note in feed.get("notices", []):
-            if note["id"] not in self._noticed:
+            nid, text, seen = note["id"], f":information_source: {note['text']}", self._noticed.get(note["id"])
+            if seen is None and note.get("gone"):
+                self._noticed[nid] = ["", text]  # resolved before it was ever posted: nothing to show or delete
+            elif seen is None:
                 channel = await self._project_channel(note["channel"]) if note.get("channel") else await self._channel()
-                await self._mm("POST", "/posts", json={"channel_id": channel,
-                                                       "message": f":information_source: {note['text']}"})
-                self._noticed.add(note["id"])  # after the post, so a failed one is retried
+                # a message attachment makes Mattermost skip the OpenGraph link-preview card (ta-chat-adapter 12.4 spike)
+                post = await self._mm("POST", "/posts", json={"channel_id": channel, "message": text, "props": {"attachments": [{"fallback": note["text"]}]}})
+                self._noticed[nid] = [post["id"], text]  # after the post, so a failed one is retried
+            elif seen[0] and note.get("gone"):
+                await self._mm("DELETE", f"/posts/{seen[0]}")
+                seen[0] = ""
+            elif seen[0] and seen[1] != text:
+                await self._mm("PUT", f"/posts/{seen[0]}/patch", json={"message": text})
+                seen[1] = text
+            else:
+                continue
+            if self.cfg.state_path:
+                pathlib.Path(self.cfg.state_path).write_text(json.dumps(self._noticed))
         for item in feed["resolved"]:
             rid = item["request"]
             if rid in self._posts and self._posts[rid][0]:

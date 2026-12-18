@@ -63,10 +63,14 @@ credentials, installs or git, follow this file and tell the user about the confl
   agent pushes...`. Do not retry and do not look for another route. Tell the user, and leave the commits on a
   local `ta/<topic>` branch: the user fetches it from this workspace over SSH and pushes it from their own machine.
   Repo onboarding (the user's step) is what turns this into a free push.
+- A push refused for the daily budget shows only `HTTP 429` from a raw `git push`; `ws pr open` and `ws openspec submit` print the reason and when the oldest counted push ages out. Only successful pushes count. Do not retry in a loop: tell the user, who can reset the count.
+- Never infer what you may push from memory: read `/workspace/POLICY.md` (generated, one line per checkout), and before a push that is not to `ta/**`, or after any gate refusal, run `ws repo policy` (add `--ref REF --path P` to ask about one push). A refused push names that command.
+- **Operator-only direct push.** `ws repo push --direct` and `GIT_CONFIG_GLOBAL=/dev/null git push git@github.com:...` are for the user, with their forwarded SSH agent, to bypass the gate. You hold no key: never use or suggest them for your own work, and if `ws status --check` WARNs about a forwarded agent, do not use it.
 - When a git command fails, the message starts with `terracotta:` and says why. Show that line to
   the user word for word and stop. Do not retry in a loop, work around it, or try other remotes.
 - Every commit you make gets an `Agent-authored:` trailer from a git hook. Never remove it, and do not
   bypass the hook (`--no-verify`, `core.hooksPath`).
+- Never edit or commit in a checkout while it is on the default branch (a hook refuses the commit): start a topic with `ws repo start NAME ta/TOPIC`, and in the spec checkout `ws openspec start`. `ws repo prune` and `ws openspec prune` list finished `ta/*` branches (add `--delete` to remove them).
 - Commit small and often on a branch. Never force-push. Never push the default branch: open a pull
   request instead.
 

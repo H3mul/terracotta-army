@@ -61,6 +61,9 @@
       - [4.1.2.1. Property `GitRepo > notify > anyOf > NotifyOverride > events > anyOf > item 0`](#notify_anyOf_i0_events_anyOf_i0)
         - [4.1.2.1.1. GitRepo > notify > anyOf > NotifyOverride > events > anyOf > item 0 > NotifyEvent](#notify_anyOf_i0_events_anyOf_i0_items)
       - [4.1.2.2. Property `GitRepo > notify > anyOf > NotifyOverride > events > anyOf > item 1`](#notify_anyOf_i0_events_anyOf_i1)
+    - [4.1.3. Property `GitRepo > notify > anyOf > NotifyOverride > hold_minutes`](#notify_anyOf_i0_hold_minutes)
+      - [4.1.3.1. Property `GitRepo > notify > anyOf > NotifyOverride > hold_minutes > anyOf > item 0`](#notify_anyOf_i0_hold_minutes_anyOf_i0)
+      - [4.1.3.2. Property `GitRepo > notify > anyOf > NotifyOverride > hold_minutes > anyOf > item 1`](#notify_anyOf_i0_hold_minutes_anyOf_i1)
   - [4.2. Property `GitRepo > notify > anyOf > item 1`](#notify_anyOf_i1)
 - [5. Property `GitRepo > project`](#project)
   - [5.1. Property `GitRepo > project > anyOf > item 0`](#project_anyOf_i0)
@@ -763,10 +766,11 @@ Specific value: `"GitRepo"`
 
 **Description:** A repo's notification settings: each key it sets overrides the GitBroker's.
 
-| Property                               | Pattern | Type        | Deprecated | Definition | Title/Description |
-| -------------------------------------- | ------- | ----------- | ---------- | ---------- | ----------------- |
-| - [channel](#notify_anyOf_i0_channel ) | No      | Combination | No         | -          | Channel           |
-| - [events](#notify_anyOf_i0_events )   | No      | Combination | No         | -          | Events            |
+| Property                                         | Pattern | Type        | Deprecated | Definition | Title/Description |
+| ------------------------------------------------ | ------- | ----------- | ---------- | ---------- | ----------------- |
+| - [channel](#notify_anyOf_i0_channel )           | No      | Combination | No         | -          | Channel           |
+| - [events](#notify_anyOf_i0_events )             | No      | Combination | No         | -          | Events            |
+| - [hold_minutes](#notify_anyOf_i0_hold_minutes ) | No      | Combination | No         | -          | Hold Minutes      |
 
 #### <a name="notify_anyOf_i0_channel"></a>4.1.1. Property `GitRepo > notify > anyOf > NotifyOverride > channel`
 
@@ -859,6 +863,43 @@ Must be one of:
 * "pr_stalled"
 
 ##### <a name="notify_anyOf_i0_events_anyOf_i1"></a>4.1.2.2. Property `GitRepo > notify > anyOf > NotifyOverride > events > anyOf > item 1`
+
+|              |        |
+| ------------ | ------ |
+| **Type**     | `null` |
+| **Required** | No     |
+
+#### <a name="notify_anyOf_i0_hold_minutes"></a>4.1.3. Property `GitRepo > notify > anyOf > NotifyOverride > hold_minutes`
+
+**Title:** Hold Minutes
+
+|                           |                  |
+| ------------------------- | ---------------- |
+| **Type**                  | `combining`      |
+| **Required**              | No               |
+| **Additional properties** | Any type allowed |
+| **Default**               | `null`           |
+
+**Description:** Overrides how long a `pr_open` notice is held for CI. Default: inherit the root value, else 10 (a `pr_merged` repo) or 30.
+
+| Any of(Option)                                   |
+| ------------------------------------------------ |
+| [item 0](#notify_anyOf_i0_hold_minutes_anyOf_i0) |
+| [item 1](#notify_anyOf_i0_hold_minutes_anyOf_i1) |
+
+##### <a name="notify_anyOf_i0_hold_minutes_anyOf_i0"></a>4.1.3.1. Property `GitRepo > notify > anyOf > NotifyOverride > hold_minutes > anyOf > item 0`
+
+|              |           |
+| ------------ | --------- |
+| **Type**     | `integer` |
+| **Required** | No        |
+
+| Restrictions |           |
+| ------------ | --------- |
+| **Minimum**  | &ge; 0    |
+| **Maximum**  | &le; 1440 |
+
+##### <a name="notify_anyOf_i0_hold_minutes_anyOf_i1"></a>4.1.3.2. Property `GitRepo > notify > anyOf > NotifyOverride > hold_minutes > anyOf > item 1`
 
 |              |        |
 | ------------ | ------ |

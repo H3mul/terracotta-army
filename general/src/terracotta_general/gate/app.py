@@ -9,6 +9,7 @@ import time
 import zlib
 from collections import deque
 from collections.abc import Callable
+from typing import Any
 
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -57,27 +58,50 @@ async def read_body(request: Request, cap: int) -> bytes:
 
 
 class Budget:
-    """The policy's push limits (G15): pushes per repo and in all per rolling day, and pushes in flight. In memory: a restart resets the count."""
+    """The policy's push limits (G15): pushes per repo and in all per rolling day, and pushes in flight. In memory: a restart resets the count.
+    Only a push that was accepted is counted (`done(repo, True)`); a refusal spends nothing. Concurrent admits can overshoot a limit by up to `max_concurrent`."""
+
+    IN_FLIGHT_RETRY = 5  # seconds: a push in flight is over soon, there is no exact time
 
     def __init__(self, clock: Callable[[], float] = time.time):
         self._clock, self._at, self._active = clock, deque[tuple[float, str]](), 0
 
-    def admit(self, repo: str, pol: PolicySet) -> str | None:
-        """None if one more push may start (and it is now counted), else the reason."""
+    def _expire(self) -> None:
         while self._at and self._at[0][0] <= self._clock() - 86400:
             self._at.popleft()
+
+    def admit(self, repo: str, pol: PolicySet) -> str | None:
+        """None if one more push may start (it is now in flight, not yet counted), else the reason."""
+        self._expire()
         if self._active >= pol.max_concurrent:
             return "too many pushes in flight"
         if len(self._at) >= pol.per_day:
             return "daily push limit reached"
         if sum(1 for _, r in self._at if r == repo) >= pol.per_repo_per_day(repo):
             return "daily push limit for this repo reached"
-        self._at.append((self._clock(), repo))
         self._active += 1
         return None
 
-    def done(self) -> None:
+    def done(self, repo: str, ok: bool) -> None:
         self._active -= 1
+        if ok:
+            self._at.append((self._clock(), repo))
+
+    def retry_after(self, repo: str, why: str) -> int:
+        """Seconds until the oldest push that counts against the refusal ages out of the day."""
+        if why == "too many pushes in flight":
+            return self.IN_FLIGHT_RETRY
+        oldest = next((t for t, r in self._at if why == "daily push limit reached" or r == repo), self._clock())
+        return max(1, int(oldest + 86400 - self._clock()) + 1)
+
+    def show(self) -> dict[str, Any]:
+        self._expire()
+        repos: dict[str, int] = {}
+        oldest: dict[str, float] = {}
+        for t, r in self._at:  # oldest first: the first time seen is the oldest
+            repos[r] = repos.get(r, 0) + 1
+            oldest.setdefault(r, t)
+        return {"counted": len(self._at), "in_flight": self._active, "repos": repos, "oldest": oldest, "at": self._clock()}
 
 
 PR_WINDOW = 86400.0  # a PR may only name a branch the gate pushed in the last day (G7)
@@ -115,6 +139,9 @@ def make_app(policy: Callable[[], PolicySet], auth: Authenticator, sandbox_ident
             repo = parse_repo(name.removesuffix(".git"))
         except ValueError:
             return PlainTextResponse("not found", 404)
+        if getattr(policy, "unavailable", False):  # followed from the broker and none served yet: say that, not "not a member"
+            audit.write("gate-refused", repo=repo.lower(), caller=who, reason="policy-unavailable")
+            return err("policy unavailable: the gate has no policy from the broker yet; wait a minute and retry, then tell the user")
         if not policy().gate_eligible(repo).allowed:
             audit.write("gate-refused", repo=repo.lower(), caller=who, reason="not-eligible")
             return err(f"{repo} is not served by the gate (no GitRepo document with push enabled): push it yourself")
@@ -153,7 +180,8 @@ def make_app(policy: Callable[[], PolicySet], auth: Authenticator, sandbox_ident
         repo, who = g
         if why := budget.admit(repo, policy()):
             audit.write("gate-refused", repo=repo, caller=who, reason=why)
-            return PlainTextResponse(f"push refused: {why}", 429)
+            return PlainTextResponse(f"push refused: {why}", 429, headers={"Retry-After": str(budget.retry_after(repo, why))})
+        ok = False
         try:
             try:
                 body = await read_body(request, max_push)
@@ -162,8 +190,9 @@ def make_app(policy: Callable[[], PolicySet], auth: Authenticator, sandbox_ident
                 return PlainTextResponse("push too large", 413)
             async with cache.use(repo) as d:
                 r = await rx.receive(repo, d, body, who)
+                ok = r.accepted
         finally:
-            budget.done()
+            budget.done(repo, ok)
         cache.evict()
         return Response(r.out, media_type="application/x-git-receive-pack-result", headers={"Cache-Control": "no-cache"})
 
@@ -218,8 +247,10 @@ def make_app(policy: Callable[[], PolicySet], auth: Authenticator, sandbox_ident
         audit.write("gate-pr", repo=repo, ref=f"refs/heads/{head}"[:200], caller=who, reason=f"pr {number}")
         return Response(json.dumps({"number": number, "url": f"https://github.com/{repo}/pull/{number}"}), media_type="application/json")
 
-    return Starlette(routes=[
+    app = Starlette(routes=[
         Route("/v1/pr", pr, methods=["POST"]),
         Route("/git/{owner}/{repo}/info/refs", info_refs),
         Route("/git/{owner}/{repo}/git-receive-pack", receive, methods=["POST"]),
     ])
+    app.state.budget = budget  # tests read it; the broker will ask for it (ta-release-v0-2-6 12.1)
+    return app

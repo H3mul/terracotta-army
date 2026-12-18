@@ -8,6 +8,7 @@ refspec, writes the audit records, and answers. A refusal (ours or GitHub's) rej
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 import shutil
 import stat
@@ -47,12 +48,15 @@ class Receive:
     def gate(self, repo: str) -> Gate:
         return self._gate_for(repo)
 
-    def _log(self, event: str, repo: str, caller: str, u: RefUpdate, reason: str = "", entries: dict[str, str] | None = None) -> None:
+    def _log(self, event: str, repo: str, caller: str, u: RefUpdate, reason: str = "", entries: dict[str, str] | None = None,
+             widened: int | None = None) -> None:
         f: dict[str, str | int] = {"repo": repo, "ref": u.ref[:200], "old": u.old[:64], "new": u.new[:64], "caller": caller}
         if reason:
             f["reason"] = reason[:200]  # a refusal: the rule id
         if entries is not None and (entry := entries.get(u.ref)):
             f["entry"] = entry[:200]  # the policy's `allowed_refs` entry that let the ref through
+        if widened is not None:
+            f["widened"] = widened
         self._audit.write(event, **f)
 
     async def advertise(self, cache_dir: Path) -> bytes:
@@ -62,11 +66,13 @@ class Receive:
     async def receive(self, repo: str, cache_dir: Path, body: bytes, caller: str) -> Result:
         sockdir = Path(tempfile.mkdtemp(prefix="gate-"))
         sockpath = sockdir / "s"
+        accepted: list[bool] = []
 
         async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             try:
                 msg = json.loads(await asyncio.wait_for(reader.readline(), 30))
                 reply = await self._decide(repo, cache_dir, msg, caller)
+                accepted.append(bool(reply["ok"]))
             except Exception as e:  # noqa: BLE001 - whatever went wrong, the push is refused (and recorded)
                 self._audit.write("gate-refused", repo=repo, caller=caller, reason=f"internal-error {e.__class__.__name__}")
                 reply = {"ok": False, "messages": [f"gate: refused ({e.__class__.__name__})"]}
@@ -80,7 +86,8 @@ class Receive:
                    **config_env([("core.hooksPath", str(self._hooks)), ("receive.fsckObjects", "true"),
                                  ("receive.maxInputSize", str(self._max)), ("receive.denyDeleteCurrent", "true"),
                                  ("receive.advertisePushOptions", "false"), ("core.fsmonitor", "false")])}
-            return await git("receive-pack", "--stateless-rpc", str(cache_dir), env=env, stdin=body)
+            r = await git("receive-pack", "--stateless-rpc", str(cache_dir), env=env, stdin=body)
+            return dataclasses.replace(r, accepted=bool(accepted and accepted[-1]))
         finally:
             server.close()
             await server.wait_closed()
@@ -94,7 +101,7 @@ class Receive:
         if not verdict.ok:
             for u in updates:  # every ref command is recorded, the one that broke a rule and its siblings alike
                 self._log("gate-refused", repo, caller, u, verdict.rule)
-            return {"ok": False, "messages": [f"gate: push refused by rule {verdict.rule}: {verdict.reason}"]}
+            return {"ok": False, "messages": [f"gate: push refused by rule {verdict.rule}: {verdict.reason} (run `ws repo policy` to see what this repo allows)"]}
         # The quarantine must be inside this repo's own object store: a hook peer may not point the push elsewhere.
         objs = (cache_dir / "objects").resolve()
         env = msg["env"]  # empty for a push with no pack (a delete): there is no quarantine
@@ -109,7 +116,7 @@ class Receive:
         if not scoped.ok:
             for u in updates:
                 self._log("gate-refused", repo, caller, u, scoped.rule)
-            return {"ok": False, "messages": [f"gate: push refused by rule {scoped.rule}: {scoped.reason}"]}
+            return {"ok": False, "messages": [f"gate: push refused by rule {scoped.rule}: {scoped.reason} (run `ws repo policy` to see what this repo allows)"]}
         entries = dict(verdict.entries)
         r = await self._up.push(repo, cache_dir, updates, {k: str(v) for k, v in msg["env"].items()})
         if r.rc != 0:
@@ -118,7 +125,8 @@ class Receive:
             tail = [ln for ln in r.err.splitlines() if ln.strip()][-3:]
             return {"ok": False, "messages": ["gate: GitHub refused the push (a branch changed upstream, or it was not allowed):", *tail]}
         for u in updates:
-            self._log("gate-push", repo, caller, u, entries=entries)
+            # widened: the base `ta/**` profile would have refused this update, so only the repo's own entry let it through
+            self._log("gate-push", repo, caller, u, entries=entries, widened=int(not check([u], Gate(), default).ok))
             if not u.deletes:
                 self.pushed[(repo, u.ref.removeprefix("refs/heads/"))] = time.time()
         return {"ok": True, "messages": []}

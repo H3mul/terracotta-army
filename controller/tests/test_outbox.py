@@ -129,3 +129,49 @@ def test_a_notice_goes_to_its_projects_channel_or_falls_back(tmp_path):
         assert all(p["channel_id"] == "chan-t1" for p in posts)  # the unknown channel fell back to the default
 
     asyncio.run(go())
+
+
+def test_a_notice_is_edited_when_its_text_changes_and_deleted_when_gone_and_has_no_link_preview(tmp_path):
+    n = {"id": "pr-o/a-1", "text": "Ready for review: [a #1](https://github.com/o/a/pull/1) t"}
+    feed = {"now": {"pending": [], "resolved": [], "notices": [n]}}
+    ob, seen = rig(tmp_path, feed)
+
+    def calls(method):
+        return [s for s in seen if s[0] == method and s[1].startswith("/api/v4/posts")]
+
+    async def go():
+        await ob.once()
+        (post,) = calls("POST")
+        assert json.loads(post[3])["props"]["attachments"]  # an attachment makes Mattermost skip the link-preview card
+        feed["now"]["notices"] = [{**n, "text": "Needs a human: [a #1](https://github.com/o/a/pull/1) t"}]
+        await ob.once()
+        (edit,) = calls("PUT")
+        assert edit[1] == "/api/v4/posts/post1/patch" and b"Needs a human" in edit[3] and len(calls("POST")) == 1
+        await ob.once()
+        assert len(calls("PUT")) == 1                                  # unchanged: no second edit
+        feed["now"]["notices"] = [{**n, "gone": True}]
+        await ob.once()
+        await ob.once()
+        assert [s[1] for s in calls("DELETE")] == ["/api/v4/posts/post1"]  # deleted once
+
+    asyncio.run(go())
+
+
+def test_a_notice_resolved_before_it_was_posted_is_never_posted(tmp_path):
+    feed = {"now": {"pending": [], "resolved": [], "notices": [{"id": "x", "text": "t", "gone": True}]}}
+    ob, seen = rig(tmp_path, feed)
+    asyncio.run(ob.once())
+    assert not [s for s in seen if s[1].startswith("/api/v4/posts")]
+
+
+def test_post_ids_survive_a_controller_restart(tmp_path):
+    feed = {"now": {"pending": [], "resolved": [], "notices": [{"id": "n1", "text": "one"}]}}
+    ob, _seen = rig(tmp_path, feed)
+    ob.cfg = Config(**{**ob.cfg.__dict__, "state_path": str(tmp_path / "state.json")})
+    asyncio.run(ob.once())
+    ob2, seen2 = rig(tmp_path, feed)
+    ob2.cfg = ob.cfg
+    ob2._noticed = json.loads((tmp_path / "state.json").read_text())
+    feed["now"]["notices"] = [{"id": "n1", "text": "one", "gone": True}]
+    asyncio.run(ob2.once())
+    assert [s[1] for s in seen2 if s[0] == "DELETE"] == ["/api/v4/posts/post1"] and not [s for s in seen2 if s[0] == "POST"]

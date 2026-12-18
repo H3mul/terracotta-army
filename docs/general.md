@@ -182,7 +182,7 @@ nothing in it is authoritative.
 `ws pr open` opens the pull request through the gate (`POST /v1/pr`; the head must be a branch the gate pushed in the last 24 hours, the base is the default
 branch) and then calls `POST /v1/notify {kind, repo, number}`: the broker reads the PR from GitHub and the controller posts the link to the repo's channel. What is
 announced follows `notify.events` (`pr_open` the "ready for review" notice, `pr_merged` the outcome of a PR a CI merger handles, `pr_stalled` a watched PR with no
-outcome); `ws pr status --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`. There is no merge call. `ws ci` reads the
+outcome). A `pr_open` notice is **held** until CI has had its say, so a PR the CI merger merges inside the window posts nothing: for a repo that notifies `pr_merged` the merger's `needs-human` or `failed` posts at once and the window's end posts "Waiting on CI"; any other repo posts "Ready for review" or "CI failed" from the head commit's check runs (needs `ci_read`; no runs at all releases it after one cycle) or "CI still running" at the window's end. The window is `notify.hold_minutes` (default 10 for a `pr_merged` repo, 30 otherwise); holds are kept in `notice-holds.json` beside the broker state, so a restart neither loses nor repeats one. Each notice is one line, `[repo #PR](url) title`, and one chat post: the controller edits it when the state changes (`needs-human`, a human merge), deletes it when the CI merger merges or the PR is closed, and attaches a message attachment so Mattermost shows no link-preview card (`TC_STATE_PATH` keeps the post ids across a controller restart). `ws pr status --wait` and `GET /v1/pr-status` report `pending`, `merged`, `needs-human`, `failed` or `closed`. There is no merge call. `ws ci` reads the
 HEAD commit's check runs and statuses with the repo's read token (needs `grants.push.ci_read`), prints annotations and a bounded, sanitised log tail for failures.
 
 **The gate is the only barrier** (R3): the policy-coverage check (`tests/hygiene/test_policy_coverage.py`) keeps every rule and every policy key covered by a test.
@@ -196,11 +196,25 @@ HEAD commit's check runs and statuses with the repo's read token (needs `grants.
    valid change: swap in memory, revoke read tokens it forbids, save to state, audit old→new version
 ```
 
-There is no `policy approve`: review happens in the policy repo. `policy show` is read-only, and `policy validate DIR` checks a tree offline with the same loader
-that CI and the broker use. The broker and gate follow `ta-policy`'s latest release (`TG_POLICY_SOURCE=release`, `TG_POLICY_REPO`, optional `TG_POLICY_PIN`): a release
+There is no `policy approve`: review happens in the policy repo. `policy show` is read-only, and `policy validate DIR` checks a tree offline (and stamps the engine version it ran on in `.engine-validated` beside `DIR`; `policy pack` writes that as `min_engine` and refuses without it) with the same loader
+that CI and the broker use. The broker follows `ta-policy`'s latest release (`TG_POLICY_SOURCE=release`, `TG_POLICY_REPO`, optional `TG_POLICY_PIN`), and the gate follows the broker (`TG_BROKER`; `GET /s/v1/policy` every minute, the last good policy kept on its volume, a cold gate with no broker refuses every push as "policy unavailable"): a release
 counts only if `github-actions[bot]` published it, its manifest commit is on the remote's `main`, and the hashes and engine range check out. A mounted
 directory (`TG_POLICY_PATH`, for Compose and development) is re-read when anything in it changes. A broker with no saved release and no valid tree denies everything.
 Every audit record names the policy version that decided it.
+
+### 6.3a Channels between the services (ta-release-v0-2-6 D5)
+
+| From to | Transport | Auth | Carries |
+|---|---|---|---|
+| workspace to general | HTTP `:8080` | ServiceAccount token (TokenReview), contract header | `/v1/*`: git credential, `push-eligible`, `repo-policy`, `pr-status`, `notify`, `workspace-tools`, `status` |
+| workspace to gate | HTTP `:8081` | same token | git smart-HTTP and `POST /v1/pr` |
+| controller to general | HTTP `:8080`, polled | controller's token | `/c/v1/pending` (approvals and notices), `/c/v1/push-eligible` |
+| gate to general | HTTP `:8080` | gate's token | `/s/v1/policy` (the applied release), `POST /s/v1/report` (push counters, shown as the remaining budget in `repo-policy`) |
+| operator to general | unix `admin.sock`, HTTP, mode 0660, group `tgadmin` | filesystem permission | `/admin/*` |
+| git `pre-receive` to gate | per-push unix socket in a temp directory | directory and file mode | ref commands and the quarantine location |
+| operator or agent to workspace | sshd `:2222` | GitHub-fetched keys | sessions (agent forwarding is opt-in) |
+
+General does not call the gate, and the controller calls neither the gate nor the workspace. The gate trusts the broker for the policy (it still checks the manifest and checksums); a compromised broker could therefore change what the gate allows. Rules: two services stay two processes (key separation); no new bespoke socket protocol: an operator channel is HTTP over a unix socket like `admin.sock`; sockets only where failing closed matters. There is no manual budget reset: restarting the gate pod clears the counters and the record of which branches the gate pushed.
 
 ### 6.4 Emergency stop
 

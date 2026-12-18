@@ -34,6 +34,9 @@
     - [4.1.2. Property `GitBroker > notify > channel > anyOf > item 1`](#notify_channel_anyOf_i1)
   - [4.2. Property `GitBroker > notify > events`](#notify_events)
     - [4.2.1. GitBroker > notify > events > NotifyEvent](#notify_events_items)
+  - [4.3. Property `GitBroker > notify > hold_minutes`](#notify_hold_minutes)
+    - [4.3.1. Property `GitBroker > notify > hold_minutes > anyOf > item 0`](#notify_hold_minutes_anyOf_i0)
+    - [4.3.2. Property `GitBroker > notify > hold_minutes > anyOf > item 1`](#notify_hold_minutes_anyOf_i1)
 - [5. Property `GitBroker > schema`](#schema)
 
 **Title:** GitBroker
@@ -464,10 +467,11 @@ Specific value: `"GitBroker"`
 
 **Description:** The default notification settings every member starts from. Required.
 
-| Property                      | Pattern | Type        | Deprecated | Definition | Title/Description |
-| ----------------------------- | ------- | ----------- | ---------- | ---------- | ----------------- |
-| - [channel](#notify_channel ) | No      | Combination | No         | -          | Channel           |
-| + [events](#notify_events )   | No      | array       | No         | -          | Events            |
+| Property                                | Pattern | Type        | Deprecated | Definition | Title/Description |
+| --------------------------------------- | ------- | ----------- | ---------- | ---------- | ----------------- |
+| - [channel](#notify_channel )           | No      | Combination | No         | -          | Channel           |
+| + [events](#notify_events )             | No      | array       | No         | -          | Events            |
+| - [hold_minutes](#notify_hold_minutes ) | No      | Combination | No         | -          | Hold Minutes      |
 
 ### <a name="notify_channel"></a>4.1. Property `GitBroker > notify > channel`
 
@@ -544,6 +548,43 @@ Must be one of:
 * "pr_open"
 * "pr_merged"
 * "pr_stalled"
+
+### <a name="notify_hold_minutes"></a>4.3. Property `GitBroker > notify > hold_minutes`
+
+**Title:** Hold Minutes
+
+|                           |                  |
+| ------------------------- | ---------------- |
+| **Type**                  | `combining`      |
+| **Required**              | No               |
+| **Additional properties** | Any type allowed |
+| **Default**               | `null`           |
+
+**Description:** How long a `pr_open` notice is held so CI can have its say first (a pull request that is merged meanwhile posts nothing). Default: 10 for a repo that notifies `pr_merged` (a CI merger handles its pull requests), 30 for any other.
+
+| Any of(Option)                          |
+| --------------------------------------- |
+| [item 0](#notify_hold_minutes_anyOf_i0) |
+| [item 1](#notify_hold_minutes_anyOf_i1) |
+
+#### <a name="notify_hold_minutes_anyOf_i0"></a>4.3.1. Property `GitBroker > notify > hold_minutes > anyOf > item 0`
+
+|              |           |
+| ------------ | --------- |
+| **Type**     | `integer` |
+| **Required** | No        |
+
+| Restrictions |           |
+| ------------ | --------- |
+| **Minimum**  | &ge; 0    |
+| **Maximum**  | &le; 1440 |
+
+#### <a name="notify_hold_minutes_anyOf_i1"></a>4.3.2. Property `GitBroker > notify > hold_minutes > anyOf > item 1`
+
+|              |        |
+| ------------ | ------ |
+| **Type**     | `null` |
+| **Required** | No     |
 
 ## <a name="schema"></a>5. Property `GitBroker > schema`
 

@@ -360,3 +360,69 @@ def test_request_refuses_what_the_policy_would_refuse_and_asks_for_the_repo(brok
     broker.env.pop("WS_POLICY_REPO")
     r = broker.ws("tool", "request", "koalaman/shellcheck", "--version", "0.10.0", "--why", "x")
     assert r.returncode == 1 and "WS_POLICY_REPO" in r.stderr
+
+
+def test_a_429_from_the_gate_shows_the_reason_and_when_it_ages_out(tmp_path):
+    import http.server
+    import threading
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(429)
+            self.send_header("Retry-After", "5400")
+            self.end_headers()
+            self.wfile.write(b"push refused: daily push limit for this repo reached")
+
+        do_GET = do_POST
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    ws = load()
+    tok = tmp_path / "tok"
+    tok.write_text("t")
+    os.environ["TG_TOKEN_FILE"] = str(tok)
+    try:
+        ws.GATE = f"http://127.0.0.1:{srv.server_port}"
+        out = ws.gate_refusal("o/r")
+    finally:
+        os.environ.pop("TG_TOKEN_FILE")
+        srv.shutdown()
+    assert "daily push limit for this repo reached" in out and "1 h 30 min" in out
+
+def test_repo_policy_words_and_the_digest_line():
+    ws = load()
+    o = {"member": True, "policy": "20261212.6", "read": {"enabled": True}, "notify": {"channel": "mem", "events": ["pr_open"]},
+         "push": {"enabled": True, "allowed_refs": ["main", "ta/**"], "denied_refs": [], "paths": ["contributions/"], "allow_force": False,
+                  "allow_delete": False, "per_repo_per_day": 24}}
+    text = "\n".join(ws.policy_words("h3mul/claude-mem-store", o))
+    assert "main, ta/**" in text and "contributions/" in text and "force-push: no" in text and "to mem" in text
+    assert ws.policy_brief("h3mul/claude-mem-store", o) == "- h3mul/claude-mem-store: push main, ta/**; paths contributions/; force no, delete no; 24/day"
+    assert "budget today: unknown" in text
+    o["budget"] = {"counted": 7, "limit": 24, "remaining": 17, "resets_in": 3600}
+    assert "budget today: 17 of 24 pushes left, the oldest counted push ages out in 60 min" in "\n".join(ws.policy_words("o/r", o))
+    assert ws.policy_brief("o/r", o).endswith("force no, delete no; 17/24 pushes left")
+    o["push"].update(enabled=False)
+    assert ws.policy_brief("o/r", o) == "- o/r: no push"
+
+
+def test_repo_policy_exit_codes(tmp_path):
+    rig = Rig(tmp_path)
+    assert rig.ws("repo", "policy", "--path", "x").returncode == 2        # --path needs --ref
+    assert rig.ws("repo", "policy", "--all").returncode == 2              # --all needs --brief
+    assert rig.ws("repo", "policy", "nope").returncode == 2               # not a checkout, not OWNER/REPO
+
+def test_push_direct_refuses_without_an_agent_and_without_a_branch(tmp_path):
+    rig = Rig(tmp_path)
+    rig.env.pop("SSH_AUTH_SOCK", None)
+    d = rig.root / "dev" / "app"
+    d.mkdir()
+    rig.git(d, "init", "-q")
+    rig.git(d, "remote", "add", "origin", "https://github.com/o/app.git")
+    rig.git(d, "commit", "--allow-empty", "-qm", "x")
+    r = rig.ws("repo", "push", "--direct", cwd=d)  # on main, no branch named
+    assert r.returncode == 2 and "name the branch" in r.stderr
+    r = rig.ws("repo", "push", "--direct", "ta/x", cwd=d)
+    assert r.returncode == 1 and "ssh -A" in r.stderr
+    assert rig.ws("repo", "push", "ta/x", cwd=d).returncode == 2  # --direct is required

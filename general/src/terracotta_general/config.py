@@ -21,6 +21,7 @@ class Settings:
     policy_source: bool = False  # TG_POLICY_SOURCE=release: the policy is ta-policy's latest release (needs TG_POLICY_REPO); TG_POLICY_PATH is then unused
     policy_pin: str | None = None  # TG_POLICY_PIN: hold this release tag instead of following `latest`
     controller_identity: str | None = None  # the one ServiceAccount allowed to call /c/v1 (read-only)
+    gate_identity: str | None = None  # the one ServiceAccount allowed to call /s/v1 (the gate: policy in, budget report out)
     operator_github_users: tuple[str, ...] = ()  # their GitHub keys become operator SSH keys
     operator_keys_path: str = "/var/lib/terracotta-shared/authorized_keys.github"  # shared read-only with sshd
     state_path: str = "/var/lib/terracotta/state.json"
@@ -53,6 +54,7 @@ class Settings:
             pusher_key_path=env.get("TG_GITHUB_APP_PUSHER_KEY_PATH") or None,
             policy_repo=env.get("TG_POLICY_REPO") or None,
             controller_identity=env.get("TG_CONTROLLER_IDENTITY") or None,
+            gate_identity=env.get("TG_GATE_IDENTITY") or None,
             operator_github_users=tuple(u for u in env.get("TG_OPERATOR_GITHUB_USERS", "").replace(",", " ").split() if u),
             operator_keys_path=env.get("TG_OPERATOR_KEYS_PATH", cls.operator_keys_path),
             state_path=env.get("TG_STATE_PATH", cls.state_path),
