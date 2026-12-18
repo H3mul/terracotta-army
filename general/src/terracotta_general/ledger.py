@@ -19,6 +19,7 @@ from terracotta_general.audit import AuditLog
 from terracotta_general.github import App, GitHubError, Token
 
 RETRY_BASE, RETRY_MAX = 30.0, 300.0  # seconds between revoke attempts, doubling
+EXPIRED_GRACE = 120.0  # seconds past GitHub's expires_at before our clock calls a token dead (skew margin)
 
 
 def key_for(token: Token) -> str:
@@ -59,6 +60,10 @@ class Ledger:
         tok = self._held.get(key)
         if tok is None:
             return True
+        if self._expired(tok):  # GitHub already killed it (and answers 401 to a revoke): nothing left to confirm
+            self._forget(key)
+            self._audit.write("expire", level="read", reason="ledger-token-expired")
+            return True
         attempts, due = self._due.setdefault(key, (0, 0.0))
         if not force and self._clock() < due:
             return False
@@ -68,16 +73,23 @@ class Ledger:
             self._due[key] = (attempts + 1, self._clock() + min(RETRY_BASE * 2 ** attempts, RETRY_MAX))
             self._audit.write("refused", level="read", reason="read-token-revoke-pending")
             return False
+        self._forget(key)
+        return True
+
+    def _expired(self, tok: Token) -> bool:
+        return tok.expires_at + EXPIRED_GRACE <= self._clock()
+
+    def _forget(self, key: str) -> None:
         self._held.pop(key, None)
         self._due.pop(key, None)
         try:
             self._save()
         except OSError:  # a stale entry is only revoked again later (a 404 counts as done)
             pass
-        return True
 
     async def sweep(self, force: bool = False) -> None:
-        for key in [k for k in self._due if k in self._held]:
+        """Retry earlier failures, and drop every token past its expiry (held or not) so the file only keeps live ones."""
+        for key in [k for k, t in self._held.items() if k in self._due or self._expired(t)]:
             await self.release(key, force)
 
     def _save(self) -> None:

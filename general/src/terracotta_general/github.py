@@ -269,7 +269,9 @@ class App:
         except GitHubError as e:
             self._log("revoke_token", op, "failed", reason=str(e))
             raise
-        ok = r.status_code in (204, 404)  # 404: already gone
+        # 404: already gone. 401: GitHub no longer accepts the token (expired, revoked, or its installation suspended),
+        # so it can do nothing; retrying could never succeed.
+        ok = r.status_code in (204, 401, 404)
         self._log("revoke_token", op, "done" if ok else "failed", status=r.status_code)
         if not ok:
             raise GitHubError("github-revoke-failed")
