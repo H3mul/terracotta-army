@@ -53,48 +53,11 @@ def call(method: str, path: str, **kw: Any) -> dict[str, Any]:
     return dict(out)
 
 
-gate_app = typer.Typer(invoke_without_command=True, add_completion=False,
-                       help="Run the git gate (no subcommand; configured by TG_* environment variables), or inspect its push budget (inside the gate pod)")
-budget_app = typer.Typer(no_args_is_help=True, help="The gate's push counters, over its local control socket")
-gate_app.add_typer(budget_app, name="budget")
-app.add_typer(gate_app, name="gate")
-
-
-@gate_app.callback()
-def gate(ctx: typer.Context) -> None:
-    if ctx.invoked_subcommand is None:
-        from terracotta_general.gate.daemon import main
-        main()
-
-
-def gate_ask(msg: dict[str, Any]) -> dict[str, Any]:
-    import asyncio
-
-    from terracotta_general.gate.control import DEFAULT_SOCKET, ask
-    try:
-        out = asyncio.run(ask(os.environ.get("TG_GATE_CONTROL_SOCKET", DEFAULT_SOCKET), msg))
-    except OSError as e:
-        typer.echo(f"gate control socket not reachable ({e.__class__.__name__}): run this inside the gate pod", err=True)
-        raise typer.Exit(1) from None
-    if not out.get("ok"):
-        typer.echo(f"refused: {out.get('error')}", err=True)
-        raise typer.Exit(1)
-    return out
-
-
-@budget_app.command("show")
-def budget_show() -> None:
-    """Counted pushes in the last day (in all, and per repo) and pushes in flight."""
-    out = gate_ask({"op": "show"})
-    typer.echo(f"counted {out['counted']}, in flight {out['in_flight']}")
-    for r, n in sorted(out["repos"].items()):
-        typer.echo(f"  {r}: {n}")
-
-
-@budget_app.command("reset")
-def budget_reset(repo: Annotated[str, typer.Option("--repo", parser=repo_arg, metavar="OWNER/REPO", help="Only this repo's count")] = "") -> None:
-    """Clear the counters (all, or --repo). Audited as gate-budget-reset."""
-    typer.echo(f"cleared {gate_ask({'op': 'reset', 'repo': repo or None})['cleared']} counted push(es)")
+@app.command()
+def gate() -> None:
+    """Run the git gate (member repos with push enabled push through it; configured by TG_* environment variables)."""
+    from terracotta_general.gate.daemon import main
+    main()
 
 
 @app.command()

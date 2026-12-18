@@ -101,12 +101,6 @@ class Budget:
             repos[r] = repos.get(r, 0) + 1
         return {"counted": len(self._at), "in_flight": self._active, "repos": repos}
 
-    def reset(self, repo: str | None = None) -> int:
-        """Forget the counted pushes (all, or one repo's); returns how many."""
-        keep = deque((t, r) for t, r in self._at if repo and r != repo)
-        n, self._at = len(self._at) - len(keep), keep
-        return n
-
 
 PR_WINDOW = 86400.0  # a PR may only name a branch the gate pushed in the last day (G7)
 TITLE_MAX, BODY_MAX = 200, 8000
@@ -253,5 +247,5 @@ def make_app(policy: Callable[[], PolicySet], auth: Authenticator, sandbox_ident
         Route("/git/{owner}/{repo}/info/refs", info_refs),
         Route("/git/{owner}/{repo}/git-receive-pack", receive, methods=["POST"]),
     ])
-    app.state.budget = budget  # the control socket (gate/control.py) shows and resets it
+    app.state.budget = budget  # tests read it; the broker will ask for it (ta-release-v0-2-6 12.1)
     return app
