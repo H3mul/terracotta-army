@@ -399,6 +399,10 @@ def test_repo_policy_words_and_the_digest_line():
     text = "\n".join(ws.policy_words("h3mul/claude-mem-store", o))
     assert "main, ta/**" in text and "contributions/" in text and "force-push: no" in text and "to mem" in text
     assert ws.policy_brief("h3mul/claude-mem-store", o) == "- h3mul/claude-mem-store: push main, ta/**; paths contributions/; force no, delete no; 24/day"
+    assert "budget today: unknown" in text
+    o["budget"] = {"counted": 7, "limit": 24, "remaining": 17, "resets_in": 3600}
+    assert "budget today: 17 of 24 pushes left, the oldest counted push ages out in 60 min" in "\n".join(ws.policy_words("o/r", o))
+    assert ws.policy_brief("o/r", o).endswith("force no, delete no; 17/24 pushes left")
     o["push"].update(enabled=False)
     assert ws.policy_brief("o/r", o) == "- o/r: no push"
 

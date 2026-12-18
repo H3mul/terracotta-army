@@ -52,4 +52,5 @@ def test_retry_after_is_when_the_oldest_counting_push_ages_out():
 def test_show_counts_accepted_pushes_per_repo():
     b, p = Budget(), policy_set(LIMITS, **{"o/a": {}, "o/b": {}})
     push(b, "o/a", p); push(b, "o/a", p); push(b, "o/b", p)
-    assert b.show() == {"counted": 3, "in_flight": 0, "repos": {"o/a": 2, "o/b": 1}}
+    got = b.show()
+    assert (got["counted"], got["in_flight"], got["repos"]) == (3, 0, {"o/a": 2, "o/b": 1}) and set(got["oldest"]) == {"o/a", "o/b"} and "at" in got

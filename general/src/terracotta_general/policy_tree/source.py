@@ -10,6 +10,7 @@ Checks, in order: published by `github-actions[bot]` (not a draft); the manifest
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -36,6 +37,9 @@ MAX_MEMBERS, MAX_MEMBER, MAX_TOTAL = 5000, 1 << 20, 16 << 20
 KEEP = 3
 _SHA = re.compile(r"[0-9a-f]{40}")
 _TAGS = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")  # a tag becomes a directory name: nothing else gets through
+
+
+ASSET_FILE = "asset.tar.gz"
 
 
 class BadRelease(Exception):
@@ -187,6 +191,19 @@ class PolicySource:
             self.applied = None
         return self.applied
 
+    def bundle(self) -> dict[str, str] | None:
+        """The applied release as the gate takes it (`GET /s/v1/policy`): version, manifest text and the asset, base64. None when nothing
+        is applied or the saved tree predates the kept asset."""
+        try:
+            saved = json.loads((self._dir / "last-good.json").read_text())
+            root = self._dir / "versions" / saved["dir"]
+            if not self.applied or saved["version"] != self.applied.version:
+                return None
+            return {"version": saved["version"], "manifest": (root / "manifest.json").read_text(),
+                    "asset": base64.b64encode((root / ASSET_FILE).read_bytes()).decode()}
+        except (OSError, ValueError, KeyError):
+            return None
+
     # --- one poll ----------------------------------------------------------------------------------------------------
     async def poll_once(self) -> Applied | None:
         """Apply a newer or different good release. Returns it, or None when nothing changed or the release was refused."""
@@ -246,6 +263,7 @@ class PolicySource:
         try:
             extract(data, m["files"], tmp)
             (tmp / "manifest.json").write_bytes(raw)
+            (tmp / ASSET_FILE).write_bytes(data)  # kept so the broker can hand the same verified release to the gate (`bundle`)
             try:
                 loaded = PolicySet.load(tmp / "policy")
             except TreeError as e:
