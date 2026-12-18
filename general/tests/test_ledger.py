@@ -7,7 +7,7 @@ import json
 from fake_github import FakeGitHub, new_keypair
 
 from terracotta_general.audit import AuditLog
-from terracotta_general.github import App, Token
+from terracotta_general.github import App
 from terracotta_general.ledger import EXPIRED_GRACE, Ledger
 
 PRIV, PUB = new_keypair()
