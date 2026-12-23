@@ -9,7 +9,7 @@ jobs:
     if: github.ref_type != 'tag'  # a tag does not re-run CI: the gate below reads the run on main (ta-release-speed D2)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: astral-sh/setup-uv@v5
       - run: uv run --project general ruff check general workspace controller tests
       - run: uv run --directory general mypy src
@@ -23,7 +23,7 @@ jobs:
     if: github.ref_type != 'tag'  # a tag does not re-run CI: the gate below reads the run on main (ta-release-speed D2)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
       - uses: gitleaks/gitleaks-action@v2
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: read, packages: write }  # main writes the layer cache; PRs only read it
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: astral-sh/setup-uv@v5
       # Uncached, building the three images took about 3 of the 5 minutes: build them once with a layer cache.
       - uses: docker/setup-buildx-action@v3
@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: read, checks: read }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: python3 tools/release_gate.py "$GITHUB_REPOSITORY" "$GITHUB_SHA"
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
   images:
@@ -68,7 +68,7 @@ jobs:
     environment: release
     permissions: { contents: write, packages: write, id-token: write }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Image names (registry names must be lowercase)
         run: |
           echo "GENERAL=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-general" >> "$GITHUB_ENV"
