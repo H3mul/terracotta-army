@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --project general ruff check general workspace controller tests
       - run: uv run --directory general mypy src
       - run: uv run --project general pytest general/tests workspace/tests controller/tests tests/hygiene
@@ -33,7 +33,7 @@ jobs:
     permissions: { contents: read, packages: write }  # main writes the layer cache; PRs only read it
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       # Uncached, building the three images took about 3 of the 5 minutes: build them once with a layer cache.
       - uses: docker/setup-buildx-action@v3
       - name: Registry cache ref (the owner must be lowercase)
