@@ -89,7 +89,7 @@ jobs:
       - id: controller
         uses: docker/build-push-action@v6
         with: { context: ., file: controller/Dockerfile, push: true, tags: "${{ env.CONTROLLER }}:${{ github.ref_name }}", cache-from: "type=registry,ref=${{ env.CACHE }}:it-controller" }
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign both images by digest (keyless)
         run: |
           cosign sign --yes "${GENERAL}@${{ steps.general.outputs.digest }}"
