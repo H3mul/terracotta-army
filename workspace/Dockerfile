@@ -8,7 +8,7 @@ ARG NODE_SHA256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
 ARG MISE_VERSION=v2026.11.9
 ARG MISE_SHA256=23ba592fcbc61f057e2b82c1eafd085832712ba0c759b714ca16cd06babca378
 # renovate: datasource=github-releases depName=twpayne/chezmoi extractVersion=^v(?<version>.*)$
-ARG CHEZMOI_VERSION=2.74.2
+ARG CHEZMOI_VERSION=2.75.0
 ARG CHEZMOI_SHA256=5f2024119a1860f18f2243b892dd43a79f0fefe2ebef9786ee143f4d5fd69ccb
 # amd64 only for now (the homelab nodes); add the arm64 checksums to build for arm.
 RUN apt-get update && apt-get install -y --no-install-recommends \
