@@ -20,7 +20,7 @@ jobs:
       - name: Node as in the image (its npm writes the lockfile the build reads)
         id: node
         run: echo "version=$(sed -n 's/^ARG NODE_VERSION=v//p' workspace/Dockerfile)" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: ${{ steps.node.outputs.version }}
       - name: Regenerate the lockfile
