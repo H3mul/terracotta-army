@@ -6,7 +6,7 @@ ARG NODE_VERSION=v22.23.5
 ARG NODE_SHA256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
 # renovate: datasource=github-releases depName=jdx/mise
 ARG MISE_VERSION=v2026.12.15
-ARG MISE_SHA256=23ba592fcbc61f057e2b82c1eafd085832712ba0c759b714ca16cd06babca378
+ARG MISE_SHA256=9dc994017cf6af3c8f73cd9ab06539bc76282561259d6b34af4577e36a08eaec
 # renovate: datasource=github-releases depName=twpayne/chezmoi extractVersion=^v(?<version>.*)$
 ARG CHEZMOI_VERSION=2.74.2
 ARG CHEZMOI_SHA256=5f2024119a1860f18f2243b892dd43a79f0fefe2ebef9786ee143f4d5fd69ccb
