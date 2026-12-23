@@ -9,7 +9,7 @@ ARG MISE_VERSION=v2026.11.9
 ARG MISE_SHA256=23ba592fcbc61f057e2b82c1eafd085832712ba0c759b714ca16cd06babca378
 # renovate: datasource=github-releases depName=twpayne/chezmoi extractVersion=^v(?<version>.*)$
 ARG CHEZMOI_VERSION=2.75.0
-ARG CHEZMOI_SHA256=5f2024119a1860f18f2243b892dd43a79f0fefe2ebef9786ee143f4d5fd69ccb
+ARG CHEZMOI_SHA256=b98d9f3b398399417924a8f999b36a3bad6f970d0758897f7299abf437e18f84
 # amd64 only for now (the homelab nodes); add the arm64 checksums to build for arm.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         git ca-certificates python3 curl openssh-server openssh-client tini tmux xz-utils jq \
