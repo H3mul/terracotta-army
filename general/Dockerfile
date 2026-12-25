@@ -1,4 +1,4 @@
-FROM python:3.12-slim
+FROM python:3.15-slim
 # The same image runs two containers in the broker pod: `serve` (default, uid 1000 `tgd`) and the operator
 # sshd (command: /usr/local/bin/tg-sshd, run as uid 1001 `tg`, the login operators ssh in as). Both are in group `tgadmin`, which owns
 # the admin socket (0660). The sshd container mounts only the socket and the shared directory (audit
