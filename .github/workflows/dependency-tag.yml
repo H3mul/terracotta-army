@@ -1,0 +1,35 @@
+name: dependency-tag
+# When ci is green on main and only Renovate PRs were merged since the last tag, tag the next patch version. That starts the
+# release, which still waits for a human (docs/release.md).
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency: dependency-tag
+jobs:
+  tag:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      - name: Tag
+        env:
+          GH_TOKEN: ${{ secrets.RENOVATE_TOKEN }}  # the PAT: a tag pushed with GITHUB_TOKEN would not start the release
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          [ "$(git rev-parse HEAD)" = "$SHA" ] || { echo "main has moved on: its own ci run decides"; exit 0; }
+          last=$(git describe --tags --abbrev=0 --match 'v*')
+          commits=$(git rev-list --first-parent "$last..HEAD")
+          [ -n "$commits" ] || { echo "nothing since $last"; exit 0; }
+          for c in $commits; do
+            ok=$(gh api "repos/$GITHUB_REPOSITORY/commits/$c/pulls" | jq --arg c "$c" --arg me "$GITHUB_REPOSITORY_OWNER" \
+              '[.[] | select(.merge_commit_sha == $c)] | length > 0 and all(.user.login == $me and (.head.ref | startswith("renovate/")))')
+            [ "$ok" = true ] || { echo "no tag: $c is not a Renovate merge, release by hand"; exit 0; }
+          done
+          new="${last%.*}.$((${last##*.} + 1))"
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$new" -f sha="$SHA" --silent
+          echo "tagged $new, it waits for approval"

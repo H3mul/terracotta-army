@@ -2,8 +2,10 @@ name: update-tools-lock
 # Keeps workspace/tools/package-lock.json in step with package.json on a pull request (Renovate's or a hand edit).
 # Renovate cannot do this itself: the claude-mem-sync fork is a git dependency, which needs `--allow-git=root`, and npm
 # records its `resolved` URL as git+ssh, which the image build cannot clone.
+# pull_request_target: this file comes from main. npm sees only the two package files and runs no scripts, so a PR cannot run code
+# beside the PAT.
 on:
-  pull_request:
+  pull_request_target:
     paths: [workspace/tools/package.json]
 permissions:
   contents: read
@@ -24,14 +26,15 @@ jobs:
         with:
           node-version: ${{ steps.node.outputs.version }}
       - name: Regenerate the lockfile
-        working-directory: workspace/tools
         run: |
-          npm install --package-lock-only --allow-git=root --no-audit --no-fund
-          sed -i 's#git+ssh://git@github.com/#git+https://github.com/#' package-lock.json
+          mkdir "$RUNNER_TEMP/tools" && cp workspace/tools/package.json workspace/tools/package-lock.json "$RUNNER_TEMP/tools"
+          (cd "$RUNNER_TEMP/tools" && npm install --package-lock-only --ignore-scripts --allow-git=root --no-audit --no-fund)
+          sed 's#git+ssh://git@github.com/#git+https://github.com/#' "$RUNNER_TEMP/tools/package-lock.json" > workspace/tools/package-lock.json
       - name: Commit
         run: |
           git diff --quiet && exit 0
           git config user.name "update-tools-lock"
           git config user.email "noreply@github.com"
           git commit -am "workspace: update tools lockfile"
+          git pull --rebase  # renovate-checksums may have pushed to the same PR
           git push

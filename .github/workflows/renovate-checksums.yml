@@ -1,8 +1,9 @@
 name: renovate-checksums
 # Renovate bumps the *_VERSION ARGs in workspace/Dockerfile but cannot compute the *_SHA256 ones:
 # recompute them on its PRs and push the fix to the PR branch.
+# pull_request_target: this file and the script come from main, so a PR cannot change what runs beside the PAT.
 on:
-  pull_request:
+  pull_request_target:
     paths: [workspace/Dockerfile]
 permissions:
   contents: read
@@ -11,16 +12,21 @@ jobs:
     if: startsWith(github.head_ref, 'renovate/') && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, path: main, persist-credentials: false }
       # The PAT (not GITHUB_TOKEN) so the pushed commit triggers ci.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.head_ref }}
+          path: pr
           token: ${{ secrets.RENOVATE_TOKEN }}
-      - run: tools/update_dockerfile_checksums.sh
+      - run: main/tools/update_dockerfile_checksums.sh pr/workspace/Dockerfile
       - name: Commit
+        working-directory: pr
         run: |
           git diff --quiet && exit 0
           git config user.name "renovate-checksums"
           git config user.email "noreply@github.com"
           git commit -am "workspace: update Dockerfile checksums"
+          git pull --rebase  # update-tools-lock may have pushed to the same PR
           git push
