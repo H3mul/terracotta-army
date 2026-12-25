@@ -19,6 +19,13 @@ One tag releases both images.
    release whose notes carry a digests table and the contract version.
 6. In the deployment repo, pin both images by the digests from that table, not by tag.
 
+## Dependency releases
+
+Renovate groups patch, minor and digest updates in one PR, which merges itself when `ci` is green. Majors and 0.x minors are
+merged by hand. When only Renovate PRs were merged since the last tag, `dependency-tag` tags the next patch version; anything else on
+main means no tag: release by hand, as above. Step 4 does not change: a human approves every release. `RENOVATE_TOKEN` must not have write
+access to Actions or Deployments: it acts as the reviewer, so it could approve its own release.
+
 ## Before the first release
 
 - The workflow has not run on GitHub yet; expect to fix small things on the first tag (the cosign step,
