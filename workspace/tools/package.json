@@ -11,5 +11,8 @@
     "claude-mem": "17.19.0",
     "@lopadova/claude-mem-sync": "github:h3mul/claude-mem-sync#6019a4abc9b3ae2216e5ff1799ccf01af86121ec",
     "opencode-ai": "1.19.6"
+  },
+  "overrides": {
+    "better-sqlite3": "13.2.0"
   }
 }

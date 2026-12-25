@@ -3,7 +3,7 @@
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS base
 # renovate: datasource=node-version depName=node versioning=node
 ARG NODE_VERSION=26.15.1
-ARG NODE_SHA256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
+ARG NODE_SHA256=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae
 # renovate: datasource=github-releases depName=jdx/mise
 ARG MISE_VERSION=v2026.12.15
 ARG MISE_SHA256=9dc994017cf6af3c8f73cd9ab06539bc76282561259d6b34af4577e36a08eaec
@@ -12,9 +12,9 @@ ARG CHEZMOI_VERSION=2.75.0
 ARG CHEZMOI_SHA256=b98d9f3b398399417924a8f999b36a3bad6f970d0758897f7299abf437e18f84
 # amd64 only for now (the homelab nodes); add the arm64 checksums to build for arm.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        git ca-certificates python3 curl openssh-server openssh-client tini tmux xz-utils jq \
+        git ca-certificates python3 curl openssh-server openssh-client tini tmux xz-utils jq libatomic1 \
     && rm -rf /var/lib/apt/lists/* \
-    && curl -fsSL -o /tmp/node.tar.xz https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz \
+    && curl -fsSL -o /tmp/node.tar.xz https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz \
     && echo "${NODE_SHA256}  /tmp/node.tar.xz" | sha256sum -c - \
     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
     && curl -fsSL -o /tmp/mise.tar.gz https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz \
@@ -46,6 +46,8 @@ FROM base
 COPY --from=tools /opt/tools /opt/tools
 # `claude` is not linked here: workspace/bin/claude is the launcher that adds the credential
 RUN for b in opencode happier paseo claude-mem mem-sync bun openspec; do ln -s /opt/tools/node_modules/.bin/$b /usr/local/bin/$b; done \
+    # mem-sync needs better-sqlite3, an optional dependency: npm drops it without an error when it does not build for this node
+    && node -e "new (require('/opt/tools/node_modules/better-sqlite3'))(':memory:')" \
     && /opt/tools/node_modules/.bin/claude --version && opencode --version && happier --version && paseo --version && bun --version && openspec --version && mem-sync --version && mise --version && chezmoi --version
 
 COPY workspace/bin/ /usr/local/bin/
