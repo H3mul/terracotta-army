@@ -1,0 +1,18 @@
+name: dependency-automerge
+# Auto-merge is only for the routine Renovate PR, and only while its diff is nothing but version bumps: this turns it on there and
+# off on every other PR. pull_request_target: this file and the script come from main, never from the PR, which is only read as data.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, auto_merge_enabled]
+permissions:
+  contents: read
+concurrency: dependency-automerge-${{ github.event.pull_request.number }}
+jobs:
+  automerge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, persist-credentials: false }
+      # The PAT: a merge made with GITHUB_TOKEN would not start ci on main.
+      - run: python3 tools/dependency_release.py automerge "$GITHUB_REPOSITORY" "${{ github.event.pull_request.number }}"
+        env: { GH_TOKEN: "${{ secrets.RENOVATE_TOKEN }}" }

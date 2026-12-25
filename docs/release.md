@@ -19,6 +19,15 @@ One tag releases both images.
    release whose notes carry a digests table and the contract version.
 6. In the deployment repo, pin both images by the digests from that table, not by tag.
 
+## Dependency releases
+
+Renovate groups patch, minor and digest updates in one PR (`renovate/routine`). `dependency-automerge` turns on auto-merge for it
+while its diff is only version bumps, and turns auto-merge off on every other PR. Majors and 0.x minors are merged by hand.
+When `ci` is green on main and only dependency bumps were merged since the last tag, `dependency-tag` tags the next patch
+version. Anything else on main since that tag means no tag: release by hand, as above. The checks are in
+`tools/dependency_release.py`. Step 4 does not change: a human approves every release. `RENOVATE_TOKEN` must not have write access to
+Actions or Deployments: it acts as the reviewer, so it could approve its own release.
+
 ## Before the first release
 
 - The workflow has not run on GitHub yet; expect to fix small things on the first tag (the cosign step,

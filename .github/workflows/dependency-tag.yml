@@ -1,0 +1,21 @@
+name: dependency-tag
+# When ci is green on main and only dependency bumps were merged since the last tag, tag the next patch version. That starts the
+# release, which still waits for a human (docs/release.md).
+on:
+  workflow_run:
+    workflows: [ci]
+    types: [completed]
+    branches: [main]
+permissions:
+  contents: read
+concurrency: dependency-tag
+jobs:
+  tag:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with: { ref: main, fetch-depth: 0, persist-credentials: false }
+      # The PAT: a tag pushed with GITHUB_TOKEN would not start the release.
+      - run: python3 tools/dependency_release.py tag "$GITHUB_REPOSITORY" "${{ github.event.workflow_run.head_sha }}"
+        env: { GH_TOKEN: "${{ secrets.RENOVATE_TOKEN }}" }
