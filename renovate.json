@@ -6,15 +6,17 @@
   "gitIgnoredAuthors": ["noreply@github.com"],
   "packageRules": [
     {
-      "description": "One PR for routine updates; dependency-automerge.yml merges it when CI is green",
+      "description": "One PR for routine updates, merged when CI is green",
       "matchUpdateTypes": ["minor", "patch", "digest", "pin", "pinDigest"],
-      "groupName": "routine"
+      "groupName": "routine",
+      "automerge": true
     },
     {
       "description": "A 0.x minor may break things: its own PR, merged by hand",
       "matchUpdateTypes": ["minor"],
       "matchCurrentVersion": "/^v?0\\./",
-      "groupName": null
+      "groupName": null,
+      "automerge": false
     },
     {
       "description": "Time for a bad or compromised release to be noticed. Not for digests: they carry no release date",

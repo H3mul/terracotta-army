@@ -21,12 +21,10 @@ One tag releases both images.
 
 ## Dependency releases
 
-Renovate groups patch, minor and digest updates in one PR (`renovate/routine`). `dependency-automerge` turns on auto-merge for it
-while its diff is only version bumps, and turns auto-merge off on every other PR. Majors and 0.x minors are merged by hand.
-When `ci` is green on main and only dependency bumps were merged since the last tag, `dependency-tag` tags the next patch
-version. Anything else on main since that tag means no tag: release by hand, as above. The checks are in
-`tools/dependency_release.py`. Step 4 does not change: a human approves every release. `RENOVATE_TOKEN` must not have write access to
-Actions or Deployments: it acts as the reviewer, so it could approve its own release.
+Renovate groups patch, minor and digest updates in one PR, which merges itself when `ci` is green. Majors and 0.x minors are
+merged by hand. When only Renovate PRs were merged since the last tag, `dependency-tag` tags the next patch version; anything else on
+main means no tag: release by hand, as above. Step 4 does not change: a human approves every release. `RENOVATE_TOKEN` must not have write
+access to Actions or Deployments: it acts as the reviewer, so it could approve its own release.
 
 ## Before the first release
 
