@@ -505,3 +505,36 @@ def test_33_pr_status_and_no_ready_notice(h):
     assert status(n) == {"state": "merged", "rule": ""}
     assert not h.exec("sandbox", "curl", "-s", "-H", "Authorization: Bearer sandbox-token", "-H", "X-Contract-Version: 1",
                       "http://broker:8080/v1/pr-status?repo=octo/work&number=9999").stdout.startswith('{"state"')   # no such PR
+
+
+MEM_SYNC = r"""
+set -e
+export HOME=/tmp/h CLAUDE_MEM_DATA_DIR=/tmp/h/.claude-mem
+mkdir -p $HOME/.claude-mem-sync /tmp/up/o /tmp/seed/merged/proj; cd /tmp
+git config --global user.name t; git config --global user.email t@example.com
+git config --global url.file:///tmp/up/.insteadOf https://github.com/
+git init -q --bare -b main up/o/store.git; git init -q -b main seed
+echo '{"version":1,"project":"proj","observations":[{"id":1,"memory_session_id":"s1","type":"decision","title":"imported","narrative":"n",
+"text":null,"facts":"[]","concepts":"[]","files_read":"[]","files_modified":"[]","created_at_epoch":1796083200000}]}' > seed/merged/proj/latest.json
+(cd seed; git add .; git commit -qm seed; git push -q file:///tmp/up/o/store.git main)
+echo '{"global":{"devName":"it"},"projects":{"proj":{"remote":{"repo":"o/store"},"export":{"types":["decision"]}}}}' > $HOME/.claude-mem-sync/config.json
+worker=/opt/tools/node_modules/claude-mem/plugin/scripts/worker-service.cjs
+bun $worker start; for _ in $(seq 60); do [ -s $CLAUDE_MEM_DATA_DIR/claude-mem.db ] && bun $worker status | grep -q Version && break; sleep 0.5; done; bun $worker stop
+mem-sync import --all
+cat > add.cjs <<'JS'
+const d = new (require("/opt/tools/node_modules/better-sqlite3"))(process.env.CLAUDE_MEM_DATA_DIR + "/claude-mem.db");
+d.prepare("INSERT INTO observations (memory_session_id,type,title,narrative,facts,concepts,files_read,files_modified,created_at_epoch,created_at,project)"
+  + " VALUES ('s1','decision','local','n','[]','[]','[]','[]',1796169600000,'2026-12-02T00:00:00Z','proj')").run();
+console.log("TITLES", d.prepare("SELECT title FROM observations ORDER BY id").all().map(r => r.title).join(","));
+JS
+node add.cjs
+mem-sync export --all
+f=$(git --git-dir=up/o/store.git ls-tree -r --name-only main contributions/); echo "EXPORTED $(git --git-dir=up/o/store.git show main:$f | jq -r '[.observations[].title]|join(",")')"
+"""
+
+
+def test_34_mem_sync_works_on_the_database_this_claude_mem_creates(env):
+    """claude-mem and mem-sync update separately and share a database schema; `--version` checks see none of that. No network."""
+    r = run(["docker", "run", "--rm", "--network", "none", "--entrypoint", "bash", "tg-it-workspace", "-c", MEM_SYNC], timeout=120)
+    assert "TITLES imported,local\n" in r.stdout, r.stdout + r.stderr  # the import wrote to claude-mem's own schema
+    assert "EXPORTED local\n" in r.stdout, r.stdout + r.stderr  # only what the store did not have
