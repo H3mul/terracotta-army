@@ -2,7 +2,7 @@
 # Everything external is pinned: base by digest, node and mise by checksum, npm tools by lockfile.
 FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS base
 # renovate: datasource=node-version depName=node versioning=node
-ARG NODE_VERSION=v22.23.5
+ARG NODE_VERSION=22.24.0
 ARG NODE_SHA256=cdeb8670a0c81f51b4dc4ac61919f9b1ad917b304bf8221eb939570663d240f8
 # renovate: datasource=github-releases depName=jdx/mise
 ARG MISE_VERSION=v2026.12.15
