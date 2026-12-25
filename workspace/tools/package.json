@@ -3,7 +3,7 @@
   "private": true,
   "description": "Agent CLIs installed into the workspace image. Exact versions; package-lock.json pins the whole tree by integrity hash. The npm package named `happier` is unrelated (2022): the real CLI is @happier-dev/cli.",
   "dependencies": {
-    "@anthropic-ai/claude-code": "2.1.356",
+    "@anthropic-ai/claude-code": "2.1.358",
     "@fission-ai/openspec": "2.4.2",
     "@getpaseo/cli": "0.22.4",
     "@happier-dev/cli": "0.2.28",
