@@ -38,7 +38,7 @@ jobs:
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Registry cache ref (the owner must be lowercase)
         run: echo "CACHE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-cache" >> "$GITHUB_ENV"
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
@@ -74,7 +74,7 @@ jobs:
           echo "GENERAL=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-general" >> "$GITHUB_ENV"
           echo "WORKSPACE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-workspace" >> "$GITHUB_ENV"
           echo "CONTROLLER=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-controller" >> "$GITHUB_ENV"
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3  # the registry cache needs the docker-container driver
       - name: Registry cache ref (the owner must be lowercase)
