@@ -5,7 +5,7 @@ FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0
 ARG NODE_VERSION=26.15.1
 ARG NODE_SHA256=382e7f8a496c242fcfa2063d23d7904cb5b0629a6cb059e26548f047511e41ae
 # renovate: datasource=github-releases depName=jdx/mise
-ARG MISE_VERSION=v2026.12.15
+ARG MISE_VERSION=v2026.12.17
 ARG MISE_SHA256=9dc994017cf6af3c8f73cd9ab06539bc76282561259d6b34af4577e36a08eaec
 # renovate: datasource=github-releases depName=twpayne/chezmoi extractVersion=^v(?<version>.*)$
 ARG CHEZMOI_VERSION=2.75.0
