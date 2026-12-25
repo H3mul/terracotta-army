@@ -9,8 +9,8 @@ jobs:
     if: github.ref_type != 'tag'  # a tag does not re-run CI: the gate below reads the run on main (ta-release-speed D2)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --project general ruff check general workspace controller tests
       - run: uv run --directory general mypy src
       - run: uv run --project general pytest general/tests workspace/tests controller/tests tests/hygiene
@@ -32,8 +32,8 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: read, packages: write }  # main writes the layer cache; PRs only read it
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       # Uncached, building the three images took about 3 of the 5 minutes: build them once with a layer cache.
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Registry cache ref (the owner must be lowercase)
