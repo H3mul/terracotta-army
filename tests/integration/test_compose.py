@@ -511,7 +511,7 @@ MEM_SYNC = r"""
 set -e
 export HOME=/tmp/h CLAUDE_MEM_DATA_DIR=/tmp/h/.claude-mem
 mkdir -p $HOME/.claude-mem-sync /tmp/up/o /tmp/seed/merged/proj; cd /tmp
-git config --global user.name t; git config --global user.email t@example.invalid
+git config --global user.name t; git config --global user.email t@example.com
 git config --global url.file:///tmp/up/.insteadOf https://github.com/
 git init -q --bare -b main up/o/store.git; git init -q -b main seed
 echo '{"version":1,"project":"proj","observations":[{"id":1,"memory_session_id":"s1","type":"decision","title":"imported","narrative":"n",
