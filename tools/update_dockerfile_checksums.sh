@@ -8,6 +8,6 @@ set_sha() { # name url
   sed -i "s/^ARG $1_SHA256=.*/ARG $1_SHA256=$sum/" "$f"
 }
 n=$(arg NODE_VERSION); m=$(arg MISE_VERSION); c=$(arg CHEZMOI_VERSION)
-set_sha NODE "https://nodejs.org/dist/$n/node-$n-linux-x64.tar.xz"
+set_sha NODE "https://nodejs.org/dist/v$n/node-v$n-linux-x64.tar.xz"
 set_sha MISE "https://github.com/jdx/mise/releases/download/$m/mise-$m-linux-x64.tar.gz"
 set_sha CHEZMOI "https://github.com/twpayne/chezmoi/releases/download/v$c/chezmoi_${c}_linux_amd64.tar.gz"

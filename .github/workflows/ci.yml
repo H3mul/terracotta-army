@@ -9,8 +9,8 @@ jobs:
     if: github.ref_type != 'tag'  # a tag does not re-run CI: the gate below reads the run on main (ta-release-speed D2)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv run --project general ruff check general workspace controller tests
       - run: uv run --directory general mypy src
       - run: uv run --project general pytest general/tests workspace/tests controller/tests tests/hygiene
@@ -23,31 +23,31 @@ jobs:
     if: github.ref_type != 'tag'  # a tag does not re-run CI: the gate below reads the run on main (ta-release-speed D2)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with: { fetch-depth: 0 }
-      - uses: gitleaks/gitleaks-action@v2
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
         env: { GITHUB_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
   integration:
     if: github.ref_type != 'tag'  # a tag does not re-run CI: the gate below reads the run on main (ta-release-speed D2)
     runs-on: ubuntu-latest
     permissions: { contents: read, packages: write }  # main writes the layer cache; PRs only read it
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       # Uncached, building the three images took about 3 of the 5 minutes: build them once with a layer cache.
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
       - name: Registry cache ref (the owner must be lowercase)
         run: echo "CACHE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-cache" >> "$GITHUB_ENV"
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with: {context: ., file: general/Dockerfile, load: true, tags: tg-it-broker, cache-from: "type=registry,ref=${{ env.CACHE }}:it-broker", cache-to: "${{ github.event_name == 'push' && format('type=registry,ref={0}:it-broker,mode=max,image-manifest=true,oci-mediatypes=true', env.CACHE) || '' }}"}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with: {context: ., file: tests/integration/stub/Dockerfile, load: true, tags: tg-it-stub, cache-from: "type=registry,ref=${{ env.CACHE }}:it-stub", cache-to: "${{ github.event_name == 'push' && format('type=registry,ref={0}:it-stub,mode=max,image-manifest=true,oci-mediatypes=true', env.CACHE) || '' }}"}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with: {context: ., file: controller/Dockerfile, load: true, tags: tg-it-controller, cache-from: "type=registry,ref=${{ env.CACHE }}:it-controller", cache-to: "${{ github.event_name == 'push' && format('type=registry,ref={0}:it-controller,mode=max,image-manifest=true,oci-mediatypes=true', env.CACHE) || '' }}"}
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with: {context: ., file: workspace/Dockerfile, load: true, tags: tg-it-workspace, cache-from: "type=registry,ref=${{ env.CACHE }}:it-workspace", cache-to: "${{ github.event_name == 'push' && format('type=registry,ref={0}:it-workspace,mode=max,image-manifest=true,oci-mediatypes=true', env.CACHE) || '' }}"}
       - run: uv run --project general pytest tests/integration -v
         env: { TG_IT_PREBUILT: "1" }
@@ -57,7 +57,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: read, checks: read }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: python3 tools/release_gate.py "$GITHUB_REPOSITORY" "$GITHUB_SHA"
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
   images:
@@ -68,28 +68,28 @@ jobs:
     environment: release
     permissions: { contents: write, packages: write, id-token: write }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Image names (registry names must be lowercase)
         run: |
           echo "GENERAL=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-general" >> "$GITHUB_ENV"
           echo "WORKSPACE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-workspace" >> "$GITHUB_ENV"
           echo "CONTROLLER=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-controller" >> "$GITHUB_ENV"
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ secrets.GITHUB_TOKEN }}" }
-      - uses: docker/setup-buildx-action@v3  # the registry cache needs the docker-container driver
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4  # the registry cache needs the docker-container driver
       - name: Registry cache ref (the owner must be lowercase)
         run: echo "CACHE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/terracotta-cache" >> "$GITHUB_ENV"
       # Same cache refs as the integration job on main: the layers main built are reused, not rebuilt (read only here).
       - id: general
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with: { context: ., file: general/Dockerfile, push: true, tags: "${{ env.GENERAL }}:${{ github.ref_name }}", build-args: "ENGINE_VERSION=${{ github.ref_name }}", cache-from: "type=registry,ref=${{ env.CACHE }}:it-broker" }
       - id: workspace
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with: { context: ., file: workspace/Dockerfile, push: true, tags: "${{ env.WORKSPACE }}:${{ github.ref_name }}", cache-from: "type=registry,ref=${{ env.CACHE }}:it-workspace" }
       - id: controller
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
         with: { context: ., file: controller/Dockerfile, push: true, tags: "${{ env.CONTROLLER }}:${{ github.ref_name }}", cache-from: "type=registry,ref=${{ env.CACHE }}:it-controller" }
-      - uses: sigstore/cosign-installer@v3
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
       - name: Sign both images by digest (keyless)
         run: |
           cosign sign --yes "${GENERAL}@${{ steps.general.outputs.digest }}"
