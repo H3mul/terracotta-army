@@ -1,12 +1,17 @@
 name: renovate
 on:
-  schedule: [{cron: "0 3 * * 1"}]  # Mondays 03:00 UTC
+  schedule:
+    # Run a few times to catch CI green and automerge
+    - cron: "0 3 * * 1" # Mondays 03:00 UTC
+    - cron: "10 3 * * 1" # Mondays 03:10 UTC
+    - cron: "20 3 * * 1" # Mondays 03:20 UTC
   workflow_dispatch:
 permissions: {}  # the job uses the PAT below, not GITHUB_TOKEN
 concurrency: renovate
 jobs:
   renovate:
     runs-on: ubuntu-latest
+    # Renovate stops after ~2 automerges per run, so chain several runs to drain the queue.
     steps:
       - uses: renovatebot/github-action@6207c0d561960041bfbfef7521f6603c895b286a # v48.0.4
         with:
